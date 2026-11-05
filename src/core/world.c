@@ -39,6 +39,12 @@ void world_init(World *world, const GameData *data, uint32_t random_seed)
     }
     world->mission_timer = -1;
     world->order_latency = ORDER_LATENCY_SINGLE;
+    for (int i = 0; i < SIDE_COUNT; i++) opponent_init(&world->opponents[i], (uint8_t)i);
+}
+
+void world_activate_opponent(World *world, int side)
+{
+    opponent_activate(world, &world->opponents[side]);
 }
 
 void world_announce(World *world, int side, GameMessage message)
@@ -157,6 +163,7 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
     for (int i = 0; i < SIDE_COUNT; i++) {
         Side *side = &world->sides[i];
         if (mission != NULL) {
+            opponent_load_parameters(&world->opponents[i], mission);
             side->house = mission->house[i];
             side->tech_level = mission->tech_level[i];
             side->starting_cash = mission->starting_cash[i];
@@ -261,7 +268,10 @@ void world_tick(World *world)
     if (world->mission_timer != -1) {
         world->mission_timer--;
     }
-    /* opponent records (spec 9), CheckEvents (3.7): later milestones */
+    for (int i = 0; i < SIDE_COUNT; i++) {
+        if (world->opponents[i].active) opponent_tick(world, &world->opponents[i]);
+    }
+    /* CheckEvents (3.7): campaign milestone */
     specials_tick(world);
     orders_process(world);
     model_tick(world);

@@ -35,6 +35,10 @@ add_executable(test_interface test_interface.c)
 target_link_libraries(test_interface PRIVATE dune2000_core)
 add_test(NAME interface COMMAND test_interface)
 
+add_executable(test_opponent test_opponent.c)
+target_link_libraries(test_opponent PRIVATE dune2000_core)
+add_test(NAME opponent COMMAND test_opponent)
+
 # Integration test against an installed copy; skipped (exit 77) when
 # DUNE2000_DATA is not set.
 add_executable(test_real_data test_real_data.c)

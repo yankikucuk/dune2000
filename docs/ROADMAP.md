@@ -34,7 +34,14 @@ platforms and passing tests.
    UI_ENG and UIBB graphics (spec 7.2, 11.4, 11.5). Left: the menu page
    scripts and the widget engine (11.2, 11.3), the score screen (11.6),
    save and load (11.7).
-8. **Opponent**: activation, groups, `MonitorGroups`, base building (spec 9).
+8. **Opponent** (done): the parameter record with the Init defaults,
+   ActivateAI, DoAI with MCV deploy, GroupNewUnits, repairs, harvester
+   monitoring, unit production, overrides, attack groups, defence,
+   MonitorGroups (attack, protect, returning, repair, rampaging, defend
+   area), MonitorBuildings, RebuildBuildings with the placement score,
+   upgrades, carryall orders and starport purchases (spec 9). Left:
+   DoSpecialWeapons, DoProtection airlifts, DoRepairUnits (need the
+   special units and the repair pad).
 9. **Audio**: effects, voices, music (spec 5).
 10. **Campaign flow**: missions, events, briefings, globe, score, saves
     (spec 3, 6.9, 6.11, 11.6, 11.7).

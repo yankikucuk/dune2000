@@ -1,4 +1,5 @@
 #include "core/movement.h"
+#include "core/building.h"
 #include "core/specials.h"
 #include "core/unit.h"
 #include "core/world.h"
@@ -109,11 +110,15 @@ bool can_unit_use_square(World *world, int x, int y, const GameObject *object, i
     if (infantry && busy == CELL_BUILDING && (flags & CELL_BUILDING_DRIVE_ON) && occupant == side) {
         return true;    /* entering the own building through its entrance cell */
     }
-    if (unit->state == STATE_REPAIR_PAD) {
-        return building_covers(world, side, x, y);
-    }
-    if (unit->state == STATE_ATTACK_BUILDING) {
-        return building_covers(world, unit->target_side, x, y);
+    if (flags & CELL_BUILDING) {
+        /* a building cell is passable only for the unit that may enter it:
+           a unit going to its repair pad, or the attacker of that building */
+        if (unit->state == STATE_REPAIR_PAD) return building_covers(world, side, x, y);
+        if (unit->state == STATE_ATTACK_BUILDING) {
+            GameObject *target = building_on_cell(world, x, y, NULL);
+            return target != NULL && occupant == unit->target_side && target->index == unit->target_index;
+        }
+        return false;
     }
     if (unit->state == STATE_ATTACK_UNIT) {
         int dx = abs(x - unit->tile_x);

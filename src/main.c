@@ -182,6 +182,14 @@ static bool load_session(const Options *options, Session *session)
     world_start(&session->world, session->has_mission ? &session->mission : NULL, 0, GAME_SKIRMISH, 1);
     world_place_buildings(&session->world);
     world_place_units(&session->world);
+    /* computer control: the mission's opponent records, or every other side that owns something */
+    for (int side = 1; side < SIDE_COUNT; side++) {
+        World *world = &session->world;
+        bool owns = world->sides[side].lists[OBJECT_UNIT].count > 0 || world->sides[side].lists[OBJECT_BUILDING].count > 0;
+        if ((session->has_mission && world->opponents[side].active) || (!session->has_mission && owns)) {
+            world_activate_opponent(world, side);
+        }
+    }
     interface_init(&session->interface, &session->world, 0);
     return true;
 }
