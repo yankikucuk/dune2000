@@ -1,0 +1,103 @@
+/* Units (spec 7.1): creation, state changes, turning, animation and the
+   per-tick state machine. Combat states arrive with the combat milestone. */
+#ifndef DUNE2000_CORE_UNIT_H
+#define DUNE2000_CORE_UNIT_H
+
+#include "core/objects.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct World;
+struct Side;
+
+/* Unit states (the numbers are also the operations of SetUnitState). */
+enum UnitState {
+    UNIT_STATE_DEAD = 1,
+    UNIT_STATE_IDLE = 2,
+    UNIT_STATE_HUNT = 3,
+    UNIT_STATE_ATTACK_UNIT = 4,
+    UNIT_STATE_ATTACK_BUILDING = 5,
+    UNIT_STATE_ATTACK_TILE = 6,
+    UNIT_STATE_TRAVEL = 7,
+    UNIT_STATE_MOVE_TO_TILE = 8,
+    UNIT_STATE_STEP_ASIDE = 9,
+    UNIT_STATE_ATTACK_TILE_ON_ROUTE = 10,
+    UNIT_STATE_HARVESTER_DRIVE = 11,
+    UNIT_STATE_HARVEST = 12,
+    UNIT_STATE_RETURN_TO_REFINERY = 13,
+    UNIT_STATE_ENTER_REFINERY = 14,
+    UNIT_STATE_UNLOAD = 15,
+    UNIT_STATE_LEAVE_REFINERY = 16,
+    UNIT_STATE_DYING = 17,
+    UNIT_STATE_WAIT_CARRYALL = 18,
+    UNIT_STATE_CARRYALL_JOB = 21,
+    UNIT_STATE_RISE = 22,
+    UNIT_STATE_ENTER_BUILDING = 23,
+    UNIT_STATE_GO_TO_REPAIR = 24,
+    UNIT_STATE_REPAIRING = 25,
+    UNIT_STATE_LEAVE_PAD = 26,
+    UNIT_STATE_WORM_HUNT = 27,
+    UNIT_STATE_WORM_TARGET = 28,
+    UNIT_STATE_WORM_SLEEP = 29,
+    UNIT_STATE_MCV_DEPLOY = 30,
+    UNIT_STATE_SELF_DESTRUCT = 31,
+    UNIT_STATE_THUMPER = 32,
+    UNIT_STATE_LAST = 33
+};
+
+/* Infantry animation ids (ranges 0x4e3a90). */
+enum UnitAnimation {
+    ANIMATION_STAND = 0,
+    ANIMATION_WALK = 1,
+    ANIMATION_FIRE = 2,
+    ANIMATION_HIT_GROUND = 4,
+    ANIMATION_CRAWL = 5,
+    ANIMATION_THUMPER = 8,
+    ANIMATION_DEATH_FIRST = 9,
+    ANIMATION_DEATH_LAST = 13,
+    ANIMATION_FIDGET_OFFSET = 14
+};
+
+/* ModelAddUnit (0x43d2e0): create a unit of `template_index` on tile (x, y)
+   with a pixel offset; a destination different from the tile sends it
+   there. Returns the pool index or NO_OBJECT. */
+uint16_t unit_spawn(struct World *world, int side, int template_index, int x, int y, int destination_x,
+                    int destination_y, int offset_x, int offset_y);
+
+/* SetUnitState (0x486130): apply the transition rules; false when refused. */
+bool unit_set_state(struct World *world, GameObject *object, int operation);
+
+/* TurnBody (0x47c1e0): one facing step towards `wanted` every delay + 1
+   ticks; false when already facing it. */
+bool unit_turn_body(struct World *world, Unit *unit, int wanted);
+
+/* TurnTurret (0x47c270). */
+void unit_turn_turret(struct World *world, Unit *unit, int wanted);
+
+/* 0x47c380: select an infantry animation (ignored for vehicles). */
+void unit_set_animation(struct World *world, Unit *unit, int animation);
+
+/* 0x487700: may the unit be asked to step aside? */
+bool unit_can_be_displaced(const struct World *world, const GameObject *object);
+
+/* ScatterUnitsOnTile (0x47fdc0): send displaceable friendly units on (x, y)
+   into the step-aside state. */
+void unit_scatter_on_tile(struct World *world, struct Side *side, GameObject *mover, int x, int y);
+
+/* UpdateUnit (0x47fe60): one tick; false when the unit is to be removed. */
+bool unit_update(struct World *world, struct Side *side, GameObject *object);
+
+/* Order 19 (move): walk to a tile. */
+bool unit_order_move(struct World *world, struct Side *side, GameObject *object, int x, int y);
+
+/* 0x434cc0: reveal the shroud around one eighth of the friendly units. */
+void units_reveal_shroud(struct World *world);
+
+/* 0x4368e0: recompute the spice tile graphics of a rectangle. */
+void spice_redraw_tiles(struct World *world, int x0, int y0, int x1, int y1);
+
+/* 0x435410: the nearest spice cell for a harvester; false when none. */
+bool harvester_find_spice(struct World *world, struct Side *side, const Unit *unit, int *out_x, int *out_y);
+
+#endif

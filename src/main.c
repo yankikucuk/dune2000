@@ -135,6 +135,7 @@ static bool load_session(const Options *options, Session *session)
     }
     map_file_apply_attributes(&session->world.map, &session->attributes);
     world_start(&session->world, session->has_mission ? &session->mission : NULL, 0, GAME_SKIRMISH, 1);
+    world_place_units(&session->world);
     return true;
 }
 
@@ -148,6 +149,7 @@ static void draw_frame(Framebuffer *buffer, const MapView *view, const Session *
 {
     framebuffer_clear(buffer, 0);
     map_view_draw_tiles(buffer, view, &session->world.map, &session->tileset, true);
+    map_view_draw_units(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index);
     map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
                          &session->shade);
 }
@@ -193,6 +195,11 @@ static int run_self_test(Session *session)
     for (int i = 0; i < SPECIAL_COUNT; i++) {
         specials += world->specials.entries[i].active ? 1 : 0;
     }
+    int units = 0;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        units += world->sides[s].lists[OBJECT_UNIT].count;
+    }
+    printf("units: %d alive\n", units);
     printf("world: %d x %d, %d pre-placed objects, %d flags, %d specials, %d live objects after %d ticks\n",
            world->map.width, world->map.height, world->preplaced_count, world->flag_count, specials,
            objects, SELF_TEST_TICKS);

@@ -3,6 +3,7 @@
 #include "core/credits.h"
 #include "core/explosion.h"
 #include "core/shroud.h"
+#include "core/unit.h"
 
 #include <string.h>
 
@@ -31,7 +32,23 @@ void world_init(World *world, const GameData *data, uint32_t random_seed)
         side_create(&world->sides[i], (uint8_t)i, (uint8_t)i);
         world->sides[i].colour = (uint8_t)i;
     }
+    for (int i = 0; i < 64; i++) {
+        world->spice_pattern[i] = (uint8_t)(rng_next(&world->rng) & 3);
+    }
     world->mission_timer = -1;
+}
+
+void world_place_units(World *world)
+{
+    for (int i = 0; i < world->preplaced_count; i++) {
+        const PreplacedObject *object = &world->preplaced[i];
+        if (!tile_data_is_unit(object->tile_data)) {
+            continue;
+        }
+        int side = (int)(object->tile_data >> 16) & 7;
+        int template_index = (int)(object->tile_data & 0xff);
+        unit_spawn(world, side, template_index, object->x, object->y, object->x, object->y, 0, 0);
+    }
 }
 
 static void resolve_bloom(World *world, int x, int y, int bursts)
@@ -157,7 +174,16 @@ static void model_tick(World *world)
                 GameObject *object = side_object(side, index);
                 uint16_t next = object->next;
                 bool alive = true;
-                if (kind == OBJECT_BULLET) {
+                if (kind == OBJECT_UNIT) {
+                    alive = unit_update(world, side, object);
+                    if (!alive) {
+                        const Unit *unit = &object->as.unit;
+                        int special = world->data->templates.units[unit->template_index].special_kind;
+                        if (special == KIND_HARVESTER) side->live_harvesters--;
+                        if (special == KIND_CARRYALL && !(unit->flags & UNIT_DELIVERY_CARRIER)) side->live_carryalls--;
+                        side->live_units_per_template[unit->template_index]--;
+                    }
+                } else if (kind == OBJECT_BULLET) {
                     alive = bullet_tick(world, side, object);
                 } else if (kind == OBJECT_EXPLOSION) {
                     alive = explosion_tick(world, side, object);
@@ -191,7 +217,8 @@ void world_tick(World *world)
             credits_update_capacity(side, &world->data->templates);
         }
     }
-    /* unit shroud reveal (6.10), ProductionTick (6.6), carryall requests,
-       starport, deliveries (6.7), elimination and win / lose (6.11) follow
-       in the unit, building and campaign milestones */
+    units_reveal_shroud(world);
+    /* ProductionTick (6.6), carryall requests, starport, deliveries (6.7),
+       elimination and win / lose (6.11) follow in the building and
+       campaign milestones */
 }

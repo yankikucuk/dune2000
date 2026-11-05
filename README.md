@@ -13,7 +13,7 @@ plain C.
 
 | Path | Contents |
 |---|---|
-| `src/core/` | deterministic simulation: game clock, map cells, sides, objects, orders, economy, opponent |
+| `src/core/` | deterministic simulation: game clock, map cells, sides and the object pool, units and movement, specials, bullets, explosions, shroud, radar, credits |
 | `src/data/` | readers for the original data files (`PALETTE.BIN`, `.R8/.R16`, `.MAP`, `TILEATR*.BIN`, …) |
 | `src/render/` | software renderer: frame buffer, blits, map view, display list |
 | `src/platform/` | SDL3 layer (window, input, audio, presenting the frame buffer) |

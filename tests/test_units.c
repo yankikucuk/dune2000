@@ -1,0 +1,252 @@
+/* Unit milestone: creation, state rules, turning, passability, routes,
+   movement and harvesting (spec 7.1, 10). */
+#include "core/movement.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define TRIKE 0
+#define INFANTRY 1
+#define HARVESTER 2
+#define REFINERY_TEMPLATE 0
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 3;
+    t->units[TRIKE].hit_points = 100;
+    t->units[TRIKE].speed = 4 << 16;          /* four pixels per tick */
+    t->units[TRIKE].body_turn_delay = 0;
+    t->units[TRIKE].primary_weapon = 0xff;
+    t->units[TRIKE].sight_range = 2;
+    t->units[TRIKE].body_element = 0;
+    t->units[TRIKE].turret_element = -1;
+    t->units[INFANTRY] = t->units[TRIKE];
+    t->units[INFANTRY].infantry = 1;
+    t->units[INFANTRY].speed = 1 << 16;
+    t->units[HARVESTER] = t->units[TRIKE];
+    t->units[HARVESTER].special_kind = KIND_HARVESTER;
+    t->units[HARVESTER].speed = 2 << 16;
+    for (int i = 0; i < 3; i++) {
+        for (int f = 0; f < 32; f++) t->units[i].facing_frame[f] = (uint8_t)f;
+    }
+    t->building_count = 1;
+    t->buildings[REFINERY_TEMPLATE].kind = 4;
+    t->buildings[REFINERY_TEMPLATE].exit_x = 1;
+    t->buildings[REFINERY_TEMPLATE].exit_y = 2;
+    t->buildings[REFINERY_TEMPLATE].height_px = 64;
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    data->speed.factor[1][0] = 0.5f;
+    data->vars.harvest_load_spice_delay = 2;
+    data->vars.harvest_unload_delay = 1;
+    data->vars.harvest_blob_value = 100;
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    int offset = 0;
+    for (int r = 0; r < 8; r++) {
+        data->circles.offset[r] = offset;
+        int d = 2 * r + 1;
+        for (int row = 0; row < d; row++)
+            for (int col = 0; col < d; col++) {
+                int dx = col - r, dy = row - r;
+                data->circles.pixels[offset + row * d + col] = (dx * dx + dy * dy <= r * r) ? 0 : 0xff;
+            }
+        offset += d * d;
+    }
+    return data;
+}
+
+static World *make_world(GameData *data, int size)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 7);
+    world->map.width = size;
+    world->map.height = size;
+    for (int i = 0; i < size * size; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+        world->map.cells[i].shroud = SHROUD_INITIAL;
+    }
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    return world;
+}
+
+static void block_cell(World *world, int x, int y)
+{
+    map_cell(&world->map, x, y)->flags &= ~(uint32_t)(CELL_DRIVE_ON | CELL_WALK_ON);
+}
+
+static void test_spawn_and_state(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    uint16_t index = unit_spawn(world, 0, TRIKE, 3, 4, 3, 4, 0, 0);
+    EXPECT(index == 999);
+    GameObject *object = side_object(&world->sides[0], index);
+    Unit *unit = &object->as.unit;
+    EXPECT(unit->state == UNIT_STATE_IDLE && unit->hit_points == 100 && unit->tile_x == 3 && unit->tile_y == 4);
+    EXPECT((unit->x >> 16) == 3 * 32 + 16 && unit->target_index == NO_OBJECT && unit->refinery_index == NO_OBJECT);
+    const MapCell *cell = map_cell(&world->map, 3, 4);
+    EXPECT((cell->flags & CELL_VEHICLE_OR_BUILDING) && (cell->flags & 7) == 0);
+    EXPECT(world->sides[0].live_units_per_template[TRIKE] == 1 && world->sides[0].units_created == 1);
+    /* unarmed: hunt refused; dying accepts nothing afterwards */
+    EXPECT(!unit_set_state(world, object, UNIT_STATE_HUNT));
+    EXPECT(unit_set_state(world, object, UNIT_STATE_STEP_ASIDE) && unit->previous_state == UNIT_STATE_IDLE);
+    EXPECT(unit_set_state(world, object, UNIT_STATE_IDLE) && unit->state == UNIT_STATE_IDLE && unit->previous_state == 1);
+    EXPECT(unit_set_state(world, object, UNIT_STATE_DYING) && !unit_set_state(world, object, UNIT_STATE_IDLE));
+    /* infantry take slot 4 first and share the tile */
+    uint16_t a = unit_spawn(world, 1, INFANTRY, 5, 5, 5, 5, 0, 0);
+    uint16_t b = unit_spawn(world, 1, INFANTRY, 5, 5, 5, 5, 0, 0);
+    EXPECT(a != NO_OBJECT && b != NO_OBJECT);
+    EXPECT(side_object(&world->sides[1], a)->as.unit.slot_current == 4 && side_object(&world->sides[1], b)->as.unit.slot_current == 3);
+    EXPECT((map_cell(&world->map, 5, 5)->flags & 0x3e0) == 0x300 && (map_cell(&world->map, 5, 5)->flags & 7) == 1);
+    free(world);
+    free(data);
+}
+
+static void test_turning(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    uint16_t index = unit_spawn(world, 0, TRIKE, 1, 1, 1, 1, 0, 0);
+    Unit *unit = &side_object(&world->sides[0], index)->as.unit;
+    unit->facing = 2;
+    EXPECT(unit_turn_body(world, unit, 30) && unit->facing == 1);   /* shortest way round */
+    EXPECT(unit_turn_body(world, unit, 30) && unit->facing == 0);
+    EXPECT(unit_turn_body(world, unit, 30) && unit->facing == 31);
+    unit->facing = 10;
+    EXPECT(unit_turn_body(world, unit, 20) && unit->facing == 11);
+    EXPECT(!unit_turn_body(world, unit, 11));
+    free(world);
+    free(data);
+}
+
+static void test_passability(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 1, 1, 1, 1, 0, 0);
+    uint16_t foot = unit_spawn(world, 0, INFANTRY, 2, 2, 2, 2, 0, 0);
+    const GameObject *trike_object = side_object(&world->sides[0], trike);
+    const GameObject *foot_object = side_object(&world->sides[0], foot);
+    EXPECT(!can_unit_use_square(world, -1, 0, trike_object, 0, ROUTE_STRICT));
+    EXPECT(can_unit_use_square(world, 3, 3, trike_object, 0, ROUTE_STRICT));
+    block_cell(world, 3, 3);
+    EXPECT(!can_unit_use_square(world, 3, 3, trike_object, 0, ROUTE_STRICT));
+    EXPECT(!can_unit_use_square(world, 1, 1, foot_object, 0, ROUTE_STRICT));     /* vehicle present */
+    EXPECT(!can_unit_use_square(world, 2, 2, trike_object, 0, ROUTE_STRICT));    /* own infantry, no crusher */
+    EXPECT(can_unit_use_square(world, 2, 2, foot_object, 0, ROUTE_STRICT));      /* a free slot remains */
+    EXPECT(can_unit_use_square(world, 2, 2, trike_object, 0, ROUTE_ATTACK_MOVE));
+    EXPECT(free_infantry_slot_mask(0x3e0) == 0 && free_infantry_slot_mask(0x200) == 0x100);
+    free(world);
+    free(data);
+}
+
+static void test_route_and_move(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    /* a wall from (6,0) to (6,12) forces a detour round its south end */
+    for (int y = 0; y <= 12; y++) block_cell(world, 6, y);
+    uint16_t index = unit_spawn(world, 0, TRIKE, 2, 5, 2, 5, 0, 0);
+    GameObject *object = side_object(&world->sides[0], index);
+    Unit *unit = &object->as.unit;
+    PathResult *path = malloc(sizeof *path);
+    find_path(world, object, 0, 2, 5, 10, 5, ROUTE_STRICT, path);
+    EXPECT(path->status == 1 && path->length > 8);
+    for (int i = 0; i < path->length; i++) {
+        EXPECT(map_cell(&world->map, path->x[i], path->y[i])->flags & CELL_DRIVE_ON);
+    }
+    EXPECT(path->x[path->length - 1] == 10 && path->y[path->length - 1] == 5);
+    EXPECT(unit_order_move(world, &world->sides[0], object, 10, 5) && unit->state == UNIT_STATE_TRAVEL);
+    int ticks = 0;
+    while (unit->state == UNIT_STATE_TRAVEL && ticks < 2000) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(unit->state == UNIT_STATE_IDLE && unit->tile_x == 10 && unit->tile_y == 5);
+    EXPECT((unit->x >> 16) == 10 * 32 + 16 && (unit->y >> 16) == 5 * 32 + 16);
+    EXPECT(ticks > 60 && ticks < 400);
+    EXPECT(!(map_cell(&world->map, 2, 5)->flags & CELL_VEHICLE_OR_BUILDING));
+    EXPECT(map_cell(&world->map, 10, 5)->flags & CELL_VEHICLE_OR_BUILDING);
+    /* the unit revealed the shroud on its way */
+    EXPECT(shroud_is_revealed(map_cell(&world->map, 10, 5)) && shroud_is_revealed(map_cell(&world->map, 2, 5)));
+    EXPECT(!shroud_is_revealed(map_cell(&world->map, 15, 15)));
+    /* half speed terrain */
+    map_cell(&world->map, 10, 5)->flags |= 1u << CELL_SPEED_TYPE_SHIFT;
+    EXPECT(unit_step_speed(world, unit, true) == 2 << 16);
+    unit->hit_points = 20;
+    EXPECT(unit_step_speed(world, unit, true) == (int32_t)(2 * 0.85 * 65536));
+    free(path);
+    free(world);
+    free(data);
+}
+
+static void test_harvesting(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 12);
+    /* a refinery footprint at (2,2) with the dock at (3,4); the record is placed by hand */
+    Side *side = &world->sides[0];
+    uint16_t refinery = side_allocate(side, OBJECT_BUILDING);
+    Building *building = &side_object(side, refinery)->as.building;
+    building->template_index = REFINERY_TEMPLATE;
+    building->x = (2 * 32) << 16;
+    building->y = ((2 * 32) + 64) << 16;
+    building->owner_side = 0;
+    MapCell *spice = map_cell(&world->map, 8, 8);
+    spice->flags |= 2u << CELL_SPICE_SHIFT;
+    uint16_t index = unit_spawn(world, 0, HARVESTER, 3, 4, 3, 4, 0, 0);
+    GameObject *object = side_object(side, index);
+    Unit *unit = &object->as.unit;
+    EXPECT(unit->state == UNIT_STATE_HARVEST && unit->refinery_index == refinery && side->live_harvesters == 1);
+    int ticks = 0;
+    while (map_spice_level(spice) > 0 && ticks < 3000) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(map_spice_level(spice) == 0 && unit->cargo == 2 && unit->tile_x == 8 && unit->tile_y == 8);
+    EXPECT(spice->tile >= 48 && spice->tile <= 71);
+    while (unit->state != UNIT_STATE_UNLOAD && ticks < 6000) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(unit->state == UNIT_STATE_UNLOAD && unit->tile_x == 3 && unit->tile_y == 4 && unit->facing == 12);
+    while (unit->cargo > 0 && ticks < 6100) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(unit->cargo == 0 && side->spice_harvested == 200 && side->spice + side->spice_drip == 200);
+    for (int i = 0; i < 60; i++) world_tick(world);
+    EXPECT(unit->state == UNIT_STATE_IDLE || unit->state == UNIT_STATE_HARVESTER_DRIVE);
+    free(world);
+    free(data);
+}
+
+static void test_death(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    uint16_t index = unit_spawn(world, 0, INFANTRY, 2, 2, 2, 2, 0, 0);
+    GameObject *object = side_object(&world->sides[0], index);
+    EXPECT(unit_set_state(world, object, UNIT_STATE_DYING));
+    for (int i = 0; i < 51; i++) world_tick(world);
+    EXPECT(world->sides[0].lists[OBJECT_UNIT].count == 0 && world->sides[0].live_units_per_template[INFANTRY] == 0);
+    EXPECT((map_cell(&world->map, 2, 2)->flags & 0x3ef) == 0);
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_spawn_and_state();
+    test_turning();
+    test_passability();
+    test_route_and_move();
+    test_harvesting();
+    test_death();
+    return 0;
+}

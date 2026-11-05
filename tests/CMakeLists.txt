@@ -19,6 +19,10 @@ add_executable(test_world test_world.c)
 target_link_libraries(test_world PRIVATE dune2000_core)
 add_test(NAME world COMMAND test_world)
 
+add_executable(test_units test_units.c)
+target_link_libraries(test_units PRIVATE dune2000_core)
+add_test(NAME units COMMAND test_units)
+
 # Integration test against an installed copy; skipped (exit 77) when
 # DUNE2000_DATA is not set.
 add_executable(test_real_data test_real_data.c)

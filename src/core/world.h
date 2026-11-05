@@ -59,7 +59,12 @@ typedef struct World {
     uint8_t crate_limit;              /* byte 0x540ba8 */
     bool crates_enabled;              /* option 0x6b2374 */
     bool won, lost;
+    uint32_t reveal_counter;          /* 0x540bac, selects the eighth of units revealed per tick */
+    uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
 } World;
+
+/* Spawn the pre-placed units of the map (buildings wait for their milestone). */
+void world_place_units(World *world);
 
 /* CreateSide for the eight sides, trig tables, random seed; the map must
    be loaded into world->map by the caller before world_start. */

@@ -1,4 +1,6 @@
 #include "render/map_view.h"
+#include "core/shroud.h"
+#include "core/unit.h"
 
 static int floor_div(int value, int divisor)
 {
@@ -79,6 +81,65 @@ void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *m
                 continue;
             }
             framebuffer_blit_shade(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height, shade->darken);
+        }
+    }
+}
+
+static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const Resource *sprites, int sprite, int x, int y)
+{
+    if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) {
+        return;
+    }
+    const ResourceImage *image = &sprites->images[sprite];
+    if (image->pixels == NULL || image->depth != 8) {
+        return;
+    }
+    framebuffer_blit_transparent(buffer, clip, x - image->hot_spot_x, y - image->hot_spot_y, image->pixels,
+                                 image->width, image->height);
+}
+
+void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *world,
+                         const Resource *sprites, const SpriteIndex *index)
+{
+    const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
+    const Templates *templates = &world->data->templates;
+    for (int pass = 0; pass < 2; pass++) {          /* ground units first, then air */
+        for (int s = 0; s < SIDE_COUNT; s++) {
+            const Side *side = &world->sides[s];
+            for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+                const Unit *unit = &side_object_const(side, i)->as.unit;
+                bool air = (unit->flags & UNIT_AIR) != 0;
+                if (air != (pass == 1) || (unit->flags & UNIT_NOT_DRAWN)) {
+                    continue;
+                }
+                const MapCell *cell = &world->map.cells[unit->tile_y * world->map.width + unit->tile_x];
+                if (!shroud_is_revealed(cell) && s != world->local_side) {
+                    continue;
+                }
+                const UnitTemplate *template = &templates->units[unit->template_index];
+                int element = template->body_element;
+                if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) {
+                    continue;
+                }
+                int screen_x = (unit->x >> 16) - view->scroll_x;
+                int screen_y = (unit->y >> 16) - (unit->altitude >> 16) - view->scroll_y + VIEW_TOP;
+                int rotation = unit->animation_id >= ANIMATION_DEATH_FIRST
+                             ? unit->animation_id - ANIMATION_DEATH_FIRST : template->facing_frame[unit->facing & 31];
+                int row = unit->animation_frame;
+                if (row >= templates->unit_frames[element]) {
+                    row = templates->unit_frames[element] > 0 ? templates->unit_frames[element] - 1 : 0;
+                }
+                if (rotation >= templates->unit_rotations[element]) {
+                    rotation = 0;
+                }
+                blit_sprite(buffer, &clip, sprites, index->unit[element][row][rotation], screen_x, screen_y);
+                int turret = template->turret_element;
+                if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
+                    int turret_rotation = template->facing_frame[unit->turret_facing & 31];
+                    if (turret_rotation >= templates->unit_rotations[turret]) turret_rotation = 0;
+                    blit_sprite(buffer, &clip, sprites, index->unit[turret][0][turret_rotation], screen_x, screen_y);
+                }
+            }
         }
     }
 }

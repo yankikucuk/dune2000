@@ -2,6 +2,11 @@
 #include "core/bullet.h"
 #include "core/explosion.h"
 #include "core/world.h"
+#include "core/credits.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+
+#include <stdlib.h>
 
 #define FREE_CELL_MASK 0x7003f8u       /* bloom bursts need an empty cell */
 #define CRATE_CELL_MASK 0x73f8u
@@ -152,4 +157,97 @@ void specials_tick(World *world)
     if (world->crates_enabled && crates < world->crate_limit) {
         specials_add_random_crate(world);
     }
+}
+
+static int find_entry_at(const SpecialTable *table, int x, int y)
+{
+    for (int i = 0; i < SPECIAL_COUNT; i++) {
+        const SpecialEntry *entry = &table->entries[i];
+        if (entry->active && entry->x == x && entry->y == y) {
+            return i;
+        }
+    }
+    return NO_SPECIAL;
+}
+
+static void deactivate(World *world, SpecialEntry *entry)
+{
+    entry->active = 0;
+    map_cell(&world->map, entry->x, entry->y)->flags &= ~(uint32_t)CELL_SPECIAL;
+}
+
+/* Crate type 4: a random unit template, rerolled for the kinds that cannot
+   stand on the ground; infantry arrive as five. */
+static void deliver_crate_unit(World *world, int side, int x, int y)
+{
+    const Templates *templates = &world->data->templates;
+    int template_index = 0;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        template_index = rng_next(&world->rng) % 24;
+        if (template_index >= templates->unit_count) continue;
+        int kind = templates->units[template_index].special_kind;
+        if (kind != KIND_SANDWORM && kind != KIND_FRIGATE && kind != KIND_ORNITHOPTER && kind != KIND_CARRYALL
+            && kind != KIND_DEATH_HAND) {
+            break;
+        }
+    }
+    int count = templates->units[template_index].infantry ? 5 : 1;
+    for (int i = 0; i < count; i++) {
+        unit_spawn(world, side, template_index, x, y, x, y, 0, 0);
+    }
+}
+
+bool specials_enter_cell(World *world, int side_index, uint16_t unit_index, int x, int y)
+{
+    int index = find_entry_at(&world->specials, x, y);
+    if (index == NO_SPECIAL) {
+        return false;
+    }
+    SpecialEntry *entry = &world->specials.entries[index];
+    Side *side = &world->sides[side_index];
+    GameObject *object = side_object(side, unit_index);
+    if (object->kind != OBJECT_UNIT || world->data->templates.units[object->as.unit.template_index].special_kind == KIND_SANDWORM) {
+        return false;
+    }
+    if (entry->stage >= BLOOM_FIRST_STAGE) {
+        if (entry->stage == BLOOM_FIRST_STAGE) {
+            return false;    /* an immature bloom is harmless */
+        }
+        specials_spread_spice(world, x, y, entry->stage - 4);   /* stages 8..10 spread 4 / 5 / 6 */
+        bloom_reset(world, entry);
+        return true;
+    }
+    switch (entry->stage) {
+    case CRATE_CASH:
+        credits_add_cash(side, world->data->vars.crate_cash);
+        break;
+    case CRATE_EXPLODE:
+        /* EX_WHITEN1 and the crate bullet (0x6cec2f) are applied by the combat milestone */
+        break;
+    case CRATE_REVEAL:
+        if (side_index == world->local_side) {
+            shroud_reveal_all(&world->map, &world->radar);
+        }
+        break;
+    case CRATE_HIDE:
+        if (side_index == world->local_side) {
+            shroud_hide_all(&world->map);
+        }
+        break;
+    case CRATE_UNIT:
+        deliver_crate_unit(world, side_index, x, y);
+        break;
+    case CRATE_STEALTH:
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            Unit *unit = &side_object(side, i)->as.unit;
+            if (abs(unit->tile_x - x) <= 3 && abs(unit->tile_y - y) <= 3) {
+                unit->flags |= UNIT_CAN_CLOAK;
+            }
+        }
+        break;
+    default:
+        break;   /* "Someone picked up an unsupported crate type" */
+    }
+    deactivate(world, entry);
+    return true;
 }

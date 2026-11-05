@@ -3,6 +3,7 @@
 #define DUNE2000_RENDER_MAP_VIEW_H
 
 #include "core/map.h"
+#include "core/world.h"
 #include "data/resource.h"
 #include "data/sprites.h"
 #include "render/shade.h"
@@ -27,5 +28,10 @@ void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *ma
    pass and stay black. */
 void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *map,
                           const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
+
+/* Draw the ground and air units of every side (BlitVehicles 0x410600):
+   body sprite by element, animation row and facing frame, then the turret. */
+void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *world,
+                         const Resource *sprites, const SpriteIndex *index);
 
 #endif
