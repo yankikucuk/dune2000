@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.25)
+project(dune2000 VERSION 0.1.0 LANGUAGES C)
+
+# Dune 2000 rewrite: C17 core, software renderer, SDL3 platform layer.
+# See README.md and docs/adr/ for the decisions behind this layout.
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+option(DUNE2000_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+
+include(cmake/sdl3.cmake)
+
+# Core and data modules contain no platform code and are linked into the
+# game and into the tests.
+add_library(dune2000_core STATIC
+  src/core/game_clock.c
+  src/core/map.c
+  src/data/palette.c
+  src/data/resource.c
+  src/data/map_file.c
+  src/data/file_bytes.c
+  src/render/framebuffer.c
+  src/render/map_view.c
+)
+target_include_directories(dune2000_core PUBLIC src)
+target_compile_options(dune2000_core PRIVATE
+  $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic
+    $<$<BOOL:${DUNE2000_WARNINGS_AS_ERRORS}>:-Werror>>
+  $<$<C_COMPILER_ID:MSVC>:/W4 $<$<BOOL:${DUNE2000_WARNINGS_AS_ERRORS}>:/WX>>
+)
+
+add_executable(dune2000
+  src/main.c
+  src/platform/sdl_platform.c
+)
+target_link_libraries(dune2000 PRIVATE dune2000_core SDL3::SDL3)
+target_compile_options(dune2000 PRIVATE
+  $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic
+    $<$<BOOL:${DUNE2000_WARNINGS_AS_ERRORS}>:-Werror>>
+  $<$<C_COMPILER_ID:MSVC>:/W4 $<$<BOOL:${DUNE2000_WARNINGS_AS_ERRORS}>:/WX>>
+)
+
+enable_testing()
+add_subdirectory(tests)

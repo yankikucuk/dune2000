@@ -1,0 +1,53 @@
+# dune2000
+
+A from-scratch rewrite of Westwood's Dune 2000 (1998) in C17, built on the
+engine specification kept in `~/Developer/experiments/dune/engine-spec/`.
+Single player and skirmish first; network play is planned later.
+
+The game is a deterministic tick simulation with a 640 × 400 software
+renderer, exactly like the original. SDL3 provides the window, input,
+audio and the final presentation of the frame buffer; everything else is
+plain C.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/core/` | deterministic simulation: game clock, map cells, sides, objects, orders, economy, opponent |
+| `src/data/` | readers for the original data files (`PALETTE.BIN`, `.R8/.R16`, `.MAP`, `TILEATR*.BIN`, …) |
+| `src/render/` | software renderer: frame buffer, blits, map view, display list |
+| `src/platform/` | SDL3 layer (window, input, audio, presenting the frame buffer) |
+| `src/main.c` | entry point and the frame loop |
+| `tests/` | self-contained C tests (CTest) with synthetic fixtures |
+| `docs/adr/` | architecture decision records |
+| `docs/ROADMAP.md` | milestones |
+
+## Building
+
+Requirements: CMake 3.25+, a C17 compiler, SDL3 (found with
+`find_package`; fetched and built automatically when absent).
+
+```
+cmake --preset default
+cmake --build --preset default
+ctest --preset default
+```
+
+## Running
+
+The game reads the original `Data` directory of an installed copy:
+
+```
+./build/dune2000 --data /path/to/Data --map 2PLAY1 --tileset BLOXBASE --attributes TILEATR2
+```
+
+Arrow keys scroll, Escape quits. `--self-test` loads the data and exits;
+`--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid).
+Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
+an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).
+
+## Conventions
+
+C17 with warnings as errors; `snake_case` functions, `PascalCase` types;
+every rule taken from the specification cites its chapter and the
+original function address in a comment.

@@ -1,0 +1,39 @@
+/* The 640 x 400 software frame buffer (spec 4.8). Pixels are 8-bit palette
+   indexes like the original 8-bit path; the platform layer converts them
+   to RGBA when presenting. */
+#ifndef DUNE2000_RENDER_FRAMEBUFFER_H
+#define DUNE2000_RENDER_FRAMEBUFFER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define SCREEN_WIDTH 640
+#define SCREEN_HEIGHT 400
+
+/* View geometry of the original interface (spec 4.8). */
+#define VIEW_TOP 20
+#define VIEW_WIDTH 480
+#define VIEW_HEIGHT (SCREEN_HEIGHT - VIEW_TOP)
+#define TILE_SIZE 32
+
+typedef struct Framebuffer {
+    uint8_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+} Framebuffer;
+
+typedef struct ClipRect {
+    int left, top, right, bottom;   /* right and bottom are exclusive */
+} ClipRect;
+
+void framebuffer_clear(Framebuffer *buffer, uint8_t colour);
+
+/* Opaque copy of an 8-bit image (no transparency), clipped to the rectangle
+   (BlitTImageCopy 0x41a420). */
+void framebuffer_blit_opaque(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                             const uint8_t *pixels, int width, int height);
+
+/* Copy with colour index 0 transparent, clipped (BlitClipTImage 0x4188a0 with
+   the transparent flag only). */
+void framebuffer_blit_transparent(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                                  const uint8_t *pixels, int width, int height);
+
+#endif
