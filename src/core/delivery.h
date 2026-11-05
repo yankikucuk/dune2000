@@ -1,0 +1,36 @@
+/* Deliveries (spec 6.7): carryall drops and frigate landings. */
+#ifndef DUNE2000_CORE_DELIVERY_H
+#define DUNE2000_CORE_DELIVERY_H
+
+#include "core/side.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct World;
+
+enum DeliveryKind {
+    DELIVERY_CARRYALL = 1,
+    DELIVERY_FRIGATE = 2
+};
+
+#define DELIVERY_UNIT_DELIVERED 0xfe
+#define DELIVERY_END 0xff
+
+/* Book a delivery; units is 0xff-terminated. False when the queue is full
+   ("Too many deliveries"). */
+bool delivery_add(struct World *world, Side *side, int x, int y, int kind, int action, const uint8_t *units,
+                  int32_t due_tick);
+
+/* 0x456e10: launch the deliveries that are due (one side per 8 ticks). */
+void delivery_tick(struct World *world, Side *side);
+
+/* 0x486930: move the target tile (x, y) to the nearest map edge, `margin`
+   tiles outside; returns the facing of an aircraft entering from there. */
+int delivery_map_edge(const struct World *world, int *x, int *y, int margin);
+
+/* 0x486660: unload the next unit of the carrier's delivery when the cell
+   below is free. False when the delivery is finished or abandoned. */
+bool delivery_unload(struct World *world, Side *side, GameObject *carrier);
+
+#endif

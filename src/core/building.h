@@ -1,0 +1,91 @@
+/* Buildings (spec 7.3): creation, cell footprint, concrete, walls, the
+   per-tick update, destruction, sale and capture. */
+#ifndef DUNE2000_CORE_BUILDING_H
+#define DUNE2000_CORE_BUILDING_H
+
+#include "core/objects.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct World;
+struct Side;
+
+/* Building kinds (template +0x5c). */
+enum BuildingKind {
+    BUILDING_KIND_OUTPOST = 1,
+    BUILDING_KIND_CONSTRUCTION_YARD = 2,
+    BUILDING_KIND_REFINERY = 4,
+    BUILDING_KIND_SILO = 5,
+    BUILDING_KIND_REPAIR_PAD = 6,
+    BUILDING_KIND_LIGHT_FACTORY = 7,
+    BUILDING_KIND_HEAVY_FACTORY = 8,
+    BUILDING_KIND_HIGH_TECH = 9,
+    BUILDING_KIND_ATREIDES_HIGH_TECH = 10,
+    BUILDING_KIND_BARRACKS = 11,
+    BUILDING_KIND_WOR = 12,
+    BUILDING_KIND_STARPORT = 13,
+    BUILDING_KIND_WALL = 14,
+    BUILDING_KIND_CONCRETE = 15,
+    BUILDING_KIND_TURRET = 16,
+    BUILDING_KIND_PALACE_A = 17,
+    BUILDING_KIND_PALACE_B = 18,
+    BUILDING_KIND_PALACE_C = 19
+};
+
+enum BuildingState {
+    BUILDING_STATE_IDLE = 2,
+    BUILDING_STATE_ATTACK_UNIT = 4,
+    BUILDING_STATE_ATTACK_BUILDING = 5,
+    BUILDING_STATE_ATTACK_TILE = 6,
+    BUILDING_STATE_DYING = 17
+};
+
+/* MyVersionOfBuilding (0x455370): the side's house template of a building
+   type id, or -1. */
+int building_house_version(const struct World *world, const struct Side *side, int type_id);
+
+/* MyVersionOfUnit (0x455490). */
+int unit_house_version(const struct World *world, const struct Side *side, int type_id);
+
+/* Footprint check of order 38 (0x43f160): every footprint cell inside the
+   map and free of occupants. */
+bool building_footprint_free(const struct World *world, int template_index, int x, int y);
+
+/* 0x42b130: the 3 x 3 area around (x, y) is build-on and free except for
+   the centre cell (the deploying MCV). */
+bool building_mcv_area_free(const struct World *world, int x, int y);
+
+/* ModelAddBuilding (0x43dde0). Returns the pool index or NO_OBJECT. */
+uint16_t building_spawn(struct World *world, int side, int template_index, int x, int y, bool preplaced,
+                        bool no_extras, bool no_yard_animation);
+
+/* LayConcrete (0x43dc40) for order 38 with the concrete template. */
+void building_lay_concrete(struct World *world, int side, int template_index, int x, int y);
+
+/* Building tick (0x483a80); false when the record is to be unlinked. */
+bool building_update(struct World *world, struct Side *side, GameObject *object);
+
+/* DestroyBuilding (0x484c70). */
+void building_destroy(struct World *world, int side, uint16_t index, bool no_survivors);
+
+/* Order 35 (0x43e910): start the sell animation or remove at once. */
+void building_sell(struct World *world, struct Side *side, GameObject *object);
+
+/* Capture (0x4565f0): false when refused. */
+bool building_capture(struct World *world, int victim_side, int new_side, uint16_t index);
+
+/* 0x4568c0: re-elect the primary building of a kind after a loss. */
+void building_reelect_primary(struct World *world, struct Side *side, int kind);
+
+/* Primary slot index of a building kind, -1 when the kind has none. */
+int building_primary_slot(int kind);
+
+/* The tile of the building's origin cell. */
+static inline int building_tile_x(const Building *building) { return (building->x >> 16) / 32; }
+int building_tile_y(const struct World *world, const Building *building);
+
+/* The building, if any, whose solid footprint covers (x, y) (0x4a2240). */
+GameObject *building_on_cell(struct World *world, int x, int y, int *out_side);
+
+#endif

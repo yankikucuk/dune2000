@@ -96,6 +96,15 @@ typedef struct Side {
     ProductionRecord unit_queue[UNIT_QUEUE_SLOTS]; /* +0x26530 */
     ProductionRecord upgrade_build;                /* +0x265f8 */
     int32_t upgrade_on_hold;      /* +0x26608 */
+    int8_t buildable_building[TYPE_COUNT];        /* template index per building type id, -1 none (0x454d70) */
+    int8_t buildable_unit[TYPE_COUNT];            /* template index per unit type id, -1 none */
+    int32_t starport_price[MAX_UNIT_TEMPLATES];   /* +0x24448 */
+    int32_t starport_ordered[MAX_UNIT_TEMPLATES]; /* +0x24268 */
+    int32_t starport_timer;                       /* price update countdown */
+    int32_t stock_timer;
+    bool starport_order_pending;                  /* +0x262a5 */
+    bool low_money_announced;                     /* 0x50eff0 */
+    int32_t repair_tick;
 } Side;
 
 /* CreateSide (0x4548b0): empty pool chained in index order, every list

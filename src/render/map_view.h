@@ -29,6 +29,11 @@ void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *ma
 void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *map,
                           const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
 
+/* Draw the buildings (foundations 0x40f540 and the display list of 4.8):
+   base image, animation frame or damaged frame, build-up frames. */
+void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const World *world,
+                             const Resource *sprites, const SpriteIndex *index);
+
 /* Draw the ground and air units of every side (BlitVehicles 0x410600):
    body sprite by element, animation row and facing frame, then the turret. */
 void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *world,

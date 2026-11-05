@@ -4,6 +4,8 @@
 #include "core/explosion.h"
 #include "core/shroud.h"
 #include "core/unit.h"
+#include "core/building.h"
+#include "core/delivery.h"
 
 #include <string.h>
 
@@ -36,6 +38,39 @@ void world_init(World *world, const GameData *data, uint32_t random_seed)
         world->spice_pattern[i] = (uint8_t)(rng_next(&world->rng) & 3);
     }
     world->mission_timer = -1;
+}
+
+void world_announce(World *world, int side, GameMessage message)
+{
+    if (side != world->local_side) return;
+    if (world->message_count >= 32) return;
+    world->messages[(world->message_head + world->message_count) % 32] = message;
+    world->message_count++;
+}
+
+GameMessage world_next_message(World *world)
+{
+    if (world->message_count == 0) return MESSAGE_NONE;
+    GameMessage message = world->messages[world->message_head];
+    world->message_head = (world->message_head + 1) % 32;
+    world->message_count--;
+    return message;
+}
+
+void world_place_buildings(World *world)
+{
+    for (int i = 0; i < world->preplaced_count; i++) {
+        const PreplacedObject *object = &world->preplaced[i];
+        if (!tile_data_is_building(object->tile_data)) continue;
+        int side = (int)(object->tile_data >> 16) & 7;
+        int type = (int)(object->tile_data & 0xff);
+        if (object->tile_data >= 0x800000c8u && object->tile_data <= 0x800000cau) {
+            continue;    /* start-code markers: special buildings of the campaign milestone */
+        }
+        int template_index = building_house_version(world, &world->sides[side], type);
+        if (template_index < 0) continue;
+        building_spawn(world, side, template_index, object->x, object->y, true, false, true);
+    }
 }
 
 void world_place_units(World *world)
@@ -143,7 +178,16 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
     radar_rebuild(&world->radar, &world->map);
     /* Starting cash goes into the cash pool (0x454c40). */
     for (int i = 0; i < SIDE_COUNT; i++) {
-        world->sides[i].cash = world->sides[i].starting_cash;
+        Side *side = &world->sides[i];
+        side->cash = side->starting_cash;
+        for (int t = 0; t < TYPE_COUNT; t++) {
+            side->buildable_building[t] = -1;
+            side->buildable_unit[t] = -1;
+        }
+        side->building_build.type = -1;
+        side->upgrade_build.type = -1;
+        for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) side->unit_queue[q].type = -1;
+        production_starport_offers(world, side);
     }
 }
 
@@ -183,6 +227,17 @@ static void model_tick(World *world)
                         if (special == KIND_CARRYALL && !(unit->flags & UNIT_DELIVERY_CARRIER)) side->live_carryalls--;
                         side->live_units_per_template[unit->template_index]--;
                     }
+                } else if (kind == OBJECT_BUILDING) {
+                    alive = building_update(world, side, object);
+                    if (!alive && (object->as.building.flags & BUILDING_SOLD)) {
+                        int template_index = object->as.building.template_index;
+                        int32_t refund = world->data->templates.buildings[template_index].cost[0] / 2;
+                        if (world->data->templates.buildings[template_index].kind == BUILDING_KIND_REFINERY) {
+                            int harvester = world->data->templates.special_ids[16];
+                            if (harvester != 0xff) refund -= world->data->templates.units[harvester].cost;
+                        }
+                        credits_add_cash(side, refund);
+                    }
                 } else if (kind == OBJECT_BULLET) {
                     alive = bullet_tick(world, side, object);
                 } else if (kind == OBJECT_EXPLOSION) {
@@ -209,16 +264,23 @@ void world_tick(World *world)
     specials_tick(world);
     /* orders (7.2) run here */
     model_tick(world);
-    /* DoRepairs, power (6.6): building milestone */
     for (int s = 0; s < SIDE_COUNT; s++) {
         Side *side = &world->sides[s];
-        if (side->active) {
-            credits_update_drip(side);
-            credits_update_capacity(side, &world->data->templates);
-        }
+        if (!side->active) continue;
+        if ((world->ticks & 7) == (uint32_t)s) production_repairs(world, side);
+        production_update_power(world, side);
+        credits_update_drip(side);
+        credits_update_capacity(side, &world->data->templates);
     }
     units_reveal_shroud(world);
-    /* ProductionTick (6.6), carryall requests, starport, deliveries (6.7),
-       elimination and win / lose (6.11) follow in the building and
-       campaign milestones */
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        if (world->sides[s].active) production_tick(world, &world->sides[s]);
+    }
+    Side *phase_side = &world->sides[world->ticks & 7];
+    if (phase_side->active) {
+        /* carryall requests (0x4560a0) come with the harvester pick-up code */
+        production_starport_tick(world, phase_side);
+        delivery_tick(world, phase_side);
+    }
+    /* elimination and win / lose (6.11) follow in the campaign milestone */
 }

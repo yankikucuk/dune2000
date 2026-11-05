@@ -88,6 +88,13 @@ void unit_scatter_on_tile(struct World *world, struct Side *side, GameObject *mo
 /* UpdateUnit (0x47fe60): one tick; false when the unit is to be removed. */
 bool unit_update(struct World *world, struct Side *side, GameObject *object);
 
+/* FlyToTarget (0x47d2f0): move an air unit towards its destination tile;
+   false only when it is centred on that tile. */
+bool unit_fly_to_target(struct World *world, struct Side *side, GameObject *object, bool cruise);
+
+/* FindFreeNeighbour for a freshly dropped unit (0x486510 stand-in). */
+bool find_free_neighbour_of(struct World *world, const GameObject *object, int side, int *out_x, int *out_y);
+
 /* Order 19 (move): walk to a tile. */
 bool unit_order_move(struct World *world, struct Side *side, GameObject *object, int x, int y);
 

@@ -1,0 +1,213 @@
+#include "core/delivery.h"
+#include "core/building.h"
+#include "core/production.h"
+#include "core/unit.h"
+#include "core/world.h"
+
+#include <string.h>
+
+#define SPECIAL_ID_FRIGATE_TEMPLATE 14     /* 0x6cec26 */
+#define SPECIAL_ID_CARRYALL_TEMPLATE 17    /* 0x6cec29 */
+#define CARRYALL_UNLOAD_INTERVAL 4
+#define FRIGATE_UNLOAD_INTERVAL 8
+#define CARRYALL_RELOCATE_TRIES 40
+#define CARRYALL_GIVE_UP_TRIES 80
+#define OCCUPANCY_MASK 0x3f8u
+#define FRIGATE_OCCUPANCY_MASK 0x3e8u
+
+bool delivery_add(World *world, Side *side, int x, int y, int kind, int action, const uint8_t *units, int32_t due_tick)
+{
+    (void)world;
+    for (int i = 0; i < DELIVERY_SLOTS; i++) {
+        Delivery *delivery = &side->deliveries[i];
+        if (delivery->active) continue;
+        memset(delivery, 0, sizeof *delivery);
+        delivery->active = 1;
+        delivery->x = (uint8_t)x;
+        delivery->y = (uint8_t)y;
+        delivery->kind = (uint8_t)kind;
+        delivery->action = (uint8_t)action;
+        delivery->due_tick = due_tick;
+        int n = 0;
+        while (n < DELIVERY_UNITS - 1 && units[n] != DELIVERY_END) {
+            delivery->units[n] = units[n];
+            n++;
+        }
+        delivery->units[n] = DELIVERY_END;
+        return true;
+    }
+    return false;
+}
+
+int delivery_map_edge(const World *world, int *x, int *y, int margin)
+{
+    int width = world->map.width, height = world->map.height;
+    int offset = margin + 4;
+    int distance_x = *x > width / 2 ? width - *x : *x;
+    int distance_y = *y > height / 2 ? height - *y : *y;
+    if (distance_x < distance_y) {
+        if (*x > width / 2) {
+            *x = width + offset;
+            return 24;
+        }
+        *x = -offset;
+        return 8;
+    }
+    if (*y > height / 2) {
+        *y = height + offset;
+        return 0;
+    }
+    *y = -offset;
+    return 16;
+}
+
+static int remaining_units(const Delivery *delivery)
+{
+    int count = 0;
+    for (int i = 0; i < DELIVERY_UNITS && delivery->units[i] != DELIVERY_END; i++) {
+        if (delivery->units[i] != DELIVERY_UNIT_DELIVERED) count++;
+    }
+    return count;
+}
+
+/* Create the transport at the map edge and send it to the drop tile. */
+static void launch(World *world, Side *side, Delivery *delivery, int slot, int template_index, int target_x, int target_y)
+{
+    int entry_x = target_x, entry_y = target_y;
+    int facing = delivery_map_edge(world, &entry_x, &entry_y, 0);
+    uint16_t index = unit_spawn(world, side->index, template_index, entry_x, entry_y, entry_x, entry_y, 0, 0);
+    if (index == NO_OBJECT) {
+        delivery->launched = 0;
+        return;
+    }
+    /* transports do not count as built (0x457057..) */
+    side->units_created--;
+    side->units_created_per_template[template_index]--;
+    if (delivery->kind == DELIVERY_CARRYALL) side->live_carryalls--;
+    Unit *unit = &side_object(side, index)->as.unit;
+    unit->destination_x = (uint8_t)target_x;
+    unit->destination_y = (uint8_t)target_y;
+    unit->x = entry_x << 21;
+    unit->y = entry_y << 21;
+    unit->facing = unit->turret_facing = (uint8_t)facing;
+    unit->ticks_stationary = (uint8_t)slot;         /* +0x2c: delivery slot */
+    unit->flags |= UNIT_CARRIED | UNIT_HEADING_TO_PICKUP | UNIT_DELIVERY_FLIGHT | UNIT_DELIVERY_CARRIER;
+    if (delivery->kind == DELIVERY_CARRYALL && remaining_units(delivery) == 1) {
+        unit->flags |= UNIT_SINGLE_DELIVERY;
+    }
+    unit_set_state(world, side_object(side, index), UNIT_STATE_TRAVEL);
+    if (side->index == world->local_side && delivery->kind == DELIVERY_CARRYALL && delivery->action != 4) {
+        world_announce(world, side->index, MESSAGE_REINFORCE);
+    }
+}
+
+void delivery_tick(World *world, Side *side)
+{
+    const Templates *templates = &world->data->templates;
+    for (int slot = 0; slot < DELIVERY_SLOTS; slot++) {
+        Delivery *delivery = &side->deliveries[slot];
+        if (!delivery->active || delivery->launched) continue;
+        if (side->index == world->local_side && delivery->kind == DELIVERY_FRIGATE) {
+            int32_t remaining = delivery->due_tick - (int32_t)world->ticks;
+            int32_t quarter = world->data->vars.starport_frigate_delay / 4;
+            if (quarter > 0 && remaining > 0 && remaining % quarter == 0) {
+                world_announce(world, side->index, MESSAGE_FRIGATE_IN);
+            }
+        }
+        if (delivery->due_tick > (int32_t)world->ticks) continue;
+        delivery->launched = 1;
+        if (delivery->kind == DELIVERY_CARRYALL) {
+            int carryall = templates->special_ids[SPECIAL_ID_CARRYALL_TEMPLATE];
+            if (carryall == 0xff) continue;
+            launch(world, side, delivery, slot, carryall, delivery->x, delivery->y);
+        } else {
+            int frigate = templates->special_ids[SPECIAL_ID_FRIGATE_TEMPLATE];
+            if (frigate == 0xff) continue;
+            if (side->live_units_per_template[frigate] != 0) {
+                delivery->launched = 0;    /* wait while one is alive */
+                continue;
+            }
+            uint16_t starport = side->primary[building_primary_slot(BUILDING_KIND_STARPORT)];
+            if (starport == NO_OBJECT) {
+                production_starport_refund(world, side);
+                delivery->active = 0;
+                continue;
+            }
+            const Building *building = &side_object(side, starport)->as.building;
+            int target_x = building_tile_x(building) + 1;
+            int target_y = building_tile_y(world, building) - 2;
+            launch(world, side, delivery, slot, frigate, target_x, target_y);
+            side->starport_order_pending = true;
+        }
+    }
+}
+
+bool delivery_unload(World *world, Side *side, GameObject *carrier)
+{
+    Unit *unit = &carrier->as.unit;
+    int slot = unit->ticks_stationary;
+    if (slot < 0 || slot >= DELIVERY_SLOTS) return false;
+    Delivery *delivery = &side->deliveries[slot];
+    int interval = delivery->kind == DELIVERY_FRIGATE ? FRIGATE_UNLOAD_INTERVAL : CARRYALL_UNLOAD_INTERVAL;
+    if (world->ticks % (uint32_t)interval != 0) return true;
+    int x = unit->next_tile_x, y = unit->next_tile_y;
+    if (!map_contains(&world->map, x, y)) {
+        delivery->active = 0;
+        return false;
+    }
+    uint32_t flags = map_cell(&world->map, x, y)->flags;
+    bool blocked = delivery->kind == DELIVERY_CARRYALL ? (flags & OCCUPANCY_MASK) != 0 : (flags & FRIGATE_OCCUPANCY_MASK) != 0;
+    if (blocked) {
+        unit->ticks_since_shot++;    /* +0x2b: blocked-drop wait */
+        if (unit->ticks_since_shot > CARRYALL_RELOCATE_TRIES && delivery->kind == DELIVERY_CARRYALL) {
+            unit_set_state(world, carrier, UNIT_STATE_RISE);
+            return true;
+        }
+        if (unit->ticks_since_shot > CARRYALL_GIVE_UP_TRIES) {
+            delivery->active = 0;
+            return false;
+        }
+        return true;
+    }
+    unit->ticks_since_shot = 0;
+    int entry = 0;
+    while (entry < DELIVERY_UNITS && delivery->units[entry] == DELIVERY_UNIT_DELIVERED) entry++;
+    if (entry >= DELIVERY_UNITS || delivery->units[entry] == DELIVERY_END) {
+        delivery->active = 0;
+        return false;
+    }
+    int template_index = delivery->units[entry];
+    bool skip = world->difficulty == 0 && (entry & 1) && world->diplomacy[side->index][world->local_side] != 0;
+    if (!skip) {
+        uint16_t index = unit_spawn(world, side->index, template_index, x, y, x, y, 0, 0);
+        if (index != NO_OBJECT) {
+            GameObject *object = side_object(side, index);
+            Unit *fresh = &object->as.unit;
+            fresh->facing = unit->facing;
+            const UnitTemplate *template = &world->data->templates.units[template_index];
+            if (template->special_kind == KIND_HARVESTER) {
+                fresh->state = UNIT_STATE_HARVESTER_DRIVE;
+                fresh->previous_state = UNIT_STATE_HARVESTER_DRIVE;
+            } else {
+                fresh->previous_state = UNIT_STATE_IDLE;
+            }
+            if (delivery->kind == DELIVERY_CARRYALL) {
+                int fx, fy;
+                if (find_free_neighbour_of(world, object, side->index, &fx, &fy)) {
+                    fresh->destination_x = (uint8_t)fx;
+                    fresh->destination_y = (uint8_t)fy;
+                }
+                unit_set_state(world, object, UNIT_STATE_TRAVEL);
+            } else if (template->special_kind != KIND_CARRYALL) {
+                unit_set_state(world, object, UNIT_STATE_LEAVE_PAD);
+            }
+            fresh->flags |= UNIT_FRESH_DELIVERY;
+            if (entry + 1 >= DELIVERY_UNITS || delivery->units[entry + 1] == DELIVERY_END) {
+                fresh->flags |= UNIT_LAST_OF_DELIVERY;
+            }
+            fresh->deviation_timer = (uint8_t)slot;
+        }
+    }
+    delivery->units[entry] = DELIVERY_UNIT_DELIVERED;
+    return true;
+}

@@ -16,8 +16,12 @@ platforms and passing tests.
    crates, unit sprites (spec 7.1, 10; ADR 0003). Left for later: hunt /
    attack states (6), carryall and air flight (5), repair pad (5),
    sandworm, MCV deploy, Devastator and thumper (5 / 6).
-5. **Buildings, production, economy**: placement, construction, upgrades,
-   credits, power, starport, deliveries (spec 6.5–6.7, 7.3).
+5. **Buildings, production, economy** (done): placement, concrete, walls,
+   building tick, destruction, sale, capture, production records,
+   buildable set, build factors, repairs, power, starport, deliveries
+   with carryall and frigate flights, MCV deploy, building sprites
+   (spec 6.5–6.7, 7.3). Left for later: turret fire and damage (6),
+   carryall requests for harvesters (6), repair pad states (6).
 6. **Combat**: weapons, bullets, explosions, damage (spec 8).
 7. **Interface**: sidebar, orders and input mapping, page scripts and the
    widget engine, text and fonts (spec 7.2, 11).

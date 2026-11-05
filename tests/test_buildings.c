@@ -1,0 +1,325 @@
+/* Buildings, production and deliveries (spec 6.5 .. 6.7, 7.3). */
+#include "core/building.h"
+#include "core/credits.h"
+#include "core/delivery.h"
+#include "core/production.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { TRIKE = 0, HARVESTER = 1, CARRYALL = 2, FRIGATE = 3, INFANTRY = 4 };
+enum { YARD = 0, WINDTRAP = 1, REFINERY = 2, LIGHT_FACTORY = 3, STARPORT = 4, SILO = 5 };
+enum { TYPE_YARD = 0, TYPE_WINDTRAP = 3, TYPE_REFINERY = 7, TYPE_LIGHT_FACTORY = 13, TYPE_STARPORT = 16, TYPE_SILO = 14 };
+
+static void define_building(Templates *t, int i, int kind, int type, int cost, int step, int power, uint32_t footprint,
+                            int height, int prerequisite)
+{
+    BuildingTemplate *b = &t->buildings[i];
+    memset(b, 0, sizeof *b);
+    b->hit_points = 1000;
+    b->house_mask = 0xff;
+    b->kind = (uint8_t)kind;
+    b->type_id = (uint8_t)type;
+    for (int level = 0; level < 4; level++) {
+        b->cost[level] = cost;
+        b->build_step[level] = step;
+    }
+    b->power = power;
+    b->footprint = footprint;
+    b->solid_mask = footprint;
+    b->height_px = (uint8_t)height;
+    b->width_px = 64;
+    b->prerequisite1 = prerequisite;
+    b->prerequisite1_houses = 0xff;
+    b->prerequisite2 = -1;
+    b->exit_x = 1;
+    b->exit_y = 2;
+    b->exit2_x = 1;
+    b->exit2_y = 3;
+    b->death_explosion = 0xff;
+    b->sight_range = 3;
+    b->initial_flags = BUILDING_REAL;
+}
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 5;
+    for (int i = 0; i < 5; i++) {
+        UnitTemplate *u = &t->units[i];
+        u->house_mask = 0xff;
+        u->type_id = (uint8_t)i;
+        u->hit_points = 100;
+        u->speed = 4 << 16;
+        u->primary_weapon = 0xff;
+        u->cost = 300;
+        u->build_step = 2304;      /* ten ticks at factor 100 */
+        u->factory_type = TYPE_LIGHT_FACTORY;
+        u->factory_house_mask = 0xff;
+        u->second_dependency = -1;
+        u->turret_element = -1;
+        u->sight_range = 1;
+        for (int f = 0; f < 32; f++) u->facing_frame[f] = (uint8_t)f;
+    }
+    t->units[HARVESTER].special_kind = KIND_HARVESTER;
+    t->units[CARRYALL].special_kind = KIND_CARRYALL;
+    t->units[CARRYALL].speed = 8 << 16;
+    t->units[FRIGATE].special_kind = KIND_FRIGATE;
+    t->units[FRIGATE].speed = 8 << 16;
+    t->units[INFANTRY].infantry = 1;
+    t->units[INFANTRY].cost = 50;
+    t->units[TRIKE].starport = 1;
+    t->building_count = 6;
+    define_building(t, YARD, BUILDING_KIND_CONSTRUCTION_YARD, TYPE_YARD, 2000, 100, 30, 0x0333, 96, -1);
+    define_building(t, WINDTRAP, 1 + 100, TYPE_WINDTRAP, 300, 2304, -100, 0x0033, 64, -1);
+    define_building(t, REFINERY, BUILDING_KIND_REFINERY, TYPE_REFINERY, 1500, 1152, 30, 0x0333, 96, TYPE_WINDTRAP);
+    define_building(t, LIGHT_FACTORY, BUILDING_KIND_LIGHT_FACTORY, TYPE_LIGHT_FACTORY, 500, 2304, 20, 0x0033, 64, TYPE_REFINERY);
+    define_building(t, STARPORT, BUILDING_KIND_STARPORT, TYPE_STARPORT, 1000, 2304, 50, 0x0333, 96, TYPE_REFINERY);
+    define_building(t, SILO, BUILDING_KIND_SILO, TYPE_SILO, 100, 2304, 5, 0x0033, 64, TYPE_REFINERY);
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    t->special_ids[16] = HARVESTER;
+    t->special_ids[17] = CARRYALL;
+    t->special_ids[14] = FRIGATE;
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    data->vars.harvest_load_spice_delay = 2;
+    data->vars.harvest_unload_delay = 1;
+    data->vars.harvest_blob_value = 100;
+    data->vars.starport_frigate_delay = 40;
+    data->vars.starport_update_delay = 8;
+    data->vars.starport_stock_increase_delay = 8;
+    data->vars.starport_stock_increase_prob = 100;
+    data->vars.starport_cost_variation_percent = 20;
+    int offset = 0;
+    for (int r = 0; r < 8; r++) {
+        data->circles.offset[r] = offset;
+        int d = 2 * r + 1;
+        for (int row = 0; row < d; row++)
+            for (int col = 0; col < d; col++) {
+                int dx = col - r, dy = row - r;
+                data->circles.pixels[offset + row * d + col] = (dx * dx + dy * dy <= r * r) ? 0 : 0xff;
+            }
+        offset += d * d;
+    }
+    return data;
+}
+
+static World *make_world(GameData *data, int size, int32_t cash)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 3);
+    world->map.width = size;
+    world->map.height = size;
+    for (int i = 0; i < size * size; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+        world->map.cells[i].shroud = SHROUD_INITIAL;
+    }
+    for (int s = 0; s < SIDE_COUNT; s++) world->sides[s].starting_cash = cash;
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    world->sides[0].tech_level = 9;
+    return world;
+}
+
+static void run(World *world, int ticks)
+{
+    for (int i = 0; i < ticks; i++) world_tick(world);
+}
+
+static void test_placement_and_cells(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t yard = building_spawn(world, 0, YARD, 4, 4, true, false, true);
+    EXPECT(yard != NO_OBJECT);
+    const Building *building = &side_object(side, yard)->as.building;
+    EXPECT(building->hit_points == 1000 && !(building->flags & BUILDING_PARTIAL_CONCRETE));   /* pre-placed: concrete laid */
+    EXPECT(map_cell(&world->map, 4, 4)->flags & CELL_CONCRETE);
+    EXPECT((map_cell(&world->map, 5, 5)->flags & (CELL_BUILDING | CELL_BUILD_ON)) == CELL_BUILDING);
+    EXPECT(side->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)] == yard);
+    EXPECT(side->buildings_of_type[TYPE_YARD] == 1 && side->buildable_building[TYPE_WINDTRAP] == WINDTRAP);
+    EXPECT(side->buildable_building[TYPE_REFINERY] < 0);    /* needs a windtrap */
+    EXPECT(!building_footprint_free(world, WINDTRAP, 4, 4) && building_footprint_free(world, WINDTRAP, 10, 10));
+    EXPECT(building_tile_y(world, building) == 4 && building_tile_x(building) == 4);
+    int owner;
+    EXPECT(building_on_cell(world, 5, 4, &owner) == side_object(side, yard) && owner == 0);
+    /* a placed (not pre-placed) windtrap on bare sand keeps half its hit points */
+    uint16_t trap = building_spawn(world, 0, WINDTRAP, 10, 10, false, false, false);
+    const Building *windtrap = &side_object(side, trap)->as.building;
+    EXPECT(windtrap->hit_points == 500 && (windtrap->flags & BUILDING_PARTIAL_CONCRETE));
+    EXPECT(side->buildable_building[TYPE_REFINERY] == REFINERY);
+    EXPECT(shroud_is_revealed(map_cell(&world->map, 4, 4)));
+    free(world);
+    free(data);
+}
+
+static void test_production_and_power(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    run(world, 2);
+    EXPECT(side->power_ratio == 0 && side->power_supply == 0);          /* no windtrap: no power */
+    EXPECT(production_building_factor(world, side) == 100 / 8);        /* below 10 % power */
+    EXPECT(production_pick_building(world, side, TYPE_WINDTRAP));
+    EXPECT(!production_pick_building(world, side, TYPE_WINDTRAP));     /* record busy */
+    int ticks = 0;
+    while (side->building_build.progress < PROGRESS_COMPLETE && ticks < 5000) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(side->building_build.progress == PROGRESS_COMPLETE && side->building_build.paid == 300);
+    EXPECT(credits_total(side) == 4700);
+    EXPECT(!production_place_building(world, side, TYPE_WINDTRAP, 2, 2));    /* footprint occupied */
+    EXPECT(production_place_building(world, side, TYPE_WINDTRAP, 8, 2));
+    run(world, 2);
+    EXPECT(side->building_build.type == -1 && side->buildings_of_type[TYPE_WINDTRAP] == 1);
+    EXPECT(side->power_ratio == (100 / 2 + 200) * 100 / (30 + 200));           /* half hp producer, yard demand */
+    GameMessage saw_ready = MESSAGE_NONE;
+    GameMessage m;
+    while ((m = world_next_message(world)) != MESSAGE_NONE) {
+        if (m == MESSAGE_BUILD_READY) saw_ready = m;
+    }
+    EXPECT(saw_ready == MESSAGE_BUILD_READY);
+    /* cancel refunds the progress */
+    EXPECT(production_pick_building(world, side, TYPE_WINDTRAP));
+    run(world, 3);
+    int32_t before = credits_total(side);
+    int32_t paid = side->building_build.paid;
+    production_cancel_building(world, side);
+    EXPECT(side->building_build.on_hold);
+    production_cancel_building(world, side);
+    EXPECT(side->building_build.type == -1 && credits_total(side) == before + paid);
+    free(world);
+    free(data);
+}
+
+static void test_unit_production_and_sale(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 8, 6, true, false, true);
+    uint16_t refinery = building_spawn(world, 0, REFINERY, 2, 8, true, true, true);
+    uint16_t factory = building_spawn(world, 0, LIGHT_FACTORY, 12, 8, true, false, true);
+    run(world, 2);
+    EXPECT(side->power_ratio >= 100 && side->buildable_unit[TRIKE] == TRIKE);
+    EXPECT(production_pick_unit(world, side, TRIKE));
+    int ticks = 0;
+    while (side->lists[OBJECT_UNIT].count == 0 && ticks < 500) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(side->lists[OBJECT_UNIT].count == 1 && ticks < 40);
+    const Unit *unit = &side_object(side, side->last_unit_added)->as.unit;
+    EXPECT(unit->tile_x == 13 && unit->tile_y == 10 && unit->state == UNIT_STATE_MOVE_TO_TILE);
+    EXPECT(credits_total(side) == 5000 - 300 && side->unit_queue[0].type == -1);
+    EXPECT(!(side_object(side, factory)->as.building.flags & BUILDING_FACTORY_BUSY));
+    /* selling a refinery pays half its cost minus a harvester */
+    int32_t before = credits_total(side);
+    building_sell(world, side, side_object(side, refinery));
+    run(world, 200);
+    EXPECT(side->lists[OBJECT_BUILDING].count == 4 && side->buildings_of_type[TYPE_REFINERY] == 0);
+    EXPECT(credits_total(side) == before + 750 - 300);
+    EXPECT(!(map_cell(&world->map, 2, 8)->flags & CELL_BUILDING) && (map_cell(&world->map, 2, 8)->flags & CELL_BUILD_ON));
+    free(world);
+    free(data);
+}
+
+static void test_refinery_delivery(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    uint16_t refinery = building_spawn(world, 0, REFINERY, 10, 10, true, false, true);
+    EXPECT(refinery != NO_OBJECT && side->deliveries[0].active && side->deliveries[0].kind == DELIVERY_CARRYALL);
+    EXPECT(side->deliveries[0].x == 12 && side->deliveries[0].y == 11 && side->deliveries[0].units[0] == HARVESTER);
+    int ticks = 0;
+    bool saw_carryall = false;
+    while (ticks < 3000) {
+        world_tick(world);
+        ticks++;
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            if (side_object(side, i)->as.unit.template_index == CARRYALL) saw_carryall = true;
+        }
+        if (side->live_harvesters > 0 && !side->deliveries[0].active) break;
+    }
+    EXPECT(saw_carryall && side->live_harvesters == 1 && ticks < 3000);
+    const Unit *harvester = NULL;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        if (side_object(side, i)->as.unit.template_index == HARVESTER) harvester = &side_object(side, i)->as.unit;
+    }
+    EXPECT(harvester != NULL && harvester->refinery_index == refinery);
+    EXPECT(abs(harvester->tile_x - 12) <= 1 && abs(harvester->tile_y - 11) <= 1);
+    run(world, 600);
+    /* the carryall has left the map and died; transports never count as built */
+    EXPECT(side->lists[OBJECT_UNIT].count == 1 && side->units_created == 1 && side->live_carryalls == 0);
+    free(world);
+    free(data);
+}
+
+static void test_starport(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    building_spawn(world, 0, REFINERY, 2, 8, true, true, true);
+    uint16_t starport = building_spawn(world, 0, STARPORT, 12, 2, true, false, true);
+    EXPECT(starport != NO_OBJECT && side->starport_offers[0] == TRIKE);
+    run(world, 200);
+    EXPECT(side->starport_stock[TRIKE] > 0 && side->starport_price[TRIKE] >= 240 && side->starport_price[TRIKE] < 300);
+    int32_t price = side->starport_price[TRIKE];
+    EXPECT(production_starport_pick(world, side, TRIKE) && production_starport_pick(world, side, TRIKE));
+    EXPECT(side->starport_ordered[TRIKE] == 2 && credits_total(side) == 5000 - 2 * price);
+    production_starport_unpick(world, side, TRIKE);
+    EXPECT(side->starport_ordered[TRIKE] == 1 && credits_total(side) == 5000 - price);
+    EXPECT(production_starport_purchase(world, side) && side->deliveries[0].kind == DELIVERY_FRIGATE);
+    int ticks = 0;
+    while (ticks < 3000 && side->live_units_per_template[TRIKE] == 0) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(side->live_units_per_template[TRIKE] == 1 && ticks < 3000);
+    run(world, 800);
+    EXPECT(side->live_units_per_template[FRIGATE] == 0 && side->lists[OBJECT_UNIT].count == 1);
+    free(world);
+    free(data);
+}
+
+static void test_mcv_deploy(void)
+{
+    GameData *data = make_data();
+    data->templates.units[TRIKE].special_kind = KIND_MCV;
+    World *world = make_world(data, 16, 0);
+    Side *side = &world->sides[0];
+    uint16_t mcv = unit_spawn(world, 0, TRIKE, 6, 6, 6, 6, 0, 0);
+    GameObject *object = side_object(side, mcv);
+    EXPECT(unit_set_state(world, object, UNIT_STATE_MCV_DEPLOY));
+    run(world, 120);
+    EXPECT(side->lists[OBJECT_BUILDING].count == 1 && side->lists[OBJECT_UNIT].count == 0);
+    const Building *yard = &side_object(side, side_first(side, OBJECT_BUILDING))->as.building;
+    EXPECT(yard->origin_x == 5 && yard->origin_y == 5 && side->buildings_of_type[TYPE_YARD] == 1);
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_placement_and_cells();
+    test_production_and_power();
+    test_unit_production_and_sale();
+    test_refinery_delivery();
+    test_starport();
+    test_mcv_deploy();
+    return 0;
+}

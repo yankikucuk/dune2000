@@ -1,0 +1,71 @@
+/* Production and economy (spec 6.5, 6.6): costs, build factors, the
+   buildable set, ProductionTick, repairs, power and the starport. */
+#ifndef DUNE2000_CORE_PRODUCTION_H
+#define DUNE2000_CORE_PRODUCTION_H
+
+#include "core/side.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct World;
+
+#define PROGRESS_COMPLETE 0x5a00
+
+/* Messages the economy raises for the local side (voices of the audio
+   milestone); kept as an enum so tests can observe them. */
+typedef enum GameMessage {
+    MESSAGE_NONE = 0,
+    MESSAGE_BUILD_READY, MESSAGE_UNIT_READY, MESSAGE_BUILDING, MESSAGE_TRAINING, MESSAGE_ON_HOLD,
+    MESSAGE_CANCELLED, MESSAGE_LOW_MONEY, MESSAGE_LOW_POWER, MESSAGE_POWER_DOWN, MESSAGE_POWER_UP,
+    MESSAGE_RADAR_ONLINE, MESSAGE_SILOS_NEEDED, MESSAGE_NEW_OPTIONS, MESSAGE_AIR_STRIKE_READY,
+    MESSAGE_SABOTEUR_READY, MESSAGE_FREMEN_READY, MESSAGE_DEATH_READY, MESSAGE_DEATH_PREPPING,
+    MESSAGE_CANT_BUILD, MESSAGE_FRIGATE_IN, MESSAGE_REINFORCE, MESSAGE_PORT_ORDER, MESSAGE_SELL,
+    MESSAGE_REPAIR_UNIT, MESSAGE_UNIT_REPAIRED, MESSAGE_BUILDING_LOST, MESSAGE_UNIT_LOST
+} GameMessage;
+
+/* Cost and speed level of a side: the difficulty for the local side, 1
+   for everyone else (0x42a890 / 0x42a840). */
+int production_level(const struct World *world, const Side *side);
+int32_t production_unit_cost(const struct World *world, const Side *side, int template_index);
+int32_t production_building_cost(const struct World *world, const Side *side, int template_index, int level);
+
+/* Build factors in percent (0x42a9f0 buildings, 0x42a8e0 units). */
+int production_building_factor(const struct World *world, const Side *side);
+int production_unit_factor(const struct World *world, const Side *side, int template_index);
+
+/* 0x454d70: recompute what the side may build. */
+void production_recompute_buildable(struct World *world, Side *side);
+
+/* Orders 36 .. 40, 45, 46 (spec 7.2.2). */
+bool production_pick_building(struct World *world, Side *side, int type_id);
+void production_cancel_building(struct World *world, Side *side);
+bool production_place_building(struct World *world, Side *side, int type_id, int x, int y);
+bool production_pick_unit(struct World *world, Side *side, int template_index);
+void production_cancel_unit(struct World *world, Side *side, int template_index);
+bool production_pick_upgrade(struct World *world, Side *side, int type_id);
+void production_cancel_upgrade(struct World *world, Side *side);
+
+/* ProductionTick (0x42e650) for one side. */
+void production_tick(struct World *world, Side *side);
+
+/* DoRepairs (0x4327d0), each side every 8 ticks. */
+void production_repairs(struct World *world, Side *side);
+
+/* Power (0x455920) and its messages (0x4328c0). */
+void production_update_power(struct World *world, Side *side);
+
+/* Starport (6.6): offers, prices, stock and the orders 41 .. 44. */
+void production_starport_offers(struct World *world, Side *side);
+void production_starport_tick(struct World *world, Side *side);
+bool production_starport_pick(struct World *world, Side *side, int template_index);
+void production_starport_unpick(struct World *world, Side *side, int template_index);
+bool production_starport_purchase(struct World *world, Side *side);
+void production_starport_cancel(struct World *world, Side *side);
+void production_starport_refund(struct World *world, Side *side);
+
+/* 0x42ab00: the factory that builds a unit template (NO_OBJECT when none);
+   with `spawn` the unit is created at the exit tile when it is free. */
+uint16_t production_factory_for(struct World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit);
+
+#endif

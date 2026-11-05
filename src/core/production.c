@@ -1,0 +1,649 @@
+#include "core/production.h"
+#include "core/building.h"
+#include "core/credits.h"
+#include "core/delivery.h"
+#include "core/unit.h"
+#include "core/world.h"
+
+#include <math.h>
+
+#define OCCUPANCY_MASK 0x3e8u
+#define BUILDING_REPAIR_VALUE 12
+#define STARPORT_MAX_TOTAL 6
+#define STARPORT_MAX_PER_TYPE 5
+#define STARPORT_MAX_STOCK 5
+
+static const Templates *templates_of(const World *world)
+{
+    return &world->data->templates;
+}
+
+int production_level(const World *world, const Side *side)
+{
+    return side->index == world->local_side ? world->difficulty : 1;
+}
+
+int32_t production_unit_cost(const World *world, const Side *side, int template_index)
+{
+    return templates_of(world)->units[template_index].cost * credits_cost_percent(production_level(world, side)) / 100;
+}
+
+int32_t production_building_cost(const World *world, const Side *side, int template_index, int level)
+{
+    if (level < 0) level = 0;
+    if (level > 3) level = 3;
+    return templates_of(world)->buildings[template_index].cost[level] * credits_cost_percent(production_level(world, side)) / 100;
+}
+
+static int power_scaled(const Side *side, int factor)
+{
+    if (side->power_ratio < 10) return factor / 8;
+    if (side->power_ratio < 50) return factor / 4;
+    if (side->power_ratio < 100) return factor / 2;
+    return factor;
+}
+
+static int factor_for_count(int count)
+{
+    if (count <= 0) return 0;
+    if (count == 1) return 100;
+    if (count == 2) return 150;
+    return 200;
+}
+
+static int construction_yard_type(const World *world)
+{
+    const Templates *templates = templates_of(world);
+    for (int i = 0; i < templates->building_count; i++) {
+        if (templates->buildings[i].kind == BUILDING_KIND_CONSTRUCTION_YARD) return templates->buildings[i].type_id;
+    }
+    return -1;
+}
+
+int production_building_factor(const World *world, const Side *side)
+{
+    int yard_type = construction_yard_type(world);
+    int yards = yard_type >= 0 ? side->buildings_of_type[yard_type] : 0;
+    int factor = power_scaled(side, factor_for_count(yards));
+    return factor * credits_speed_percent(production_level(world, side)) / 100;
+}
+
+static int factory_count(const World *world, const Side *side, const UnitTemplate *template)
+{
+    const Templates *templates = templates_of(world);
+    if (template->factory_type < 0) return 0;
+    int count = side->buildings_of_type[template->factory_type];
+    /* an Atreides high-tech factory also counts the other high-tech kind */
+    for (int i = 0; i < templates->building_count; i++) {
+        const BuildingTemplate *building = &templates->buildings[i];
+        if (building->type_id != template->factory_type) continue;
+        if (building->kind == BUILDING_KIND_HIGH_TECH || building->kind == BUILDING_KIND_ATREIDES_HIGH_TECH) {
+            for (int j = 0; j < templates->building_count; j++) {
+                const BuildingTemplate *other = &templates->buildings[j];
+                if (other->type_id != template->factory_type
+                    && (other->kind == BUILDING_KIND_HIGH_TECH || other->kind == BUILDING_KIND_ATREIDES_HIGH_TECH)) {
+                    count += side->buildings_of_type[other->type_id];
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    return count;
+}
+
+int production_unit_factor(const World *world, const Side *side, int template_index)
+{
+    const UnitTemplate *template = &templates_of(world)->units[template_index];
+    int kind = template->special_kind;
+    if (kind == KIND_ORNITHOPTER || kind == KIND_SABOTEUR || kind == KIND_FREMEN) return 100;
+    if (kind == KIND_DEATH_HAND) return side->power_ratio < 100 ? 0 : 100;
+    int factor = power_scaled(side, factor_for_count(factory_count(world, side, template)));
+    return factor * credits_speed_percent(production_level(world, side)) / 100;
+}
+
+static bool prerequisite_met(const Side *side, int type_id, uint8_t houses, uint8_t level)
+{
+    if (type_id < 0 || type_id >= TYPE_COUNT) return true;
+    if (!(houses & (1u << side->house))) return true;
+    return side->buildings_of_type[type_id] > 0 && side->upgrade_level[type_id] >= level;
+}
+
+void production_recompute_buildable(World *world, Side *side)
+{
+    const Templates *templates = templates_of(world);
+    int before = 0, after = 0;
+    for (int t = 0; t < TYPE_COUNT; t++) {
+        before += side->buildable_building[t] >= 0;
+        before += side->buildable_unit[t] >= 0;
+        side->buildable_building[t] = -1;
+        side->buildable_unit[t] = -1;
+    }
+    int yard_type = construction_yard_type(world);
+    if (yard_type < 0 || side->buildings_of_type[yard_type] == 0) return;
+    for (int i = 0; i < templates->building_count; i++) {
+        const BuildingTemplate *template = &templates->buildings[i];
+        int version = building_house_version(world, side, template->type_id);
+        if (version != i) continue;
+        if (template->tech_level[0] > side->tech_level) continue;
+        if (!prerequisite_met(side, template->prerequisite1, template->prerequisite1_houses, template->prerequisite1_level)) continue;
+        if (!prerequisite_met(side, template->prerequisite2, template->prerequisite2_houses, template->prerequisite2_level)) continue;
+        side->buildable_building[template->type_id] = (int8_t)i;
+    }
+    for (int i = 0; i < templates->unit_count; i++) {
+        const UnitTemplate *template = &templates->units[i];
+        int version = unit_house_version(world, side, template->type_id);
+        if (version != i) continue;
+        if (template->tech_level > side->tech_level) continue;
+        if (template->factory_type < 0 || template->factory_type >= TYPE_COUNT) continue;
+        if (template->factory_house_mask & (1u << side->house)) {
+            if (side->buildings_of_type[template->factory_type] == 0) continue;
+            if (side->upgrade_level[template->factory_type] < template->factory_level) continue;
+        } else if (side->buildings_of_type[template->factory_type] == 0) {
+            continue;
+        }
+        if (template->second_dependency >= 0 && template->second_dependency < TYPE_COUNT
+            && side->buildings_of_type[template->second_dependency] == 0) continue;
+        if (template->multiplayer_only && world->game_type == GAME_CAMPAIGN) continue;
+        if (template->special_kind == KIND_THUMPER && !world->worms_option) continue;
+        side->buildable_unit[template->type_id] = (int8_t)i;
+    }
+    for (int t = 0; t < TYPE_COUNT; t++) {
+        after += side->buildable_building[t] >= 0;
+        after += side->buildable_unit[t] >= 0;
+    }
+    if (after > before) {
+        world_announce(world, side->index, MESSAGE_NEW_OPTIONS);
+    }
+}
+
+/* ---- the production records ---- */
+
+static void clear_record(ProductionRecord *record)
+{
+    record->type = -1;
+    record->progress = 0;
+    record->drawn_progress = 0;
+    record->fraction_paid = 0;
+    record->paid = 0;
+    record->on_hold = 0;
+    record->placement_pending = 0;
+}
+
+/* Advance a record by `step` and pay the slice (spec 6.6). Returns false
+   when the side could not pay. */
+static bool advance_record(World *world, Side *side, ProductionRecord *record, int step, int32_t cost)
+{
+    if (record->on_hold || record->progress >= PROGRESS_COMPLETE || step <= 0) return true;
+    int next = record->progress + step;
+    if (next > PROGRESS_COMPLETE) next = PROGRESS_COMPLETE;
+    int32_t due;
+    if (next == PROGRESS_COMPLETE) {
+        due = cost - record->paid;
+    } else {
+        double exact = (double)step / 23040.0 * (double)cost + record->fraction_paid;
+        due = (int32_t)floor(exact);
+        record->fraction_paid = (float)(exact - due);
+    }
+    if (due > 0 && !credits_take(side, due)) {
+        if (!side->low_money_announced) {
+            world_announce(world, side->index, MESSAGE_LOW_MONEY);
+            side->low_money_announced = true;
+        }
+        return false;
+    }
+    if (credits_total(side) >= 100) side->low_money_announced = false;
+    record->paid += due;
+    record->progress = (int16_t)next;
+    return true;
+}
+
+bool production_pick_building(World *world, Side *side, int type_id)
+{
+    ProductionRecord *record = &side->building_build;
+    if (type_id < 0 || type_id >= TYPE_COUNT || side->buildable_building[type_id] < 0) return false;
+    if (record->type == type_id && record->on_hold) {
+        record->on_hold = 0;
+        world_announce(world, side->index, MESSAGE_BUILDING);
+        return true;
+    }
+    if (record->type != -1) return false;
+    clear_record(record);
+    record->type = (int16_t)type_id;
+    if (credits_total(side) <= 0) {
+        record->on_hold = 1;
+        world_announce(world, side->index, MESSAGE_LOW_MONEY);
+    } else {
+        world_announce(world, side->index, MESSAGE_BUILDING);
+    }
+    return true;
+}
+
+static void refund_record(World *world, Side *side, ProductionRecord *record, int32_t cost)
+{
+    (void)world;
+    credits_add_cash(side, (int32_t)((int64_t)cost * record->progress / PROGRESS_COMPLETE));
+}
+
+void production_cancel_building(World *world, Side *side)
+{
+    ProductionRecord *record = &side->building_build;
+    if (record->type == -1) return;
+    if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
+        record->on_hold = 1;
+        world_announce(world, side->index, MESSAGE_ON_HOLD);
+        return;
+    }
+    int template_index = side->buildable_building[record->type];
+    if (template_index >= 0) {
+        refund_record(world, side, record, production_building_cost(world, side, template_index, 0));
+    }
+    clear_record(record);
+    world_announce(world, side->index, MESSAGE_CANCELLED);
+}
+
+bool production_place_building(World *world, Side *side, int type_id, int x, int y)
+{
+    ProductionRecord *record = &side->building_build;
+    int template_index = building_house_version(world, side, type_id);
+    if (template_index < 0) return false;
+    const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
+    if (record->type != type_id || record->progress < PROGRESS_COMPLETE) return false;
+    if (template->kind == BUILDING_KIND_CONCRETE) {
+        building_lay_concrete(world, side->index, template_index, x, y);
+    } else {
+        if (!building_footprint_free(world, template_index, x, y)) {
+            world_announce(world, side->index, MESSAGE_CANT_BUILD);
+            return false;
+        }
+        if (building_spawn(world, side->index, template_index, x, y, false, false, false) == NO_OBJECT) return false;
+    }
+    clear_record(record);
+    return true;
+}
+
+bool production_pick_unit(World *world, Side *side, int template_index)
+{
+    const UnitTemplate *template = &templates_of(world)->units[template_index];
+    if (template_index < 0 || template_index >= templates_of(world)->unit_count) return false;
+    if (side->buildable_unit[template->type_id] != template_index) return false;
+    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+        ProductionRecord *record = &side->unit_queue[i];
+        if (record->type == template_index && record->on_hold) {
+            record->on_hold = 0;
+            return true;
+        }
+    }
+    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+        ProductionRecord *record = &side->unit_queue[i];
+        if (record->type != -1) continue;
+        clear_record(record);
+        record->type = (int16_t)template_index;
+        if (credits_total(side) <= 0) {
+            record->on_hold = 1;
+            world_announce(world, side->index, MESSAGE_LOW_MONEY);
+        } else {
+            world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
+        }
+        return true;
+    }
+    return false;    /* "MAX_BUILDABLE_UNITS exceeded" */
+}
+
+void production_cancel_unit(World *world, Side *side, int template_index)
+{
+    for (int i = 0; i < 8; i++) {
+        ProductionRecord *record = &side->unit_queue[i];
+        if (record->type != template_index) continue;
+        if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
+            record->on_hold = 1;
+            world_announce(world, side->index, MESSAGE_ON_HOLD);
+            return;
+        }
+        refund_record(world, side, record, production_unit_cost(world, side, template_index));
+        clear_record(record);
+        world_announce(world, side->index, MESSAGE_CANCELLED);
+        return;
+    }
+}
+
+bool production_pick_upgrade(World *world, Side *side, int type_id)
+{
+    ProductionRecord *record = &side->upgrade_build;
+    if (type_id < 0 || type_id >= TYPE_COUNT || side->buildings_of_type[type_id] == 0) return false;
+    int template_index = building_house_version(world, side, type_id);
+    if (template_index < 0 || side->upgrade_level[type_id] >= 3) return false;
+    if (templates_of(world)->buildings[template_index].cost[side->upgrade_level[type_id] + 1] <= 0) return false;
+    if (record->type == type_id && record->on_hold) {
+        record->on_hold = 0;
+        return true;
+    }
+    if (record->type != -1) return false;
+    clear_record(record);
+    record->type = (int16_t)type_id;
+    if (credits_total(side) <= 0) {
+        record->on_hold = 1;
+        world_announce(world, side->index, MESSAGE_LOW_MONEY);
+    }
+    return true;
+}
+
+void production_cancel_upgrade(World *world, Side *side)
+{
+    ProductionRecord *record = &side->upgrade_build;
+    if (record->type == -1) return;
+    if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
+        record->on_hold = 1;
+        world_announce(world, side->index, MESSAGE_ON_HOLD);
+        return;
+    }
+    int template_index = building_house_version(world, side, record->type);
+    if (template_index >= 0) {
+        refund_record(world, side, record, production_building_cost(world, side, template_index, side->upgrade_level[record->type] + 1));
+    }
+    clear_record(record);
+    world_announce(world, side->index, MESSAGE_CANCELLED);
+}
+
+/* Primary factory for a unit template, with the fallbacks of 0x42ab00. */
+static int factory_kind_of(const World *world, const UnitTemplate *template)
+{
+    const Templates *templates = templates_of(world);
+    for (int i = 0; i < templates->building_count; i++) {
+        if (templates->buildings[i].type_id == template->factory_type) return templates->buildings[i].kind;
+    }
+    return -1;
+}
+
+static uint16_t primary_of_kind(const Side *side, int kind)
+{
+    int slot = building_primary_slot(kind);
+    return slot >= 0 ? side->primary[slot] : NO_OBJECT;
+}
+
+uint16_t production_factory_for(World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit)
+{
+    const Templates *templates = templates_of(world);
+    const UnitTemplate *template = &templates->units[template_index];
+    int kind = factory_kind_of(world, template);
+    uint16_t factory = NO_OBJECT;
+    if (out_unit) *out_unit = NO_OBJECT;
+    switch (kind) {
+    case BUILDING_KIND_HIGH_TECH:
+    case BUILDING_KIND_ATREIDES_HIGH_TECH:
+        factory = primary_of_kind(side, BUILDING_KIND_HIGH_TECH);
+        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_ATREIDES_HIGH_TECH);
+        break;
+    case BUILDING_KIND_PALACE_A:
+    case BUILDING_KIND_PALACE_B:
+    case BUILDING_KIND_PALACE_C:
+        factory = primary_of_kind(side, kind);
+        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_PALACE_B);
+        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_PALACE_A);
+        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_PALACE_C);
+        break;
+    default:
+        factory = kind >= 0 ? primary_of_kind(side, kind) : NO_OBJECT;
+        break;
+    }
+    if (factory == NO_OBJECT) return NO_OBJECT;
+    const Building *building = &side_object(side, factory)->as.building;
+    const BuildingTemplate *factory_template = &templates->buildings[building->template_index];
+    if (!(factory_template->house_mask & template->factory_house_mask) && template->factory_house_mask != 0) {
+        return NO_OBJECT;
+    }
+    if (!spawn) return factory;
+    int exit_x = building_tile_x(building) + factory_template->exit_x;
+    int exit_y = building_tile_y(world, building) + factory_template->exit_y;
+    int waypoint_x = building_tile_x(building) + factory_template->exit2_x;
+    int waypoint_y = building_tile_y(world, building) + factory_template->exit2_y;
+    if (!map_contains(&world->map, exit_x, exit_y) || (map_cell(&world->map, exit_x, exit_y)->flags & OCCUPANCY_MASK)) {
+        return factory;    /* blocked: retried next tick */
+    }
+    uint16_t unit = unit_spawn(world, side->index, template_index, exit_x, exit_y, waypoint_x, waypoint_y, 0, 0);
+    if (out_unit) *out_unit = unit;
+    return factory;
+}
+
+void production_tick(World *world, Side *side)
+{
+    const Templates *templates = templates_of(world);
+    /* building */
+    ProductionRecord *record = &side->building_build;
+    if (record->type != -1 && record->progress < PROGRESS_COMPLETE) {
+        int template_index = side->buildable_building[record->type];
+        if (template_index < 0) {
+            refund_record(world, side, record, 0);
+            clear_record(record);
+        } else {
+            const BuildingTemplate *template = &templates->buildings[template_index];
+            int step = template->build_step[0] * production_building_factor(world, side) / 100;
+            bool was_incomplete = record->progress < PROGRESS_COMPLETE;
+            advance_record(world, side, record, step, production_building_cost(world, side, template_index, 0));
+            if (was_incomplete && record->progress >= PROGRESS_COMPLETE) {
+                world_announce(world, side->index, MESSAGE_BUILD_READY);
+            }
+        }
+    }
+    /* unit queue */
+    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+        record = &side->unit_queue[i];
+        if (record->type == -1) continue;
+        int template_index = record->type;
+        const UnitTemplate *template = &templates->units[template_index];
+        uint16_t factory = production_factory_for(world, side, template_index, false, NULL);
+        if (factory == NO_OBJECT) {
+            clear_record(record);    /* no factory: dropped without refund */
+            continue;
+        }
+        if (record->progress < PROGRESS_COMPLETE) {
+            side_object(side, factory)->as.building.flags |= BUILDING_FACTORY_BUSY;
+            int step = template->build_step * production_unit_factor(world, side, template_index) / 100;
+            advance_record(world, side, record, step, production_unit_cost(world, side, template_index));
+            if (record->progress < PROGRESS_COMPLETE) continue;
+        }
+        int kind = template->special_kind;
+        if (kind == KIND_ORNITHOPTER || kind == KIND_SABOTEUR || kind == KIND_FREMEN || kind == KIND_DEATH_HAND) {
+            if (!record->placement_pending) {
+                record->placement_pending = 1;    /* "ready" shown once; the slot waits for order 48 */
+                world_announce(world, side->index, kind == KIND_ORNITHOPTER ? MESSAGE_AIR_STRIKE_READY
+                               : kind == KIND_SABOTEUR ? MESSAGE_SABOTEUR_READY
+                               : kind == KIND_FREMEN ? MESSAGE_FREMEN_READY : MESSAGE_DEATH_READY);
+            }
+            continue;
+        }
+        uint16_t unit;
+        production_factory_for(world, side, template_index, true, &unit);
+        if (unit != NO_OBJECT) {
+            side_object(side, factory)->as.building.flags &= ~(uint32_t)BUILDING_FACTORY_BUSY;
+            clear_record(record);
+            world_announce(world, side->index, MESSAGE_UNIT_READY);
+        }
+    }
+    /* upgrade */
+    record = &side->upgrade_build;
+    if (record->type != -1) {
+        int type = record->type;
+        int template_index = building_house_version(world, side, type);
+        if (side->buildings_of_type[type] == 0 || template_index < 0) {
+            if (template_index >= 0) {
+                refund_record(world, side, record, production_building_cost(world, side, template_index, side->upgrade_level[type] + 1));
+            }
+            clear_record(record);
+        } else if (record->progress < PROGRESS_COMPLETE) {
+            int level = side->upgrade_level[type] + 1;
+            int step = templates->buildings[template_index].build_step[level > 3 ? 3 : level];
+            advance_record(world, side, record, step, production_building_cost(world, side, template_index, level));
+            if (record->progress >= PROGRESS_COMPLETE) {
+                side->upgrade_level[type]++;
+                clear_record(record);
+                production_recompute_buildable(world, side);
+            }
+        }
+    }
+    if (side->power_ratio < 100 && side->power_supply > 0 && (world->ticks % 600) == 0) {
+        world_announce(world, side->index, MESSAGE_LOW_POWER);
+    }
+    if (side->spice + 100 > side->spice_capacity && side->spice_capacity > 0 && (world->ticks % 600) == 0) {
+        world_announce(world, side->index, MESSAGE_SILOS_NEEDED);
+    }
+}
+
+void production_repairs(World *world, Side *side)
+{
+    const Templates *templates = templates_of(world);
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Building *building = &side_object(side, i)->as.building;
+        if (!(building->flags & BUILDING_REPAIR_ON)) continue;
+        const BuildingTemplate *template = &templates->buildings[building->template_index];
+        if (building->hit_points >= template->hit_points) {
+            building->flags &= ~(uint32_t)BUILDING_REPAIR_ON;
+            continue;
+        }
+        int32_t cost = production_building_cost(world, side, building->template_index, 0) * BUILDING_REPAIR_VALUE / 2
+                     / (template->hit_points > 0 ? template->hit_points : 1);
+        if (cost < 1) cost = 1;
+        if (!credits_take(side, cost)) continue;
+        building->hit_points += BUILDING_REPAIR_VALUE;
+        if (building->hit_points > template->hit_points) building->hit_points = template->hit_points;
+        building->flags |= BUILDING_ONE_SHOT_ACTIVITY;
+    }
+}
+
+void production_update_power(World *world, Side *side)
+{
+    const Templates *templates = templates_of(world);
+    int32_t supply = 0, demand = 0;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Building *building = &side_object(side, i)->as.building;
+        const BuildingTemplate *template = &templates->buildings[building->template_index];
+        if (building->state == BUILDING_STATE_DYING) continue;
+        if (template->power < 0) {
+            supply += -template->power * building->hit_points / (template->hit_points > 0 ? template->hit_points : 1);
+        } else {
+            demand += template->power;
+        }
+    }
+    if (supply > 0) {
+        supply += 200;
+        demand += 200;
+    }
+    side->power_supply = supply;
+    side->power_ratio = demand > 0 ? supply * 100 / demand : 200;
+    if (side->shown_power_ratio >= 100 && side->power_ratio < 100) world_announce(world, side->index, MESSAGE_POWER_DOWN);
+    if (side->shown_power_ratio < 100 && side->power_ratio >= 100 && side->shown_power_ratio != 0) {
+        world_announce(world, side->index, MESSAGE_POWER_UP);
+    }
+    side->shown_power_ratio = side->power_ratio;
+}
+
+/* ---- starport ---- */
+
+void production_starport_offers(World *world, Side *side)
+{
+    const Templates *templates = templates_of(world);
+    int count = 0;
+    for (int i = 0; i < STARPORT_OFFERS; i++) side->starport_offers[i] = 0xff;
+    for (int type = 0; type < TYPE_COUNT && count < STARPORT_OFFERS; type++) {
+        int version = unit_house_version(world, side, type);
+        if (version < 0 || !templates->units[version].starport) continue;
+        side->starport_offers[count++] = (uint8_t)version;
+    }
+}
+
+void production_starport_tick(World *world, Side *side)
+{
+    const GameVars *vars = &world->data->vars;
+    if (side->starport_timer > 0) {
+        side->starport_timer--;
+    } else {
+        side->starport_timer = vars->starport_update_delay / 8;
+        for (int i = 0; i < STARPORT_OFFERS; i++) {
+            int template_index = side->starport_offers[i];
+            if (template_index == 0xff) continue;
+            int32_t cost = production_unit_cost(world, side, template_index);
+            int32_t variation = cost * vars->starport_cost_variation_percent / 100;
+            side->starport_price[template_index] = variation > 0 ? cost - variation + rng_next(&world->rng) % variation : cost;
+        }
+    }
+    if (side->stock_timer > 0) {
+        side->stock_timer--;
+    } else {
+        side->stock_timer = vars->starport_stock_increase_delay / 8;
+        for (int i = 0; i < STARPORT_OFFERS; i++) {
+            int template_index = side->starport_offers[i];
+            if (template_index == 0xff) continue;
+            if ((rng_next(&world->rng) & 100) <= vars->starport_stock_increase_prob
+                && side->starport_stock[template_index] < STARPORT_MAX_STOCK) {
+                side->starport_stock[template_index]++;
+            }
+        }
+    }
+}
+
+static int starport_ordered_total(const Side *side)
+{
+    int total = 0;
+    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) total += side->starport_ordered[i];
+    return total;
+}
+
+bool production_starport_pick(World *world, Side *side, int template_index)
+{
+    (void)world;
+    if (starport_ordered_total(side) >= STARPORT_MAX_TOTAL) return false;
+    if (side->starport_ordered[template_index] >= STARPORT_MAX_PER_TYPE) return false;
+    if (side->starport_stock[template_index] <= 0) return false;
+    int32_t price = side->starport_price[template_index];
+    if (!credits_take(side, price)) return false;
+    side->starport_stock[template_index]--;
+    side->starport_ordered[template_index]++;
+    side->starport_order_total += price;
+    return true;
+}
+
+void production_starport_unpick(World *world, Side *side, int template_index)
+{
+    (void)world;
+    if (side->starport_ordered[template_index] <= 0) return;
+    side->starport_ordered[template_index]--;
+    side->starport_stock[template_index]++;
+    credits_add_cash(side, side->starport_price[template_index]);
+    side->starport_order_total -= side->starport_price[template_index];
+}
+
+void production_starport_refund(World *world, Side *side)
+{
+    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) {
+        while (side->starport_ordered[i] > 0) production_starport_unpick(world, side, i);
+    }
+}
+
+void production_starport_cancel(World *world, Side *side)
+{
+    production_starport_refund(world, side);
+}
+
+bool production_starport_purchase(World *world, Side *side)
+{
+    if (side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == NO_OBJECT) {
+        production_starport_refund(world, side);
+        return false;
+    }
+    uint8_t units[DELIVERY_UNITS];
+    int count = 0;
+    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) {
+        for (int n = 0; n < side->starport_ordered[i] && count < DELIVERY_UNITS - 1; n++) {
+            units[count++] = (uint8_t)i;
+        }
+        side->starport_ordered[i] = 0;
+    }
+    if (count == 0) return false;
+    units[count] = 0xff;
+    const Building *starport = &side_object(side, side->primary[building_primary_slot(BUILDING_KIND_STARPORT)])->as.building;
+    delivery_add(world, side, building_tile_x(starport) + 1, building_tile_y(world, starport) - 2, DELIVERY_FRIGATE, 0,
+                 units, (int32_t)world->ticks + world->data->vars.starport_frigate_delay);
+    side->starport_order_pending = true;
+    world_announce(world, side->index, MESSAGE_PORT_ORDER);
+    return true;
+}

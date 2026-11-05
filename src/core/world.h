@@ -12,6 +12,7 @@
 #include "core/trig.h"
 #include "data/game_data.h"
 #include "data/mission_file.h"
+#include "core/production.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -61,7 +62,19 @@ typedef struct World {
     bool won, lost;
     uint32_t reveal_counter;          /* 0x540bac, selects the eighth of units revealed per tick */
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
+    bool worms_option;                /* 0x6b2378 */
+    GameMessage messages[32];         /* pending announcements of the local side (ring) */
+    int message_head, message_count;
 } World;
+
+/* Queue a message for the local side (voices of the audio milestone). */
+void world_announce(World *world, int side, GameMessage message);
+
+/* Pop the oldest pending message, MESSAGE_NONE when there is none. */
+GameMessage world_next_message(World *world);
+
+/* Spawn the pre-placed buildings of the map (after the units). */
+void world_place_buildings(World *world);
 
 /* Spawn the pre-placed units of the map (buildings wait for their milestone). */
 void world_place_units(World *world);

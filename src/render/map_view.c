@@ -1,6 +1,7 @@
 #include "render/map_view.h"
 #include "core/shroud.h"
 #include "core/unit.h"
+#include "core/building.h"
 
 static int floor_div(int value, int divisor)
 {
@@ -139,6 +140,66 @@ void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *
                     if (turret_rotation >= templates->unit_rotations[turret]) turret_rotation = 0;
                     blit_sprite(buffer, &clip, sprites, index->unit[turret][0][turret_rotation], screen_x, screen_y);
                 }
+            }
+        }
+    }
+}
+
+void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const World *world,
+                             const Resource *sprites, const SpriteIndex *index)
+{
+    const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
+    const Templates *templates = &world->data->templates;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            const Building *building = &side_object_const(side, i)->as.building;
+            const BuildingTemplate *template = &templates->buildings[building->template_index];
+            if (template->kind == BUILDING_KIND_CONCRETE) continue;
+            int element = template->element;
+            if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) continue;
+            int tile_y = building_tile_y(world, building);
+            const MapCell *cell = &world->map.cells[tile_y * world->map.width + building_tile_x(building)];
+            if (!shroud_is_revealed(cell) && s != world->local_side) continue;
+            /* sprites are anchored on the bottom edge of the building (hot spots point below the image) */
+            int screen_x = (building->x >> 16) - view->scroll_x;
+            int screen_y = (building->y >> 16) - view->scroll_y + VIEW_TOP;
+            bool damaged = building->hit_points < template->hit_points / 2;
+            int frames = templates->building_element_images[element];
+            if (building->flags & BUILDING_BUILD_UP_ANIMATION) {
+                int frame = building->build_up_counter / 3;
+                if (frame < template->buildup_body_frame) {
+                    blit_sprite(buffer, &clip, sprites, index->buildup_set[template->buildup_set][frame < ANIMATION_SET_FRAMES ? frame : 0],
+                                screen_x, screen_y);
+                    continue;
+                }
+            }
+            if (frames == 0 && damaged) {
+                blit_sprite(buffer, &clip, sprites, index->building_damaged[element][0], screen_x, screen_y);
+            } else {
+                blit_sprite(buffer, &clip, sprites, index->building_base[element], screen_x, screen_y);
+            }
+            if (frames > 0) {
+                int frame = building->frame;
+                if (template->kind == BUILDING_KIND_SILO && side->spice_capacity > 0) {
+                    frame = 3 * side->spice / side->spice_capacity;
+                    if (frame > frames - 1) frame = frames - 1;
+                }
+                if (frame >= frames) frame = 0;
+                int sprite = damaged ? index->building_damaged[element][frame] : index->building_frame[element][frame];
+                blit_sprite(buffer, &clip, sprites, sprite, screen_x, screen_y);
+            }
+            int turret = template->turret_element;
+            if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
+                int facing_frame = template->turret_facing_frame[building->turret_facing & 31];
+                blit_sprite(buffer, &clip, sprites, index->building_frame[turret][facing_frame < BUILDING_FRAMES ? facing_frame : 0],
+                            screen_x + template->exit_x, screen_y + template->exit_y);
+            }
+            if ((building->flags & (BUILDING_FACTORY_BUSY | BUILDING_ONE_SHOT_ACTIVITY)) && (building->flags & BUILDING_HAS_ACTIVITY)) {
+                int rate = template->activity_rate > 0 ? template->activity_rate : 1;
+                int frame = building->activity_counter / rate;
+                blit_sprite(buffer, &clip, sprites, index->activity_set[template->activity_set][frame < ANIMATION_SET_FRAMES ? frame : 0],
+                            screen_x, screen_y);
             }
         }
     }
