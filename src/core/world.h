@@ -12,6 +12,7 @@
 #include "core/trig.h"
 #include "data/game_data.h"
 #include "data/mission_file.h"
+#include "core/orders.h"
 #include "core/production.h"
 
 #include <stdbool.h>
@@ -63,6 +64,8 @@ typedef struct World {
     uint32_t reveal_counter;          /* 0x540bac, selects the eighth of units revealed per tick */
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
     bool worms_option;                /* 0x6b2378 */
+    OrderQueue orders;
+    int order_latency;                /* 0x4ddca0 */
     GameMessage messages[32];         /* pending announcements of the local side (ring) */
     int message_head, message_count;
 } World;

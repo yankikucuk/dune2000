@@ -1,0 +1,263 @@
+/* Orders and the interface mapping (spec 7.2, 11.4). */
+#include "core/building.h"
+#include "core/orders.h"
+#include "core/production.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+#include "interface/interface.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { TRIKE = 0, HARVESTER = 1 };
+enum { YARD = 0, WINDTRAP = 1 };
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 2;
+    for (int i = 0; i < 2; i++) {
+        UnitTemplate *u = &t->units[i];
+        u->house_mask = 0xff;
+        u->type_id = (uint8_t)i;
+        u->hit_points = 100;
+        u->speed = 4 << 16;
+        u->primary_weapon = 0xff;
+        u->secondary_weapon = 0xff;
+        u->turret_element = -1;
+        u->factory_type = -1;
+        u->second_dependency = -1;
+        u->death_explosion = 0xff;
+        u->sight_range = 2;
+        u->selection_class = 1;
+    }
+    t->units[HARVESTER].special_kind = KIND_HARVESTER;
+    t->building_count = 2;
+    for (int i = 0; i < 2; i++) {
+        BuildingTemplate *b = &t->buildings[i];
+        b->hit_points = 1000;
+        b->house_mask = 0xff;
+        b->footprint = 0x0033;
+        b->solid_mask = 0x0033;
+        b->height_px = 64;
+        b->width_px = 64;
+        b->prerequisite1 = -1;
+        b->prerequisite2 = -1;
+        b->death_explosion = 0xff;
+        b->sight_range = 2;
+        b->initial_flags = BUILDING_REAL;
+        for (int level = 0; level < 4; level++) { b->cost[level] = 300; b->build_step[level] = 2304; }
+    }
+    t->buildings[YARD].kind = BUILDING_KIND_CONSTRUCTION_YARD;
+    t->buildings[YARD].type_id = 0;
+    t->buildings[YARD].power = 30;
+    t->buildings[WINDTRAP].kind = 1 + 100;
+    t->buildings[WINDTRAP].type_id = 3;
+    t->buildings[WINDTRAP].power = -100;
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    int offset = 0;
+    for (int r = 0; r < 8; r++) {
+        data->circles.offset[r] = offset;
+        int d = 2 * r + 1;
+        for (int row = 0; row < d; row++)
+            for (int col = 0; col < d; col++) {
+                int dx = col - r, dy = row - r;
+                data->circles.pixels[offset + row * d + col] = (dx * dx + dy * dy <= r * r) ? 0 : 0xff;
+            }
+        offset += d * d;
+    }
+    return data;
+}
+
+static World *make_world(GameData *data)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 5);
+    world->map.width = 32;
+    world->map.height = 32;
+    for (int i = 0; i < 32 * 32; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+        world->map.cells[i].shroud = SHROUD_INITIAL;
+    }
+    for (int s = 0; s < SIDE_COUNT; s++) world->sides[s].starting_cash = 3000;
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    return world;
+}
+
+static UiResource *make_ui(void)
+{
+    UiResource *ui = calloc(1, sizeof *ui);
+    static const int positions[UI_BUTTON_COUNT][4] = {
+        {502, 374, 28, 24}, {531, 373, 28, 24}, {566, 374, 28, 24}, {595, 373, 28, 24}, {493, 138, 32, 32},
+        {518, 138, 32, 32}, {549, 141, 24, 24}, {573, 138, 32, 32}, {599, 138, 32, 32}, {499, 167, 62, 16},
+        {563, 167, 62, 16}, {0, 0, 62, 20}, {499, 167, 62, 16}, {563, 167, 62, 16}, {501, 374, 122, 26}};
+    for (int b = 0; b < UI_BUTTON_COUNT; b++) {
+        ui->buttons[b].x = positions[b][0];
+        ui->buttons[b].y = positions[b][1];
+        ui->buttons[b].up.width = positions[b][2];
+        ui->buttons[b].up.height = positions[b][3];
+    }
+    return ui;
+}
+
+static void run(World *world, int ticks)
+{
+    for (int i = 0; i < ticks; i++) world_tick(world);
+}
+
+static void test_order_queue(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 2, 2, 2, 2, 0, 0);
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_MOVE;
+    order.tile_x = 10;
+    order.tile_y = 2;
+    order.count = 1;
+    order.list[0] = (int16_t)trike;
+    EXPECT(orders_queue(world, &order) && world->orders.count == 1);
+    const Unit *unit = &side_object(&world->sides[0], trike)->as.unit;
+    run(world, ORDER_LATENCY_SINGLE - 1);
+    EXPECT(unit->state == UNIT_STATE_IDLE && world->orders.count == 1);    /* not yet due */
+    run(world, 2);
+    EXPECT(unit->state == UNIT_STATE_TRAVEL && world->orders.count == 0);
+    run(world, 400);
+    EXPECT(unit->tile_x == 10 && unit->state == UNIT_STATE_IDLE);
+    free(world);
+    free(data);
+}
+
+static void test_selection_and_clicks(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    UiResource *ui = make_ui();
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 3, 3, 3, 3, 0, 0);
+    uint16_t enemy = unit_spawn(world, 1, TRIKE, 6, 3, 6, 3, 0, 0);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    InputState input = {0};
+    int side;
+    uint16_t index;
+    EXPECT(interface_object_at(world, &interface->view, 3 * 32 + 16, VIEW_TOP + 3 * 32 + 16, &side, &index) == OBJECT_UNIT);
+    EXPECT(side == 0 && index == trike);
+    EXPECT(interface_object_at(world, &interface->view, 10 * 32, VIEW_TOP + 10 * 32, &side, &index) == OBJECT_FREE);
+    /* click the own trike: selected; click the enemy: attack order; click ground: move order */
+    input.mouse_x = 3 * 32 + 16;
+    input.mouse_y = VIEW_TOP + 3 * 32 + 16;
+    input.left_pressed = true;
+    interface_update(interface, world, &input, ui);
+    input.left_pressed = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == trike);
+    EXPECT(side_object(&world->sides[0], trike)->as.unit.selected == 1);
+    input.left_released = false;
+    input.mouse_x = 6 * 32 + 16;
+    input.mouse_y = VIEW_TOP + 3 * 32 + 16;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_id == CURSOR_ATTACK);
+    input.left_pressed = true;
+    interface_update(interface, world, &input, ui);
+    input.left_pressed = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_ATTACK_UNIT
+           && world->orders.orders[0].target_index == enemy && world->orders.orders[0].target_side == 1);
+    input.left_released = false;
+    input.mouse_x = 10 * 32;
+    input.mouse_y = VIEW_TOP + 10 * 32;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_id == CURSOR_MOVE);
+    input.left_pressed = true;
+    interface_update(interface, world, &input, ui);
+    input.left_pressed = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(world->orders.count == 2 && world->orders.orders[1].type == ORDER_MOVE && world->orders.orders[1].tile_x == 10);
+    /* a drag box over both units selects only the own one */
+    input.left_released = false;
+    input.mouse_x = 0; input.mouse_y = VIEW_TOP + 2 * 32; input.left_pressed = true;
+    interface_update(interface, world, &input, ui);
+    input.left_pressed = false;
+    input.mouse_x = 8 * 32; input.mouse_y = VIEW_TOP + 5 * 32; input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == trike);
+    /* control groups and the stop key */
+    input.left_released = false;
+    input.ctrl = true;
+    input.pressed[KEY_DIGIT_1] = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->group_counts[1] == 1 && side_object(&world->sides[0], trike)->as.unit.group == 1);
+    input.ctrl = false;
+    input.pressed[KEY_DIGIT_1] = false;
+    input.pressed[KEY_S] = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(world->orders.orders[world->orders.count - 1].type == ORDER_STOP_UNITS);
+    free(interface);
+    free(ui);
+    free(world);
+    free(data);
+}
+
+static void test_sidebar(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    UiResource *ui = make_ui();
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    EXPECT(interface_button_at(interface, ui, 500, 150) == UI_BUTTON_REPAIR);
+    EXPECT(interface_button_at(interface, ui, 510, 170) == UI_BUTTON_PAGE_BUILD);
+    EXPECT(interface_button_at(interface, ui, 300, 300) == -1);
+    int column, row;
+    EXPECT(interface_icon_at(BUILDING_COLUMN_X + 5, ICON_COLUMN_Y + 50, &column, &row) && column == 0 && row == 1);
+    EXPECT(!interface_icon_at(100, 100, &column, &row));
+    int types[TYPE_COUNT];
+    EXPECT(interface_buildable_buildings(world, 0, types, TYPE_COUNT) == 2 && types[0] == 0 && types[1] == 3);
+    /* clicking the windtrap icon queues a build pick; the record fills after the latency */
+    InputState input = {0};
+    input.mouse_x = BUILDING_COLUMN_X + 10;
+    input.mouse_y = ICON_COLUMN_Y + ICON_PITCH + 10;
+    input.left_pressed = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_BUILD_PICK && world->orders.orders[0].list[0] == 3);
+    run(world, ORDER_LATENCY_SINGLE + 1);
+    EXPECT(world->sides[0].building_build.type == 3);
+    /* the repair button toggles the cursor mode; Escape leaves it */
+    input.left_pressed = false;
+    input.mouse_x = 500;
+    input.mouse_y = 150;
+    input.left_pressed = true;
+    interface_update(interface, world, &input, ui);
+    input.left_pressed = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_mode == CURSOR_MODE_REPAIR);
+    input.left_released = false;
+    input.pressed[KEY_ESCAPE] = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->quit_requested);
+    /* placement: adjacent to the yard only */
+    EXPECT(interface_placement_valid(world, 0, WINDTRAP, 4, 2));
+    EXPECT(!interface_placement_valid(world, 0, WINDTRAP, 20, 20));
+    EXPECT(!interface_placement_valid(world, 0, WINDTRAP, 2, 2));
+    free(interface);
+    free(ui);
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_order_queue();
+    test_selection_and_clicks();
+    test_sidebar();
+    return 0;
+}

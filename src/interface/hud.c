@@ -1,0 +1,475 @@
+#include "interface/hud.h"
+#include "core/building.h"
+#include "core/credits.h"
+#include "core/production.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define COLOUR_BLACK 0
+#define SELECTION_CLASS_COUNT 6
+#define POWER_BAR_HEIGHT 200
+#define MESSAGE_LIFETIME 300
+
+static const int SELECTION_WIDTH[SELECTION_CLASS_COUNT] = {16, 24, 32, 64, 96, 32};
+static const int SELECTION_HEIGHT[SELECTION_CLASS_COUNT] = {19, 24, 32, 64, 96, 32};
+
+static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
+static const ClipRect VIEW_CLIP = {0, VIEW_TOP, VIEW_WIDTH, SCREEN_HEIGHT};
+
+static void blit_image(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y)
+{
+    if (image->pixels == NULL || image->depth != 8) return;
+    framebuffer_blit_transparent(buffer, clip, x, y, image->pixels, image->width, image->height);
+}
+
+static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const Resource *sprites, int sprite, int x, int y)
+{
+    if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) return;
+    const ResourceImage *image = &sprites->images[sprite];
+    if (image->pixels == NULL || image->depth != 8) return;
+    framebuffer_blit_transparent(buffer, clip, x - image->hot_spot_x, y - image->hot_spot_y, image->pixels,
+                                 image->width, image->height);
+}
+
+/* ---- text ---- */
+
+void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, uint8_t colour)
+{
+    const Font *font = assets->font;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == ' ') {
+            x += font->space_advance;
+            continue;
+        }
+        const Glyph *glyph = font_glyph(font, assets->font_map, *p);
+        if (glyph == NULL) continue;
+        framebuffer_blit_mono(buffer, &SCREEN_CLIP, x, y, glyph->pixels, glyph->width, glyph->height, colour);
+        x += glyph->width + font->spacing;
+    }
+}
+
+void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text)
+{
+    const Font *font = assets->font_colour;
+    uint8_t remap[256] = {0};
+    memcpy(remap, assets->font_colour_remap, 16);
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == ' ') {
+            x += font->space_advance;
+            continue;
+        }
+        const Glyph *glyph = font_glyph(font, assets->font_map, *p);
+        if (glyph == NULL) continue;
+        framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, glyph->pixels, glyph->width, glyph->height, remap);
+        x += glyph->width + font->spacing;
+    }
+}
+
+/* ---- selection marks ---- */
+
+static void draw_health_line(Framebuffer *buffer, const GameData *data, int x, int y, int width, int hp, int max_hp)
+{
+    if (max_hp <= 0) max_hp = 1;
+    int length = (width - 3) * hp / max_hp;
+    int red = palette_nearest_index(&data->palette, 50, 0, 0);
+    int yellow = palette_nearest_index(&data->palette, 55, 55, 0);
+    int green = palette_nearest_index(&data->palette, 0, 50, 0);
+    uint8_t colour = (uint8_t)(hp * 3 < max_hp ? red : hp * 2 < max_hp ? yellow : green);
+    framebuffer_hline(buffer, &VIEW_CLIP, x + 1, y, length, colour);
+}
+
+static void draw_selection_box(Framebuffer *buffer, const GameData *data, int cx, int cy, int class, int hp, int max_hp)
+{
+    if (class < 0 || class >= SELECTION_CLASS_COUNT) class = 0;
+    int w = SELECTION_WIDTH[class], h = SELECTION_HEIGHT[class];
+    int left = cx - w / 2, top = cy - h / 2;
+    const SpriteIndex *index = &data->sprite_index;
+    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[0], left, top);
+    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[1], left + w, top);
+    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[2], left, top + h);
+    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[3], left + w, top + h);
+    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->health_bar[class], left, top - 3);
+    draw_health_line(buffer, data, left, top - 2, w, hp, max_hp);
+}
+
+void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        const GameObject *object = side_object_const(side, interface->selection.units[i]);
+        if (object->kind != OBJECT_UNIT) continue;
+        const Unit *unit = &object->as.unit;
+        const UnitTemplate *template = &data->templates.units[unit->template_index];
+        int cx = (unit->x >> 16) - interface->view.scroll_x;
+        int cy = (unit->y >> 16) - (unit->altitude >> 16) - interface->view.scroll_y + VIEW_TOP;
+        draw_selection_box(buffer, data, cx, cy, template->selection_class, unit->hit_points, template->hit_points);
+        if (template->special_kind == KIND_HARVESTER) {
+            for (int blob = 0; blob < unit->cargo && blob < 7; blob++) {
+                blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.blob[0], cx - 12 + blob * 4, cy + 10);
+            }
+        }
+        if (unit->group != 0xff) {
+            blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.small_digit[unit->group % 10], cx + 8, cy - 8);
+        }
+    }
+    if (interface->selection.building != NO_OBJECT) {
+        const GameObject *object = side_object_const(side, interface->selection.building);
+        if (object->kind == OBJECT_BUILDING) {
+            const Building *building = &object->as.building;
+            const BuildingTemplate *template = &data->templates.buildings[building->template_index];
+            int cx = (building->x >> 16) + template->width_px / 2 - interface->view.scroll_x;
+            int cy = (building->y >> 16) - template->height_px / 2 - interface->view.scroll_y + VIEW_TOP;
+            draw_selection_box(buffer, data, cx, cy, template->selection_class, building->hit_points, template->hit_points);
+            if (building->flags & BUILDING_PRIMARY) {
+                blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.digit[1], cx, cy);
+            }
+            if (building->flags & BUILDING_REPAIR_ON && (world->ticks & 32)) {
+                blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.spanner, cx, cy);
+            }
+        }
+    }
+}
+
+/* ---- overlays ---- */
+
+void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data)
+{
+    if (interface->cursor_mode == CURSOR_MODE_PLACE && interface->place_type >= 0) {
+        const Side *side = &world->sides[interface->local_side];
+        int template_index = building_house_version(world, side, interface->place_type);
+        if (template_index >= 0) {
+            const BuildingTemplate *template = &data->templates.buildings[template_index];
+            int tile_x = (interface->hover_x + interface->view.scroll_x) / TILE_PIXELS;
+            int tile_y = (interface->hover_y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+            for (int row = 0; row < 4; row++) {
+                for (int column = 0; column < 4; column++) {
+                    if (!((template->footprint >> (row * 4 + column)) & 1u)) continue;
+                    int cx = tile_x + column, cy = tile_y + row;
+                    int sprite = data->sprite_index.placement_blocked;
+                    if (map_contains(&world->map, cx, cy)) {
+                        const MapCell *cell = &world->map.cells[cy * world->map.width + cx];
+                        bool free = (cell->flags & 0x13f8u) == 0 && (cell->flags & CELL_BUILD_ON);
+                        if (free) sprite = (cell->flags & CELL_CONCRETE) ? data->sprite_index.placement_concrete : data->sprite_index.placement_ok;
+                    }
+                    if (!interface->placement_valid) sprite = data->sprite_index.placement_blocked;
+                    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, sprite,
+                                cx * TILE_PIXELS - interface->view.scroll_x, cy * TILE_PIXELS - interface->view.scroll_y + VIEW_TOP);
+                }
+            }
+        }
+    }
+    if (interface->dragging) {
+        int x0 = interface->drag_x, y0 = interface->drag_y, x1 = interface->hover_x, y1 = interface->hover_y;
+        if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+        uint8_t colour = palette_nearest_index(&data->palette, 63, 63, 63);
+        framebuffer_hline(buffer, &VIEW_CLIP, x0, y0, x1 - x0, colour);
+        framebuffer_hline(buffer, &VIEW_CLIP, x0, y1, x1 - x0, colour);
+        framebuffer_vline(buffer, &VIEW_CLIP, x0, y0, y1 - y0, colour);
+        framebuffer_vline(buffer, &VIEW_CLIP, x1, y0, y1 - y0, colour);
+    }
+}
+
+/* ---- the sidebar ---- */
+
+/* UpdateIconImage (0x40dba0): the icon revealed as a clock sweep from 12
+   o'clock; the rest shows the construction image. */
+static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, int icon, int x, int y, int progress)
+{
+    const Resource *sprites = &data->sprites;
+    if (icon == SPRITE_NONE || (size_t)icon >= sprites->count) return;
+    const ResourceImage *image = &sprites->images[icon];
+    const ResourceImage *construction = NULL;
+    int construction_sprite = data->sprite_index.construction_icon;
+    if (construction_sprite != SPRITE_NONE && (size_t)construction_sprite < sprites->count) {
+        construction = &sprites->images[construction_sprite];
+    }
+    if (image->pixels == NULL) return;
+    double sweep = (double)progress * 360.0 / PROGRESS_COMPLETE;
+    for (int row = 0; row < image->height; row++) {
+        for (int column = 0; column < image->width; column++) {
+            double dx = column - image->width / 2.0, dy = row - image->height / 2.0;
+            double angle = atan2(dx, -dy) * 180.0 / 3.14159265358979;
+            if (angle < 0) angle += 360.0;
+            bool revealed = progress >= PROGRESS_COMPLETE || angle <= sweep;
+            uint8_t value;
+            if (revealed || construction == NULL || construction->pixels == NULL) {
+                value = image->pixels[row * image->width + column];
+            } else {
+                int cx = column < construction->width ? column : construction->width - 1;
+                int cy = row < construction->height ? row : construction->height - 1;
+                value = construction->pixels[cy * construction->width + cx];
+            }
+            int sx = x + column, sy = y + row;
+            if (sx >= 0 && sx < SCREEN_WIDTH && sy >= 0 && sy < SCREEN_HEIGHT) buffer->pixels[sy * SCREEN_WIDTH + sx] = value;
+        }
+    }
+}
+
+static void draw_icon(Framebuffer *buffer, const GameData *data, const HudAssets *assets, int icon, int x, int y, bool greyed)
+{
+    const Resource *sprites = &data->sprites;
+    if (icon == SPRITE_NONE || (size_t)icon >= sprites->count) return;
+    const ResourceImage *image = &sprites->images[icon];
+    if (image->pixels == NULL) return;
+    if (greyed) {
+        framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, assets->shade->darken[16]);
+    } else {
+        framebuffer_blit_opaque(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
+    }
+}
+
+static void draw_build_page(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                            const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    int list[TYPE_COUNT];
+    int count = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
+    for (int row = 0; row < ICON_COLUMN_SIZE; row++) {
+        int slot = interface->building_scroll + row;
+        int y = ICON_COLUMN_Y + row * ICON_PITCH;
+        if (slot >= count) {
+            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, BUILDING_COLUMN_X, y, false);
+            continue;
+        }
+        int type = list[slot];
+        int template_index = side->buildable_building[type];
+        int icon = data->sprite_index.building_icon[template_index];
+        if (side->building_build.type == type) {
+            draw_icon_with_progress(buffer, data, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
+            if (side->building_build.on_hold) {
+                hud_draw_text(buffer, assets, BUILDING_COLUMN_X + 4, y + 4, "Hold", 255);
+            } else if (side->building_build.progress >= PROGRESS_COMPLETE && (interface->frame / 20) % 2 == 0) {
+                hud_draw_text(buffer, assets, BUILDING_COLUMN_X + 4, y + 4, "Ready", 255);
+            }
+        } else {
+            draw_icon(buffer, data, assets, icon, BUILDING_COLUMN_X, y, false);
+        }
+    }
+    count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
+    for (int row = 0; row < ICON_COLUMN_SIZE; row++) {
+        int slot = interface->unit_scroll + row;
+        int y = ICON_COLUMN_Y + row * ICON_PITCH;
+        if (slot >= count) {
+            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, UNIT_COLUMN_X, y, false);
+            continue;
+        }
+        int template_index = list[slot];
+        int icon = data->sprite_index.unit_icon[template_index];
+        const ProductionRecord *record = NULL;
+        for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
+            if (side->unit_queue[q].type == template_index) record = &side->unit_queue[q];
+        }
+        if (record != NULL) {
+            draw_icon_with_progress(buffer, data, icon, UNIT_COLUMN_X, y, record->progress);
+            if (record->on_hold) hud_draw_text(buffer, assets, UNIT_COLUMN_X + 4, y + 4, "Hold", 255);
+            else if (record->progress >= PROGRESS_COMPLETE && (interface->frame / 20) % 2 == 0) {
+                hud_draw_text(buffer, assets, UNIT_COLUMN_X + 4, y + 4, "Ready", 255);
+            }
+        } else {
+            draw_icon(buffer, data, assets, icon, UNIT_COLUMN_X, y, false);
+        }
+    }
+}
+
+static void draw_starport_page(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                               const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    int ordered = 0;
+    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) ordered += side->starport_ordered[i];
+    for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
+        int x = (slot & 1) ? UNIT_COLUMN_X : BUILDING_COLUMN_X;
+        int y = ICON_COLUMN_Y + (slot / 2) * ICON_PITCH;
+        int template_index = side->starport_offers[slot];
+        if (template_index == 0xff) {
+            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, x, y, false);
+            continue;
+        }
+        bool available = side->starport_stock[template_index] > 0 && !side->starport_order_pending && ordered < 6;
+        draw_icon(buffer, data, assets, data->sprite_index.unit_icon[template_index], x, y, !available);
+        if (side->starport_ordered[template_index] > 0) {
+            blit_sprite(buffer, &SCREEN_CLIP, &data->sprites, data->sprite_index.digit[side->starport_ordered[template_index] % 10], x + 4, y + 4);
+        }
+        char price[16];
+        snprintf(price, sizeof price, "%d", side->starport_price[template_index]);
+        hud_draw_text(buffer, assets, x + 4, y + ICON_HEIGHT - 14, price, 255);
+    }
+}
+
+static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                              const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
+        int x = (slot & 1) ? UNIT_COLUMN_X : BUILDING_COLUMN_X;
+        int y = ICON_COLUMN_Y + (slot / 2) * ICON_PITCH;
+        int type = side->starport_upgrades[slot];
+        if (type == 0xff) {
+            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, x, y, false);
+            continue;
+        }
+        int template_index = building_house_version(world, side, type);
+        if (template_index < 0) continue;
+        bool greyed = side->buildings_of_type[type] == 0 || side->upgrade_level[type] >= 3;
+        int icon = data->sprite_index.building_icon[template_index];
+        if (side->upgrade_build.type == type) {
+            draw_icon_with_progress(buffer, data, icon, x, y, side->upgrade_build.progress);
+            if (side->upgrade_build.on_hold) hud_draw_text(buffer, assets, x + 4, y + 4, "Hold", 255);
+        } else {
+            draw_icon(buffer, data, assets, icon, x, y, greyed);
+        }
+    }
+}
+
+static void draw_radar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                       const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    bool outpost = false;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        if (data->templates.buildings[side_object_const(side, i)->as.building.template_index].kind == BUILDING_KIND_OUTPOST) outpost = true;
+    }
+    int frame_index = UI_SINGLE_RADAR_FRAME_FIRST + (side->house < 3 ? side->house : 3);
+    blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[frame_index], RADAR_X, RADAR_Y);
+    if (!outpost || side->power_ratio < 100 || interface->map_toggle) return;
+    const Radar *radar = &world->radar;
+    int offset_x = RADAR_X + (RADAR_SIZE - radar->width) / 2;
+    int offset_y = RADAR_Y + (RADAR_SIZE - radar->height) / 2;
+    for (int y = 0; y < radar->height; y++) {
+        for (int x = 0; x < radar->width; x++) {
+            buffer->pixels[(offset_y + y) * SCREEN_WIDTH + offset_x + x] = radar->visible[y * radar->width + x];
+        }
+    }
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const Side *owner = &world->sides[s];
+        for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(owner, i)->next) {
+            const Unit *unit = &side_object_const(owner, i)->as.unit;
+            if (!map_contains(&world->map, unit->tile_x, unit->tile_y)) continue;
+            if (!shroud_is_revealed(&world->map.cells[unit->tile_y * world->map.width + unit->tile_x])) continue;
+            if ((unit->flags & UNIT_AIR) && data->templates.units[unit->template_index].special_kind != KIND_ORNITHOPTER) continue;
+            buffer->pixels[(offset_y + unit->tile_y) * SCREEN_WIDTH + offset_x + unit->tile_x] = radar->colours.side[s];
+        }
+    }
+    int view_x = offset_x + interface->view.scroll_x / TILE_PIXELS, view_y = offset_y + interface->view.scroll_y / TILE_PIXELS;
+    int view_w = VIEW_WIDTH / TILE_PIXELS, view_h = VIEW_HEIGHT / TILE_PIXELS;
+    uint8_t white = palette_nearest_index(&data->palette, 63, 63, 63);
+    ClipRect radar_clip = {offset_x, offset_y, offset_x + radar->width, offset_y + radar->height};
+    framebuffer_hline(buffer, &radar_clip, view_x, view_y, view_w, white);
+    framebuffer_hline(buffer, &radar_clip, view_x, view_y + view_h, view_w, white);
+    framebuffer_vline(buffer, &radar_clip, view_x, view_y, view_h, white);
+    framebuffer_vline(buffer, &radar_clip, view_x + view_w, view_y, view_h, white);
+}
+
+static void draw_power_bar(Framebuffer *buffer, const World *world, const Interface *interface, const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[UI_SINGLE_POWER_BACK], POWER_BAR_X, POWER_BAR_Y);
+    int32_t supply = side->power_supply;
+    int32_t demand = side->power_ratio > 0 ? supply * 100 / side->power_ratio : 0;
+    int height = supply > 0 ? (int)((int64_t)POWER_BAR_HEIGHT * demand / (supply > demand ? supply : demand)) : 0;
+    if (height > POWER_BAR_HEIGHT) height = POWER_BAR_HEIGHT;
+    if (height <= 0) return;
+    int percent = height * 100 / POWER_BAR_HEIGHT;
+    const ResourceImage *bar = &assets->ui->singles[percent <= 50 ? UI_SINGLE_POWER_GREEN : percent < 100 ? UI_SINGLE_POWER_YELLOW : UI_SINGLE_POWER_RED];
+    if (bar->pixels == NULL) return;
+    int top = POWER_BAR_HEIGHT - height;
+    ClipRect clip = {POWER_BAR_X, POWER_BAR_Y + top, POWER_BAR_X + bar->width, POWER_BAR_Y + POWER_BAR_HEIGHT};
+    framebuffer_blit_transparent(buffer, &clip, POWER_BAR_X, POWER_BAR_Y, bar->pixels, bar->width, bar->height);
+}
+
+static const char *message_text(GameMessage message)
+{
+    switch (message) {
+    case MESSAGE_BUILD_READY: return "Construction complete";
+    case MESSAGE_UNIT_READY: return "Unit ready";
+    case MESSAGE_BUILDING: return "Building";
+    case MESSAGE_TRAINING: return "Training";
+    case MESSAGE_ON_HOLD: return "On hold";
+    case MESSAGE_CANCELLED: return "Cancelled";
+    case MESSAGE_LOW_MONEY: return "Insufficient funds";
+    case MESSAGE_LOW_POWER: return "Low power";
+    case MESSAGE_POWER_DOWN: return "Power down";
+    case MESSAGE_POWER_UP: return "Power restored";
+    case MESSAGE_RADAR_ONLINE: return "Radar online";
+    case MESSAGE_SILOS_NEEDED: return "Silos needed";
+    case MESSAGE_NEW_OPTIONS: return "New construction options";
+    case MESSAGE_CANT_BUILD: return "Cannot build there";
+    case MESSAGE_FRIGATE_IN: return "Frigate arriving";
+    case MESSAGE_REINFORCE: return "Reinforcements have arrived";
+    case MESSAGE_PORT_ORDER: return "Starport order placed";
+    case MESSAGE_SELL: return "Building sold";
+    case MESSAGE_BUILDING_LOST: return "Building lost";
+    case MESSAGE_UNIT_LOST: return "Unit lost";
+    case MESSAGE_UNDER_ATTACK: return "Base under attack";
+    case MESSAGE_HARVESTER_ATTACKED: return "Harvester under attack";
+    default: return NULL;
+    }
+}
+
+void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                      const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    /* the interface frame: sidebar and top bar from the background image */
+    framebuffer_copy_rect(buffer, assets->background, VIEW_WIDTH, 0, SCREEN_WIDTH - VIEW_WIDTH, SCREEN_HEIGHT);
+    framebuffer_copy_rect(buffer, assets->background, 0, 0, VIEW_WIDTH, VIEW_TOP);
+    draw_radar(buffer, interface, world, data, assets);
+    draw_power_bar(buffer, world, interface, assets);
+    for (int b = 0; b < UI_BUTTON_COUNT; b++) {
+        bool visible;
+        switch (b) {
+        case UI_BUTTON_SCROLL_BUILDINGS_UP: case UI_BUTTON_SCROLL_BUILDINGS_DOWN:
+        case UI_BUTTON_SCROLL_UNITS_UP: case UI_BUTTON_SCROLL_UNITS_DOWN: visible = interface->sidebar_page != PAGE_STARPORT; break;
+        case UI_BUTTON_PAGE_BUILD: case UI_BUTTON_PAGE_STARPORT: visible = interface->sidebar_page == PAGE_BUILD; break;
+        case UI_BUTTON_PAGE_UPGRADE: visible = interface->sidebar_page == PAGE_UPGRADE; break;
+        case UI_BUTTON_STARPORT_CANCEL: case UI_BUTTON_STARPORT_ORDER: visible = interface->sidebar_page == PAGE_STARPORT; break;
+        default: visible = true; break;
+        }
+        if (!visible) continue;
+        const UiButtonImages *button = &assets->ui->buttons[b];
+        bool down = interface->pressed_button == b
+                 || (b == UI_BUTTON_REPAIR && interface->cursor_mode == CURSOR_MODE_REPAIR)
+                 || (b == UI_BUTTON_SELL && interface->cursor_mode == CURSOR_MODE_SELL)
+                 || (b == UI_BUTTON_MAP && interface->map_toggle);
+        blit_image(buffer, &SCREEN_CLIP, down ? &button->down : &button->up, button->x, button->y);
+    }
+    switch (interface->sidebar_page) {
+    case PAGE_STARPORT: draw_starport_page(buffer, interface, world, data, assets); break;
+    case PAGE_UPGRADE: draw_upgrade_page(buffer, interface, world, data, assets); break;
+    default: draw_build_page(buffer, interface, world, data, assets); break;
+    }
+    char text[32];
+    snprintf(text, sizeof text, "%d", side->spice + side->cash);
+    hud_draw_text_colour(buffer, assets, CREDITS_X, 3, text);
+    if (world->mission_timer >= 0) {
+        int seconds = world->mission_timer / 25;
+        snprintf(text, sizeof text, "%02d:%02d", seconds / 60, seconds % 60);
+        hud_draw_text(buffer, assets, 420, 24, text, 255);
+    }
+    int line = 0;
+    for (int i = 0; i < 4; i++) {
+        const char *message = message_text(interface->message_log[i]);
+        if (message == NULL || interface->message_age[i] > MESSAGE_LIFETIME) continue;
+        hud_draw_text(buffer, assets, 8, VIEW_TOP + 4 + line * 20, message, 255);
+        line++;
+    }
+}
+
+void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data)
+{
+    size_t sprite = (size_t)interface->cursor_id * 8 + (size_t)interface->cursor_frame;
+    if (sprite >= data->cursors.count) return;
+    const ResourceImage *image = &data->cursors.images[sprite];
+    if (image->pixels == NULL) {
+        sprite = (size_t)interface->cursor_id * 8;
+        image = &data->cursors.images[sprite];
+    }
+    if (image->pixels == NULL) return;
+    framebuffer_blit_transparent(buffer, &SCREEN_CLIP, interface->hover_x - image->hot_spot_x, interface->hover_y - image->hot_spot_y,
+                                 image->pixels, image->width, image->height);
+}

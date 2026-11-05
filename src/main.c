@@ -9,6 +9,10 @@
 #include "data/game_data.h"
 #include "data/map_file.h"
 #include "data/mission_file.h"
+#include "data/font.h"
+#include "data/ui_resource.h"
+#include "interface/hud.h"
+#include "interface/interface.h"
 #include "platform/sdl_platform.h"
 #include "render/framebuffer.h"
 #include "render/map_view.h"
@@ -81,6 +85,11 @@ typedef struct Session {
     bool has_mission;
     World world;
     ShadeTables shade;
+    UiResource ui;
+    FileBytes background;      /* UIBB.R8, a raw 640 x 400 frame */
+    Font font, font_colour;
+    HudAssets hud;
+    Interface interface;
 } Session;
 
 static bool load_map(const Options *options, Map *map)
@@ -130,6 +139,41 @@ static bool load_session(const Options *options, Session *session)
         session->has_mission = true;
     }
     shade_tables_build(&session->shade, &session->data.palette);
+    file_path_join(path, sizeof path, options->data_directory, "UI_ENG.R8");
+    if (!ui_resource_load(path, &session->ui)) {
+        fprintf(stderr, "cannot load %s\n", path);
+        return false;
+    }
+    file_path_join(path, sizeof path, options->data_directory, "UIBB.R8");
+    if (!file_bytes_read(path, &session->background) || session->background.size < (size_t)SCREEN_WIDTH * SCREEN_HEIGHT) {
+        fprintf(stderr, "cannot load %s\n", path);
+        return false;
+    }
+    char fpl[1024];
+    file_path_join(path, sizeof path, options->data_directory, "FONT.FNT");
+    if (!font_load(path, NULL, &session->font)) {
+        fprintf(stderr, "cannot load %s\n", path);
+        return false;
+    }
+    file_path_join(path, sizeof path, options->data_directory, "FONTCOL.FNT");
+    file_path_join(fpl, sizeof fpl, options->data_directory, "FONTCOL.FPL");
+    if (!font_load(path, fpl, &session->font_colour)) {
+        fprintf(stderr, "cannot load %s\n", path);
+        return false;
+    }
+    session->hud.ui = &session->ui;
+    session->hud.background = session->background.bytes;
+    session->hud.font = &session->font;
+    session->hud.font_colour = &session->font_colour;
+    session->hud.shade = &session->shade;
+    memcpy(session->hud.font_map, session->data.font_map, 256);
+    for (int shade = 0; shade < 16; shade++) {
+        /* the white row (15) of FONTCOL.FPL, 8-bit channels to 6-bit */
+        int entry = 15 * 16 + shade;
+        session->hud.font_colour_remap[shade] = palette_nearest_in_range(&session->data.palette,
+            session->font_colour.palette_red[entry] >> 2, session->font_colour.palette_green[entry] >> 2,
+            session->font_colour.palette_blue[entry] >> 2, 0, 240);
+    }
     world_init(&session->world, &session->data, 1);
     if (!load_map(options, &session->world.map)) {
         return false;
@@ -138,23 +182,33 @@ static bool load_session(const Options *options, Session *session)
     world_start(&session->world, session->has_mission ? &session->mission : NULL, 0, GAME_SKIRMISH, 1);
     world_place_buildings(&session->world);
     world_place_units(&session->world);
+    interface_init(&session->interface, &session->world, 0);
     return true;
 }
 
 static void free_session(Session *session)
 {
     resource_free(&session->tileset);
+    ui_resource_free(&session->ui);
+    file_bytes_free(&session->background);
+    font_free(&session->font);
+    font_free(&session->font_colour);
     game_data_free(&session->data);
 }
 
-static void draw_frame(Framebuffer *buffer, const MapView *view, const Session *session)
+static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cursor)
 {
+    const MapView *view = &session->interface.view;
     framebuffer_clear(buffer, 0);
     map_view_draw_tiles(buffer, view, &session->world.map, &session->tileset, true);
     map_view_draw_buildings(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index);
     map_view_draw_units(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index);
+    hud_draw_selection(buffer, &session->interface, &session->world, &session->data);
+    hud_draw_overlays(buffer, &session->interface, &session->world, &session->data);
     map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
                          &session->shade);
+    hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud);
+    if (with_cursor) hud_draw_cursor(buffer, &session->interface, &session->data);
 }
 
 /* Write the frame buffer through the palette as a binary PPM (debugging aid). */
@@ -177,8 +231,7 @@ static bool write_ppm(const char *path, const Framebuffer *buffer, const Palette
 static int run_dump(Session *session, const char *path)
 {
     Framebuffer *frame = calloc(1, sizeof *frame);
-    MapView view = {0, 0};
-    draw_frame(frame, &view, session);
+    draw_frame(frame, session, false);
     bool written = write_ppm(path, frame, &session->data.palette);
     free(frame);
     return written ? 0 : 1;
@@ -222,26 +275,20 @@ static int run_game(Session *session)
         return 1;
     }
     Framebuffer *buffer = calloc(1, sizeof *buffer);
-    MapView view = {0, 0};
     GameClock clock;
     game_clock_init(&clock);
     InputState input = {0};
     unsigned second_start = platform_ticks_ms();
     int frames_this_second = 0;
 
-    while (!input.quit && !input.key_escape) {
+    while (!input.quit && !session->interface.quit_requested) {
         platform_poll(platform, &input);
-        if (input.key_left) view.scroll_x -= SCROLL_STEP;
-        if (input.key_right) view.scroll_x += SCROLL_STEP;
-        if (input.key_up) view.scroll_y -= SCROLL_STEP;
-        if (input.key_down) view.scroll_y += SCROLL_STEP;
-        map_view_clamp(&view, &session->world.map);
-
+        interface_update(&session->interface, &session->world, &input, &session->ui);
         if (game_clock_should_tick(&clock)) {
             world_tick(&session->world);
             clock.game_ticks = session->world.ticks;
         }
-        draw_frame(buffer, &view, session);
+        draw_frame(buffer, session, true);
         platform_present(platform, buffer, &session->data.palette);
 
         frames_this_second++;

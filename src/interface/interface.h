@@ -1,0 +1,103 @@
+/* In-game interface state and input mapping (spec 7.2.3, 11.4): selection,
+   cursor modes, sidebar pages and the orders they generate. Sits between
+   the platform layer and the deterministic core; it only queues orders. */
+#ifndef DUNE2000_INTERFACE_INTERFACE_H
+#define DUNE2000_INTERFACE_INTERFACE_H
+
+#include "core/world.h"
+#include "data/ui_resource.h"
+#include "platform/sdl_platform.h"
+#include "render/map_view.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define SELECTION_MAX 64
+#define CONTROL_GROUPS 10
+#define VIEW_BOOKMARKS 4
+#define SCROLL_STEP 20                 /* 0x4e6cf0 */
+#define ICON_COLUMN_SIZE 4
+#define ICON_WIDTH 60
+#define ICON_HEIGHT 47
+#define ICON_PITCH 47
+#define BUILDING_COLUMN_X 501
+#define UNIT_COLUMN_X 563
+#define ICON_COLUMN_Y 184
+#define RADAR_X 497
+#define RADAR_Y 8
+#define RADAR_SIZE 128
+#define POWER_BAR_X 485
+#define POWER_BAR_Y 172
+#define CREDITS_X 390
+
+enum CursorMode {
+    CURSOR_MODE_NORMAL = 0, CURSOR_MODE_PLACE = 1, CURSOR_MODE_REPAIR = 2, CURSOR_MODE_SELL = 3,
+    CURSOR_MODE_ORNITHOPTER = 4, CURSOR_MODE_DEATH_HAND = 5
+};
+
+enum SidebarPage { PAGE_BUILD = 1, PAGE_STARPORT = 2, PAGE_UPGRADE = 3 };
+
+/* Mouse cursor ids of MOUSE.R8 (33 cursors x 8 frames, set through 0x434200). */
+enum CursorId {
+    CURSOR_ARROW = 0, CURSOR_RADAR = 1, CURSOR_ATTACK = 5, CURSOR_MOVE = 6, CURSOR_SELL = 7, CURSOR_REPAIR = 8,
+    CURSOR_ORNITHOPTER = 9, CURSOR_SELL_OK = 10, CURSOR_REPAIR_OK = 11, CURSOR_SCROLL_FIRST = 22, CURSOR_DEATH_HAND = 30
+};
+
+typedef struct Selection {
+    uint16_t units[SELECTION_MAX];
+    int unit_count;
+    uint16_t building;          /* NO_OBJECT none */
+} Selection;
+
+typedef struct Interface {
+    int local_side;
+    MapView view;
+    int cursor_mode;
+    int sidebar_page;
+    int building_scroll, unit_scroll;       /* first visible icon of each column */
+    int place_type;                         /* building type being placed in mode 1 */
+    Selection selection;
+    bool dragging;
+    int drag_x, drag_y;                     /* drag start in screen pixels */
+    int cursor_id;
+    int cursor_frame;
+    int frame;
+    int pressed_button;                     /* sidebar button held down, -1 none */
+    bool map_toggle;                        /* radar shows the score panel */
+    uint16_t groups[CONTROL_GROUPS][SELECTION_MAX];
+    int group_counts[CONTROL_GROUPS];
+    int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];
+    GameMessage message_log[4];             /* the last announcements, newest first */
+    int message_age[4];
+    bool placement_valid;
+    int hover_x, hover_y;
+    bool quit_requested;
+} Interface;
+
+void interface_init(Interface *interface, const World *world, int local_side);
+
+/* Handle one frame of input (HandleGameLoopEvents 0x42b280 + 0x4333a0):
+   scrolling, sidebar buttons, icon clicks, map clicks, keys. Orders go to
+   the world's queue. */
+void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui);
+
+/* The sidebar button under a screen point for the current page, or -1. */
+int interface_button_at(const Interface *interface, const UiResource *ui, int x, int y);
+
+/* The icon slot under a screen point: column 0 buildings, 1 units; row 0..3; false when none. */
+bool interface_icon_at(int x, int y, int *column, int *row);
+
+/* The unit or building under a map pixel (screen coordinates), kind OBJECT_FREE when none. */
+ObjectKind interface_object_at(const World *world, const MapView *view, int screen_x, int screen_y, int *side,
+                               uint16_t *index);
+
+/* Build the ordered type lists shown on the build page: returns the count. */
+int interface_buildable_buildings(const World *world, int side, int *types, int capacity);
+int interface_buildable_units(const World *world, int side, int *templates, int capacity);
+
+/* Placement validity of the pending building at a tile (0x40fda0): every
+   footprint cell free, build-on, inside the map and adjacent to an own
+   building or concrete within the 5 x 5 neighbourhood. */
+bool interface_placement_valid(const World *world, int side, int template_index, int tile_x, int tile_y);
+
+#endif

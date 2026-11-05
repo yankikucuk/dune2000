@@ -16,6 +16,7 @@ plain C.
 | `src/core/` | deterministic simulation: game clock, map cells, sides and the object pool, units and movement, specials, bullets, explosions, shroud, radar, credits |
 | `src/data/` | readers for the original data files (`PALETTE.BIN`, `.R8/.R16`, `.MAP`, `TILEATR*.BIN`, …) |
 | `src/render/` | software renderer: frame buffer, blits, map view, display list |
+| `src/interface/` | the in-game interface: selection, input mapping to orders, sidebar and HUD drawing |
 | `src/platform/` | SDL3 layer (window, input, audio, presenting the frame buffer) |
 | `src/main.c` | entry point and the frame loop |
 | `tests/` | self-contained C tests (CTest) with synthetic fixtures |
@@ -42,6 +43,13 @@ The game reads the original `Data` directory of an installed copy:
 ./build/dune2000 --data /path/to/Data --map CD/MISSIONS/A1V1.MAP --mission CD/MISSIONS/_A1V1.MIS \
                  --tileset BLOXBGBS --attributes TILEATR3
 ```
+
+Controls follow the original: left click selects, drag box-selects, click
+on ground moves (Ctrl attacks the tile), click on an enemy attacks, right
+click cancels, S stop, X scatter, G guard, R retreat, T repair mode, Y sell
+mode, H / Home centre on the yard, N next unit, E select on screen, Ctrl +
+digit sets a control group, Ctrl + F9..F12 / F9..F12 save and restore view
+positions, Escape leaves a mode or quits.
 
 `--map` takes a name under `maps/` or a path to a `.MAP` file; `--mission`
 loads the matching `.MIS` file (houses, diplomacy, cash, tech). Arrow keys

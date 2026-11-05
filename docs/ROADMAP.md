@@ -28,8 +28,12 @@ platforms and passing tests.
    cloaking, hunt / attack / attack-tile states, engineer capture and
    saboteur entry (spec 8, 7.1). Left for later: carryall requests,
    repair pad, sandworm, Devastator, thumper, Death Hand, deviation.
-7. **Interface**: sidebar, orders and input mapping, page scripts and the
-   widget engine, text and fonts (spec 7.2, 11).
+7. **Interface** (in-game part done): order queue with latency, selection,
+   mouse and key mapping, cursor modes, sidebar with icon columns, clock
+   sweep, power bar, radar, credits, messages, placement cursor, fonts,
+   UI_ENG and UIBB graphics (spec 7.2, 11.4, 11.5). Left: the menu page
+   scripts and the widget engine (11.2, 11.3), the score screen (11.6),
+   save and load (11.7).
 8. **Opponent**: activation, groups, `MonitorGroups`, base building (spec 9).
 9. **Audio**: effects, voices, music (spec 5).
 10. **Campaign flow**: missions, events, briefings, globe, score, saves

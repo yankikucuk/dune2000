@@ -41,4 +41,24 @@ void framebuffer_blit_transparent(Framebuffer *buffer, const ClipRect *clip, int
 void framebuffer_blit_shade(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                             const uint8_t *levels, int width, int height, const uint8_t darken[32][256]);
 
+/* Fill a rectangle with one colour, clipped. */
+void framebuffer_fill(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, int height, uint8_t colour);
+
+/* Horizontal / vertical lines of one colour, clipped (DrawLineClipTImage 0x418a20 subset). */
+void framebuffer_hline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, uint8_t colour);
+void framebuffer_vline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int height, uint8_t colour);
+
+/* Copy a sub-rectangle of a 640 x 400 image (the interface background). */
+void framebuffer_copy_rect(Framebuffer *buffer, const uint8_t *source, int x, int y, int width, int height);
+
+/* Draw an 8-bit image with every non-zero source byte replaced by `colour`
+   (monochrome glyphs and icons). */
+void framebuffer_blit_mono(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                           const uint8_t *pixels, int width, int height, uint8_t colour);
+
+/* Draw an 8-bit image through a 256-entry remap table, index 0 transparent
+   (shaded glyphs, greyed icons). */
+void framebuffer_blit_remap(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                            const uint8_t *pixels, int width, int height, const uint8_t remap[256]);
+
 #endif

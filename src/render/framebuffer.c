@@ -88,3 +88,71 @@ void framebuffer_blit_shade(Framebuffer *buffer, const ClipRect *clip, int x, in
         }
     }
 }
+
+void framebuffer_fill(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, int height, uint8_t colour)
+{
+    int left = x < clip->left ? clip->left : x;
+    int top = y < clip->top ? clip->top : y;
+    int right = x + width > clip->right ? clip->right : x + width;
+    int bottom = y + height > clip->bottom ? clip->bottom : y + height;
+    for (int row = top; row < bottom; row++) {
+        for (int column = left; column < right; column++) {
+            buffer->pixels[row * SCREEN_WIDTH + column] = colour;
+        }
+    }
+}
+
+void framebuffer_hline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, uint8_t colour)
+{
+    framebuffer_fill(buffer, clip, x, y, width, 1, colour);
+}
+
+void framebuffer_vline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int height, uint8_t colour)
+{
+    framebuffer_fill(buffer, clip, x, y, 1, height, colour);
+}
+
+void framebuffer_copy_rect(Framebuffer *buffer, const uint8_t *source, int x, int y, int width, int height)
+{
+    for (int row = y; row < y + height && row < SCREEN_HEIGHT; row++) {
+        for (int column = x; column < x + width && column < SCREEN_WIDTH; column++) {
+            buffer->pixels[row * SCREEN_WIDTH + column] = source[row * SCREEN_WIDTH + column];
+        }
+    }
+}
+
+void framebuffer_blit_mono(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                           const uint8_t *pixels, int width, int height, uint8_t colour)
+{
+    int left = x < clip->left ? clip->left : x;
+    int top = y < clip->top ? clip->top : y;
+    int right = x + width > clip->right ? clip->right : x + width;
+    int bottom = y + height > clip->bottom ? clip->bottom : y + height;
+    for (int row = top; row < bottom; row++) {
+        const uint8_t *source = pixels + (row - y) * width + (left - x);
+        uint8_t *destination = buffer->pixels + row * SCREEN_WIDTH + left;
+        for (int column = left; column < right; column++) {
+            if (*source) *destination = colour;
+            source++;
+            destination++;
+        }
+    }
+}
+
+void framebuffer_blit_remap(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                            const uint8_t *pixels, int width, int height, const uint8_t remap[256])
+{
+    int left = x < clip->left ? clip->left : x;
+    int top = y < clip->top ? clip->top : y;
+    int right = x + width > clip->right ? clip->right : x + width;
+    int bottom = y + height > clip->bottom ? clip->bottom : y + height;
+    for (int row = top; row < bottom; row++) {
+        const uint8_t *source = pixels + (row - y) * width + (left - x);
+        uint8_t *destination = buffer->pixels + row * SCREEN_WIDTH + left;
+        for (int column = left; column < right; column++) {
+            if (*source) *destination = remap[*source];
+            source++;
+            destination++;
+        }
+    }
+}

@@ -38,6 +38,7 @@ void world_init(World *world, const GameData *data, uint32_t random_seed)
         world->spice_pattern[i] = (uint8_t)(rng_next(&world->rng) & 3);
     }
     world->mission_timer = -1;
+    world->order_latency = ORDER_LATENCY_SINGLE;
 }
 
 void world_announce(World *world, int side, GameMessage message)
@@ -262,7 +263,7 @@ void world_tick(World *world)
     }
     /* opponent records (spec 9), CheckEvents (3.7): later milestones */
     specials_tick(world);
-    /* orders (7.2) run here */
+    orders_process(world);
     model_tick(world);
     for (int s = 0; s < SIDE_COUNT; s++) {
         Side *side = &world->sides[s];

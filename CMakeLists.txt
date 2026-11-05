@@ -32,6 +32,7 @@ add_library(dune2000_core STATIC
   src/core/production.c
   src/core/delivery.c
   src/core/combat.c
+  src/core/orders.c
   src/data/palette.c
   src/data/resource.c
   src/data/map_file.c
@@ -42,9 +43,13 @@ add_library(dune2000_core STATIC
   src/data/uib.c
   src/data/sprites.c
   src/data/game_data.c
+  src/data/ui_resource.c
+  src/data/font.c
   src/render/framebuffer.c
   src/render/map_view.c
   src/render/shade.c
+  src/interface/interface.c
+  src/interface/hud.c
 )
 target_link_libraries(dune2000_core PUBLIC $<$<PLATFORM_ID:Linux>:m>)
 target_include_directories(dune2000_core PUBLIC src)

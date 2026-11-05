@@ -1,0 +1,760 @@
+#include "interface/interface.h"
+#include "core/building.h"
+#include "core/combat.h"
+#include "core/credits.h"
+#include "core/orders.h"
+#include "core/production.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define DRAG_THRESHOLD 3
+#define OCCUPANCY_MASK 0x13f8u
+#define SELECTION_CLASS_COUNT 6
+
+static const int SELECTION_WIDTH[SELECTION_CLASS_COUNT] = {16, 24, 32, 64, 96, 32};
+static const int SELECTION_HEIGHT[SELECTION_CLASS_COUNT] = {19, 24, 32, 64, 96, 32};
+
+void interface_init(Interface *interface, const World *world, int local_side)
+{
+    memset(interface, 0, sizeof *interface);
+    interface->local_side = local_side;
+    interface->sidebar_page = PAGE_BUILD;
+    interface->selection.building = NO_OBJECT;
+    interface->pressed_button = -1;
+    interface->place_type = -1;
+    for (int i = 0; i < VIEW_BOOKMARKS; i++) {
+        interface->bookmark_x[i] = 0;
+        interface->bookmark_y[i] = 0;
+    }
+    (void)world;
+}
+
+/* ---- lists and hit tests ---- */
+
+int interface_buildable_buildings(const World *world, int side, int *types, int capacity)
+{
+    const Side *owner = &world->sides[side];
+    int count = 0;
+    for (int type = 0; type < TYPE_COUNT && count < capacity; type++) {
+        if (owner->buildable_building[type] >= 0) types[count++] = type;
+    }
+    return count;
+}
+
+int interface_buildable_units(const World *world, int side, int *templates, int capacity)
+{
+    const Side *owner = &world->sides[side];
+    int count = 0;
+    for (int type = 0; type < TYPE_COUNT && count < capacity; type++) {
+        if (owner->buildable_unit[type] >= 0) templates[count++] = owner->buildable_unit[type];
+    }
+    return count;
+}
+
+static bool button_visible(const Interface *interface, int button)
+{
+    switch (button) {
+    case UI_BUTTON_SCROLL_BUILDINGS_UP: case UI_BUTTON_SCROLL_BUILDINGS_DOWN:
+    case UI_BUTTON_SCROLL_UNITS_UP: case UI_BUTTON_SCROLL_UNITS_DOWN:
+        return interface->sidebar_page != PAGE_STARPORT;
+    case UI_BUTTON_PAGE_BUILD: return interface->sidebar_page == PAGE_BUILD;         /* "UPGRADE" tab */
+    case UI_BUTTON_PAGE_STARPORT: return interface->sidebar_page == PAGE_BUILD;      /* "STARPORT" tab */
+    case UI_BUTTON_PAGE_UPGRADE: return interface->sidebar_page == PAGE_UPGRADE;     /* "MAIN" tab */
+    case UI_BUTTON_STARPORT_CANCEL: return interface->sidebar_page == PAGE_STARPORT; /* "MAIN" tab */
+    case UI_BUTTON_STARPORT_ORDER: return interface->sidebar_page == PAGE_STARPORT;
+    default: return true;
+    }
+}
+
+int interface_button_at(const Interface *interface, const UiResource *ui, int x, int y)
+{
+    for (int b = UI_BUTTON_COUNT - 1; b >= 0; b--) {
+        if (!button_visible(interface, b)) continue;
+        const UiButtonImages *button = &ui->buttons[b];
+        if (x >= button->x && y >= button->y && x < button->x + button->up.width && y < button->y + button->up.height) {
+            return b;
+        }
+    }
+    return -1;
+}
+
+bool interface_icon_at(int x, int y, int *column, int *row)
+{
+    if (y < ICON_COLUMN_Y || y >= ICON_COLUMN_Y + ICON_COLUMN_SIZE * ICON_PITCH) return false;
+    if (x >= BUILDING_COLUMN_X && x < BUILDING_COLUMN_X + ICON_WIDTH) *column = 0;
+    else if (x >= UNIT_COLUMN_X && x < UNIT_COLUMN_X + ICON_WIDTH) *column = 1;
+    else return false;
+    *row = (y - ICON_COLUMN_Y) / ICON_PITCH;
+    return true;
+}
+
+static bool unit_covers(const World *world, const Unit *unit, int map_x, int map_y)
+{
+    const UnitTemplate *template = &world->data->templates.units[unit->template_index];
+    int class = template->selection_class < SELECTION_CLASS_COUNT ? template->selection_class : 0;
+    int half_w = SELECTION_WIDTH[class] / 2, half_h = SELECTION_HEIGHT[class] / 2;
+    int cx = unit->x >> 16, cy = (unit->y >> 16) - (unit->altitude >> 16);
+    return map_x >= cx - half_w && map_x < cx + half_w && map_y >= cy - half_h && map_y < cy + half_h;
+}
+
+ObjectKind interface_object_at(const World *world, const MapView *view, int screen_x, int screen_y, int *side,
+                               uint16_t *index)
+{
+    int map_x = screen_x + view->scroll_x;
+    int map_y = screen_y - VIEW_TOP + view->scroll_y;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const Side *owner = &world->sides[s];
+        for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(owner, i)->next) {
+            const Unit *unit = &side_object_const(owner, i)->as.unit;
+            if (unit->state == UNIT_STATE_DYING || (unit->flags & (UNIT_CONSUMED | UNIT_CARRIED))) continue;
+            if (s != world->local_side && unit_is_hidden(unit)) continue;
+            if (unit_covers(world, unit, map_x, map_y)) {
+                *side = s;
+                *index = i;
+                return OBJECT_UNIT;
+            }
+        }
+    }
+    int tile_x = map_x / TILE_PIXELS, tile_y = map_y / TILE_PIXELS;
+    if (map_contains(&world->map, tile_x, tile_y)) {
+        GameObject *building = building_on_cell((World *)world, tile_x, tile_y, side);
+        if (building != NULL) {
+            *index = building->index;
+            return OBJECT_BUILDING;
+        }
+    }
+    return OBJECT_FREE;
+}
+
+bool interface_placement_valid(const World *world, int side, int template_index, int tile_x, int tile_y)
+{
+    const BuildingTemplate *template = &world->data->templates.buildings[template_index];
+    bool adjacent = false;
+    for (int row = 0; row < 4; row++) {
+        for (int column = 0; column < 4; column++) {
+            if (!((template->footprint >> (row * 4 + column)) & 1u)) continue;
+            int cx = tile_x + column, cy = tile_y + row;
+            if (!map_contains(&world->map, cx, cy) || cy < 1) return false;
+            const MapCell *cell = map_cell((Map *)&world->map, cx, cy);
+            if ((cell->flags & OCCUPANCY_MASK) || !(cell->flags & CELL_BUILD_ON)) return false;
+            for (int dy = -2; dy <= 2 && !adjacent; dy++) {
+                for (int dx = -2; dx <= 2 && !adjacent; dx++) {
+                    int nx = cx + dx, ny = cy + dy;
+                    if (!map_contains(&world->map, nx, ny)) continue;
+                    const MapCell *near = map_cell((Map *)&world->map, nx, ny);
+                    bool own_building = (near->flags & CELL_BUILDING) && (int)(near->flags & CELL_OCCUPANT_SIDE_MASK) == side;
+                    bool own_concrete = (near->flags & CELL_CONCRETE) && (int)((near->flags >> CELL_CONCRETE_SIDE_SHIFT) & 7) == side;
+                    if (own_building || own_concrete) adjacent = true;
+                }
+            }
+        }
+    }
+    return adjacent;
+}
+
+/* ---- order helpers ---- */
+
+static void queue_selection_order(Interface *interface, World *world, int type, int tile_x, int tile_y,
+                                  int target_side, uint16_t target_index)
+{
+    if (interface->selection.unit_count == 0) return;
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = (uint8_t)type;
+    order.side = (uint8_t)interface->local_side;
+    order.tile_x = (uint16_t)tile_x;
+    order.tile_y = (uint16_t)tile_y;
+    order.target_side = (uint8_t)target_side;
+    order.target_index = target_index;
+    order.count = (uint16_t)interface->selection.unit_count;
+    for (int i = 0; i < interface->selection.unit_count; i++) order.list[i] = (int16_t)interface->selection.units[i];
+    orders_queue(world, &order);
+}
+
+static void queue_building_order(Interface *interface, World *world, int type, uint16_t building, int target_side,
+                                 uint16_t target_index)
+{
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = (uint8_t)type;
+    order.side = (uint8_t)interface->local_side;
+    order.target_side = (uint8_t)target_side;
+    order.target_index = target_index;
+    order.count = 1;
+    order.list[0] = (int16_t)building;
+    if (type == ORDER_SELL || type == ORDER_TOGGLE_REPAIR || type == ORDER_SET_PRIMARY) {
+        order.target_index = building;
+    }
+    orders_queue(world, &order);
+}
+
+static void queue_parameter_order(Interface *interface, World *world, int type, int parameter, int x, int y)
+{
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = (uint8_t)type;
+    order.side = (uint8_t)interface->local_side;
+    order.count = 1;
+    order.list[0] = (int16_t)parameter;
+    order.building_x = (uint8_t)x;
+    order.building_y = (uint8_t)y;
+    orders_queue(world, &order);
+}
+
+/* ---- selection ---- */
+
+static void clear_selection(Interface *interface, World *world)
+{
+    Side *side = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        GameObject *object = side_object(side, interface->selection.units[i]);
+        if (object->kind == OBJECT_UNIT) object->as.unit.selected = 0;
+    }
+    if (interface->selection.building != NO_OBJECT) {
+        GameObject *object = side_object(side, interface->selection.building);
+        if (object->kind == OBJECT_BUILDING) object->as.building.selected = 0;
+    }
+    interface->selection.unit_count = 0;
+    interface->selection.building = NO_OBJECT;
+}
+
+static void select_unit(Interface *interface, World *world, uint16_t index, bool toggle)
+{
+    Side *side = &world->sides[interface->local_side];
+    GameObject *object = side_object(side, index);
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        if (interface->selection.units[i] != index) continue;
+        if (toggle) {
+            interface->selection.units[i] = interface->selection.units[--interface->selection.unit_count];
+            object->as.unit.selected = 0;
+        }
+        return;
+    }
+    if (interface->selection.unit_count >= SELECTION_MAX) return;
+    interface->selection.units[interface->selection.unit_count++] = index;
+    object->as.unit.selected = 1;
+}
+
+static void select_building(Interface *interface, World *world, uint16_t index)
+{
+    clear_selection(interface, world);
+    interface->selection.building = index;
+    side_object(&world->sides[interface->local_side], index)->as.building.selected = 1;
+}
+
+/* Drop dead or consumed units from the selection every frame. */
+static void prune_selection(Interface *interface, World *world)
+{
+    Side *side = &world->sides[interface->local_side];
+    int kept = 0;
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        GameObject *object = side_object(side, interface->selection.units[i]);
+        if (object->kind == OBJECT_UNIT && object->as.unit.state != UNIT_STATE_DYING && !(object->as.unit.flags & UNIT_CONSUMED)) {
+            interface->selection.units[kept++] = interface->selection.units[i];
+        }
+    }
+    interface->selection.unit_count = kept;
+    if (interface->selection.building != NO_OBJECT) {
+        GameObject *object = side_object(side, interface->selection.building);
+        if (object->kind != OBJECT_BUILDING || object->as.building.state == BUILDING_STATE_DYING) {
+            interface->selection.building = NO_OBJECT;
+        }
+    }
+}
+
+static void box_select(Interface *interface, World *world, int x0, int y0, int x1, int y1)
+{
+    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+    clear_selection(interface, world);
+    Side *side = &world->sides[interface->local_side];
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->state == UNIT_STATE_DYING || (unit->flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_AIR))) continue;
+        int sx = (unit->x >> 16) - interface->view.scroll_x;
+        int sy = (unit->y >> 16) - interface->view.scroll_y + VIEW_TOP;
+        if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) select_unit(interface, world, i, false);
+    }
+}
+
+/* ---- scrolling ---- */
+
+static void scroll_view(Interface *interface, const World *world, int dx, int dy)
+{
+    interface->view.scroll_x += dx;
+    interface->view.scroll_y += dy;
+    map_view_clamp(&interface->view, &world->map);
+}
+
+static void centre_view(Interface *interface, const World *world, int map_x, int map_y)
+{
+    interface->view.scroll_x = map_x - VIEW_WIDTH / 2;
+    interface->view.scroll_y = map_y - VIEW_HEIGHT / 2;
+    map_view_clamp(&interface->view, &world->map);
+}
+
+/* ---- the sidebar ---- */
+
+static void press_button(Interface *interface, World *world, int button)
+{
+    Side *side = &world->sides[interface->local_side];
+    switch (button) {
+    case UI_BUTTON_SCROLL_BUILDINGS_UP: if (interface->building_scroll > 0) interface->building_scroll--; break;
+    case UI_BUTTON_SCROLL_BUILDINGS_DOWN: interface->building_scroll++; break;
+    case UI_BUTTON_SCROLL_UNITS_UP: if (interface->unit_scroll > 0) interface->unit_scroll--; break;
+    case UI_BUTTON_SCROLL_UNITS_DOWN: interface->unit_scroll++; break;
+    case UI_BUTTON_REPAIR: interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_REPAIR ? CURSOR_MODE_NORMAL : CURSOR_MODE_REPAIR; break;
+    case UI_BUTTON_SELL: interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_SELL ? CURSOR_MODE_NORMAL : CURSOR_MODE_SELL; break;
+    case UI_BUTTON_MAP: interface->map_toggle = !interface->map_toggle; break;
+    case UI_BUTTON_GUARD: queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT); break;
+    case UI_BUTTON_RETREAT: {
+        /* the retreat point (0x457310): the own base centre, else the first ground unit */
+        int x = 0, y = 0, count = 0;
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+            x += side_object(side, i)->as.building.origin_x;
+            y += side_object(side, i)->as.building.origin_y;
+            count++;
+        }
+        if (count > 0) {
+            queue_selection_order(interface, world, ORDER_RETREAT, x / count, y / count, 0, NO_OBJECT);
+        }
+        break;
+    }
+    case UI_BUTTON_PAGE_BUILD: interface->sidebar_page = PAGE_UPGRADE; break;
+    case UI_BUTTON_PAGE_STARPORT:
+        if (side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] != NO_OBJECT) interface->sidebar_page = PAGE_STARPORT;
+        break;
+    case UI_BUTTON_PAGE_UPGRADE: interface->sidebar_page = PAGE_BUILD; break;
+    case UI_BUTTON_STARPORT_CANCEL:
+        queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
+        interface->sidebar_page = PAGE_BUILD;
+        break;
+    case UI_BUTTON_STARPORT_ORDER: queue_parameter_order(interface, world, ORDER_STARPORT_PURCHASE, 0, 0, 0); break;
+    default: break;
+    }
+    int building_count = interface_buildable_buildings(world, interface->local_side, NULL, 0);
+    (void)building_count;
+}
+
+static void click_icon(Interface *interface, World *world, int column, int row, bool right)
+{
+    Side *side = &world->sides[interface->local_side];
+    int list[TYPE_COUNT];
+    if (interface->sidebar_page == PAGE_BUILD) {
+        if (column == 0) {
+            int count = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
+            int slot = interface->building_scroll + row;
+            if (slot >= count) return;
+            int type = list[slot];
+            if (right) {
+                if (side->building_build.type == type) queue_parameter_order(interface, world, ORDER_BUILD_CANCEL, 0, 0, 0);
+                return;
+            }
+            if (side->building_build.type == type && side->building_build.progress >= PROGRESS_COMPLETE) {
+                interface->cursor_mode = CURSOR_MODE_PLACE;
+                interface->place_type = type;
+                return;
+            }
+            queue_parameter_order(interface, world, ORDER_BUILD_PICK, type, 0, 0);
+        } else {
+            int count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
+            int slot = interface->unit_scroll + row;
+            if (slot >= count) return;
+            int template_index = list[slot];
+            int kind = world->data->templates.units[template_index].special_kind;
+            if (right) {
+                queue_parameter_order(interface, world, ORDER_UNIT_CANCEL, template_index, 0, 0);
+                return;
+            }
+            if (kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND) {
+                for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+                    if (side->unit_queue[i].type == template_index && side->unit_queue[i].progress >= PROGRESS_COMPLETE) {
+                        interface->cursor_mode = kind == KIND_ORNITHOPTER ? CURSOR_MODE_ORNITHOPTER : CURSOR_MODE_DEATH_HAND;
+                        return;
+                    }
+                }
+            }
+            if (kind == KIND_SABOTEUR || kind == KIND_FREMEN) {
+                for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+                    if (side->unit_queue[i].type == template_index && side->unit_queue[i].progress >= PROGRESS_COMPLETE) {
+                        queue_parameter_order(interface, world, ORDER_SPECIAL_WEAPON, kind, 0, 0);
+                        return;
+                    }
+                }
+            }
+            queue_parameter_order(interface, world, ORDER_UNIT_PICK, template_index, 0, 0);
+        }
+    } else if (interface->sidebar_page == PAGE_STARPORT) {
+        int slot = row * 2 + column;
+        if (slot >= STARPORT_OFFERS || side->starport_offers[slot] == 0xff) return;
+        queue_parameter_order(interface, world, right ? ORDER_STARPORT_UNPICK : ORDER_STARPORT_PICK, side->starport_offers[slot], 0, 0);
+    } else {
+        int slot = row * 2 + column;
+        if (slot >= STARPORT_OFFERS) return;
+        int type = side->starport_upgrades[slot];
+        if (type == 0xff) return;
+        queue_parameter_order(interface, world, right ? ORDER_UPGRADE_CANCEL : ORDER_UPGRADE_PICK, type, 0, 0);
+    }
+}
+
+/* ---- map clicks ---- */
+
+static bool in_view(int x, int y)
+{
+    return x >= 0 && x < VIEW_WIDTH && y >= VIEW_TOP && y < SCREEN_HEIGHT;
+}
+
+static bool in_radar(int x, int y)
+{
+    return x >= RADAR_X && x < RADAR_X + RADAR_SIZE && y >= RADAR_Y && y < RADAR_Y + RADAR_SIZE;
+}
+
+static void radar_cell(const World *world, int x, int y, int *tile_x, int *tile_y)
+{
+    int offset_x = RADAR_X + (RADAR_SIZE - world->map.width) / 2;
+    int offset_y = RADAR_Y + (RADAR_SIZE - world->map.height) / 2;
+    *tile_x = x - offset_x;
+    *tile_y = y - offset_y;
+}
+
+static bool radar_online(const World *world, int side)
+{
+    const Side *owner = &world->sides[side];
+    bool outpost = false;
+    for (uint16_t i = side_first(owner, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(owner, i)->next) {
+        if (world->data->templates.buildings[side_object_const(owner, i)->as.building.template_index].kind == BUILDING_KIND_OUTPOST) outpost = true;
+    }
+    return outpost && owner->power_ratio >= 100;
+}
+
+static void click_map_normal(Interface *interface, World *world, const InputState *input, int tile_x, int tile_y)
+{
+    int side;
+    uint16_t index;
+    ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
+    Side *mine = &world->sides[interface->local_side];
+    if (kind == OBJECT_UNIT && side == interface->local_side) {
+        GameObject *object = side_object(mine, index);
+        const UnitTemplate *template = &world->data->templates.units[object->as.unit.template_index];
+        bool selected = object->as.unit.selected;
+        if (selected && interface->selection.unit_count == 1 && !input->shift) {
+            int special = template->special_kind;
+            if (special == KIND_MCV || special == KIND_DEVASTATOR || special == KIND_THUMPER || special == KIND_SABOTEUR) {
+                queue_selection_order(interface, world, ORDER_SPECIAL_ACTION, tile_x, tile_y, 0, NO_OBJECT);
+                return;
+            }
+        }
+        if (!input->shift) clear_selection(interface, world);
+        interface->selection.building = NO_OBJECT;
+        select_unit(interface, world, index, input->shift);
+        return;
+    }
+    if (kind == OBJECT_UNIT) {
+        if (interface->selection.unit_count > 0) {
+            bool crush = input->alt && world->data->templates.units[side_object(&world->sides[side], index)->as.unit.template_index].infantry;
+            if (crush) queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, side, index);
+            else queue_selection_order(interface, world, ORDER_ATTACK_UNIT, tile_x, tile_y, side, index);
+        } else if (interface->selection.building != NO_OBJECT) {
+            queue_building_order(interface, world, ORDER_BUILDING_ATTACK_UNIT, interface->selection.building, side, index);
+        }
+        return;
+    }
+    if (kind == OBJECT_BUILDING && side == interface->local_side) {
+        GameObject *object = side_object(mine, index);
+        int building_kind = world->data->templates.buildings[object->as.building.template_index].kind;
+        if (interface->selection.unit_count > 0) {
+            bool harvesters = true, vehicles = true;
+            for (int i = 0; i < interface->selection.unit_count; i++) {
+                const UnitTemplate *template = &world->data->templates.units[side_object(mine, interface->selection.units[i])->as.unit.template_index];
+                if (template->special_kind != KIND_HARVESTER) harvesters = false;
+                if (template->infantry) vehicles = false;
+            }
+            if (harvesters && building_kind == BUILDING_KIND_REFINERY) {
+                queue_selection_order(interface, world, ORDER_HARVESTER_TO_REFINERY, tile_x, tile_y, side, index);
+                return;
+            }
+            if (vehicles && building_kind == BUILDING_KIND_REPAIR_PAD) {
+                queue_selection_order(interface, world, ORDER_REPAIR_UNIT, tile_x, tile_y, side, index);
+                return;
+            }
+        }
+        if (interface->selection.building == index) {
+            queue_building_order(interface, world, ORDER_SET_PRIMARY, index, side, index);
+            return;
+        }
+        select_building(interface, world, index);
+        return;
+    }
+    if (kind == OBJECT_BUILDING) {
+        if (interface->selection.unit_count > 0) {
+            queue_selection_order(interface, world, ORDER_ATTACK_BUILDING, tile_x, tile_y, side, index);
+        } else if (interface->selection.building != NO_OBJECT) {
+            queue_building_order(interface, world, ORDER_BUILDING_ATTACK_BUILDING, interface->selection.building, side, index);
+        }
+        return;
+    }
+    if (interface->selection.unit_count > 0) {
+        queue_selection_order(interface, world, input->ctrl ? ORDER_ATTACK_TILE : ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
+        return;
+    }
+    clear_selection(interface, world);
+}
+
+static void click_map(Interface *interface, World *world, const InputState *input)
+{
+    int map_x = input->mouse_x + interface->view.scroll_x;
+    int map_y = input->mouse_y - VIEW_TOP + interface->view.scroll_y;
+    int tile_x = map_x / TILE_PIXELS, tile_y = map_y / TILE_PIXELS;
+    if (!map_contains(&world->map, tile_x, tile_y)) return;
+    Side *mine = &world->sides[interface->local_side];
+    int side;
+    uint16_t index;
+    switch (interface->cursor_mode) {
+    case CURSOR_MODE_PLACE: {
+        int template_index = building_house_version(world, mine, interface->place_type);
+        if (template_index >= 0 && interface_placement_valid(world, interface->local_side, template_index, tile_x, tile_y)) {
+            mine->building_build.placement_pending = 1;
+            queue_parameter_order(interface, world, ORDER_PLACE_BUILDING, interface->place_type, tile_x, tile_y);
+            interface->cursor_mode = CURSOR_MODE_NORMAL;
+        } else {
+            world_announce(world, interface->local_side, MESSAGE_CANT_BUILD);
+        }
+        break;
+    }
+    case CURSOR_MODE_REPAIR: {
+        ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
+        if (side != interface->local_side) break;
+        if (kind == OBJECT_BUILDING) {
+            const Building *building = &side_object(mine, index)->as.building;
+            const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+            if ((template->initial_flags & BUILDING_REAL) && building->hit_points < template->hit_points) {
+                queue_building_order(interface, world, ORDER_TOGGLE_REPAIR, index, side, index);
+            }
+        } else if (kind == OBJECT_UNIT && mine->buildings_of_type[0] >= 0) {
+            Selection saved = interface->selection;
+            interface->selection.unit_count = 1;
+            interface->selection.units[0] = index;
+            queue_selection_order(interface, world, ORDER_REPAIR_UNIT, tile_x, tile_y, 0, NO_OBJECT);
+            interface->selection = saved;
+        }
+        break;
+    }
+    case CURSOR_MODE_SELL: {
+        ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
+        if (kind == OBJECT_BUILDING && side == interface->local_side) {
+            queue_building_order(interface, world, ORDER_SELL, index, side, index);
+        }
+        break;
+    }
+    case CURSOR_MODE_ORNITHOPTER:
+    case CURSOR_MODE_DEATH_HAND: {
+        int kind = interface->cursor_mode == CURSOR_MODE_ORNITHOPTER ? KIND_ORNITHOPTER : KIND_DEATH_HAND;
+        queue_parameter_order(interface, world, ORDER_SPECIAL_WEAPON, kind, tile_x, tile_y);
+        interface->cursor_mode = CURSOR_MODE_NORMAL;
+        break;
+    }
+    default:
+        click_map_normal(interface, world, input, tile_x, tile_y);
+        break;
+    }
+}
+
+/* ---- keys ---- */
+
+static void handle_keys(Interface *interface, World *world, const InputState *input)
+{
+    Side *mine = &world->sides[interface->local_side];
+    if (input->pressed[KEY_S]) {
+        queue_selection_order(interface, world, ORDER_STOP_UNITS, 0, 0, 0, NO_OBJECT);
+        if (interface->selection.building != NO_OBJECT) {
+            queue_building_order(interface, world, ORDER_STOP_BUILDINGS, interface->selection.building, 0, NO_OBJECT);
+        }
+    }
+    if (input->pressed[KEY_X]) queue_selection_order(interface, world, ORDER_SCATTER, 0, 0, 0, NO_OBJECT);
+    if (input->pressed[KEY_G]) queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT);
+    if (input->pressed[KEY_R]) press_button(interface, world, UI_BUTTON_RETREAT);
+    if (input->pressed[KEY_T]) press_button(interface, world, UI_BUTTON_REPAIR);
+    if (input->pressed[KEY_Y]) press_button(interface, world, UI_BUTTON_SELL);
+    if (input->pressed[KEY_P] && interface->selection.building != NO_OBJECT) {
+        queue_building_order(interface, world, ORDER_SET_PRIMARY, interface->selection.building, 0, NO_OBJECT);
+    }
+    if (input->pressed[KEY_H] || input->pressed[KEY_HOME]) {
+        int yard = mine->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
+        if (yard != NO_OBJECT) {
+            const Building *building = &side_object(mine, (uint16_t)yard)->as.building;
+            centre_view(interface, world, (building->x >> 16) + 48, (building->y >> 16) - 48);
+        }
+    }
+    if (input->pressed[KEY_E]) {
+        box_select(interface, world, 0, VIEW_TOP, VIEW_WIDTH - 1, SCREEN_HEIGHT - 1);
+    }
+    if (input->pressed[KEY_N]) {
+        uint16_t first = side_first(mine, OBJECT_UNIT);
+        if (first != NO_OBJECT) {
+            uint16_t next = first;
+            if (interface->selection.unit_count == 1) {
+                uint16_t current = interface->selection.units[0];
+                next = side_object(mine, current)->next != NO_OBJECT ? side_object(mine, current)->next : first;
+            }
+            clear_selection(interface, world);
+            select_unit(interface, world, next, false);
+            const Unit *unit = &side_object(mine, next)->as.unit;
+            centre_view(interface, world, unit->x >> 16, unit->y >> 16);
+        }
+    }
+    for (int digit = 0; digit < CONTROL_GROUPS; digit++) {
+        if (!input->pressed[KEY_DIGIT_0 + digit]) continue;
+        if (input->ctrl) {
+            interface->group_counts[digit] = interface->selection.unit_count;
+            memcpy(interface->groups[digit], interface->selection.units, sizeof(uint16_t) * (size_t)interface->selection.unit_count);
+            for (int i = 0; i < interface->selection.unit_count; i++) {
+                side_object(mine, interface->selection.units[i])->as.unit.group = (uint8_t)digit;
+            }
+        } else {
+            if (!input->shift) clear_selection(interface, world);
+            for (int i = 0; i < interface->group_counts[digit]; i++) {
+                GameObject *object = side_object(mine, interface->groups[digit][i]);
+                if (object->kind == OBJECT_UNIT && object->as.unit.state != UNIT_STATE_DYING) {
+                    select_unit(interface, world, interface->groups[digit][i], false);
+                }
+            }
+            if (input->alt && interface->selection.unit_count > 0) {
+                const Unit *unit = &side_object(mine, interface->selection.units[0])->as.unit;
+                centre_view(interface, world, unit->x >> 16, unit->y >> 16);
+            }
+        }
+    }
+    for (int f = 0; f < VIEW_BOOKMARKS; f++) {
+        if (!input->pressed[KEY_F9 + f]) continue;
+        if (input->ctrl) {
+            interface->bookmark_x[f] = interface->view.scroll_x;
+            interface->bookmark_y[f] = interface->view.scroll_y;
+        } else {
+            interface->view.scroll_x = interface->bookmark_x[f];
+            interface->view.scroll_y = interface->bookmark_y[f];
+            map_view_clamp(&interface->view, &world->map);
+        }
+    }
+    if (input->pressed[KEY_ESCAPE]) {
+        if (interface->cursor_mode != CURSOR_MODE_NORMAL) interface->cursor_mode = CURSOR_MODE_NORMAL;
+        else interface->quit_requested = true;
+    }
+}
+
+/* ---- the cursor ---- */
+
+static void choose_cursor(Interface *interface, World *world, const InputState *input)
+{
+    int x = input->mouse_x, y = input->mouse_y;
+    interface->cursor_id = CURSOR_ARROW;
+    if (in_radar(x, y) && radar_online(world, interface->local_side)) {
+        interface->cursor_id = CURSOR_RADAR;
+        return;
+    }
+    if (!in_view(x, y)) return;
+    int side;
+    uint16_t index;
+    ObjectKind kind;
+    switch (interface->cursor_mode) {
+    case CURSOR_MODE_REPAIR:
+        kind = interface_object_at(world, &interface->view, x, y, &side, &index);
+        interface->cursor_id = (kind != OBJECT_FREE && side == interface->local_side) ? CURSOR_REPAIR_OK : CURSOR_REPAIR;
+        break;
+    case CURSOR_MODE_SELL:
+        kind = interface_object_at(world, &interface->view, x, y, &side, &index);
+        interface->cursor_id = (kind == OBJECT_BUILDING && side == interface->local_side) ? CURSOR_SELL_OK : CURSOR_SELL;
+        break;
+    case CURSOR_MODE_ORNITHOPTER: interface->cursor_id = CURSOR_ORNITHOPTER; break;
+    case CURSOR_MODE_DEATH_HAND: interface->cursor_id = CURSOR_DEATH_HAND; break;
+    case CURSOR_MODE_PLACE: interface->cursor_id = CURSOR_ARROW; break;
+    default:
+        kind = interface_object_at(world, &interface->view, x, y, &side, &index);
+        if (kind != OBJECT_FREE && side != interface->local_side && world->diplomacy[interface->local_side][side] != 0
+            && (interface->selection.unit_count > 0 || interface->selection.building != NO_OBJECT)) {
+            interface->cursor_id = CURSOR_ATTACK;
+        } else if (kind == OBJECT_FREE && interface->selection.unit_count > 0) {
+            interface->cursor_id = CURSOR_MOVE;
+        }
+        break;
+    }
+}
+
+void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
+{
+    interface->frame++;
+    if ((interface->frame % 3) == 0) interface->cursor_frame = (interface->cursor_frame + 1) & 7;
+    prune_selection(interface, world);
+    int x = input->mouse_x, y = input->mouse_y;
+    interface->hover_x = x;
+    interface->hover_y = y;
+
+    /* scrolling: arrows and the screen edges */
+    int dx = 0, dy = 0;
+    if (input->key_left || x <= 0) dx -= SCROLL_STEP;
+    if (input->key_right || x >= SCREEN_WIDTH - 1) dx += SCROLL_STEP;
+    if (input->key_up || y <= 0) dy -= SCROLL_STEP;
+    if (input->key_down || y >= SCREEN_HEIGHT - 1) dy += SCROLL_STEP;
+    if (dx != 0 || dy != 0) scroll_view(interface, world, dx, dy);
+
+    handle_keys(interface, world, input);
+
+    /* sidebar buttons: pressed on mouse down, acted on release while still hovered */
+    int hovered = interface_button_at(interface, ui, x, y);
+    if (input->left_pressed && hovered >= 0) {
+        interface->pressed_button = hovered;
+    } else if (input->left_released && interface->pressed_button >= 0) {
+        if (hovered == interface->pressed_button) press_button(interface, world, hovered);
+        interface->pressed_button = -1;
+    } else if (interface->pressed_button < 0) {
+        int column, row;
+        if ((input->left_pressed || input->right_pressed) && interface_icon_at(x, y, &column, &row)) {
+            click_icon(interface, world, column, row, input->right_pressed);
+        } else if (input->left_pressed && in_radar(x, y)) {
+            int tile_x, tile_y;
+            radar_cell(world, x, y, &tile_x, &tile_y);
+            if (radar_online(world, interface->local_side) && map_contains(&world->map, tile_x, tile_y)) {
+                if (interface->selection.unit_count > 0) {
+                    queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
+                } else {
+                    centre_view(interface, world, tile_x * TILE_PIXELS, tile_y * TILE_PIXELS);
+                }
+            }
+        } else if (input->left_pressed && in_view(x, y)) {
+            interface->dragging = true;
+            interface->drag_x = x;
+            interface->drag_y = y;
+        } else if (input->right_pressed) {
+            if (interface->cursor_mode != CURSOR_MODE_NORMAL) interface->cursor_mode = CURSOR_MODE_NORMAL;
+            else clear_selection(interface, world);
+        }
+    }
+    if (interface->dragging && input->left_released) {
+        interface->dragging = false;
+        if (abs(x - interface->drag_x) > DRAG_THRESHOLD || abs(y - interface->drag_y) > DRAG_THRESHOLD) {
+            if (interface->cursor_mode == CURSOR_MODE_NORMAL) box_select(interface, world, interface->drag_x, interface->drag_y, x, y);
+        } else if (in_view(x, y)) {
+            click_map(interface, world, input);
+        }
+    }
+    if (interface->cursor_mode == CURSOR_MODE_PLACE) {
+        int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+        int template_index = building_house_version(world, &world->sides[interface->local_side], interface->place_type);
+        interface->placement_valid = in_view(x, y) && template_index >= 0
+                                  && interface_placement_valid(world, interface->local_side, template_index, tile_x, tile_y);
+    }
+    choose_cursor(interface, world, input);
+    /* the message log for the HUD */
+    GameMessage message;
+    while ((message = world_next_message(world)) != MESSAGE_NONE) {
+        for (int i = 3; i > 0; i--) {
+            interface->message_log[i] = interface->message_log[i - 1];
+            interface->message_age[i] = interface->message_age[i - 1];
+        }
+        interface->message_log[0] = message;
+        interface->message_age[0] = 0;
+    }
+    for (int i = 0; i < 4; i++) interface->message_age[i]++;
+}
