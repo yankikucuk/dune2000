@@ -1,0 +1,21 @@
+/* Shade lookup tables (spec 4.4, PALETTE.RES rebuilt from the palette by
+   DoPaletteStuff 0x453920): used by the shade blits of the 8-bit renderer. */
+#ifndef DUNE2000_RENDER_SHADE_H
+#define DUNE2000_RENDER_SHADE_H
+
+#include "data/palette.h"
+
+#include <stdint.h>
+
+#define SHADE_LEVELS 32
+
+typedef struct ShadeTables {
+    uint8_t darken[SHADE_LEVELS][256];   /* row i: nearest(c * (31 - i) / 32), row 0 identity */
+    uint8_t lighten[SHADE_LEVELS][256];  /* nearest(c + (63 - c) * i / 32) */
+    uint8_t half[256];                   /* nearest(c / 2), shadows */
+} ShadeTables;
+
+/* Build the tables; nearest-colour searches cover the first 240 entries. */
+void shade_tables_build(ShadeTables *tables, const Palette *palette);
+
+#endif

@@ -1,0 +1,215 @@
+/* World milestone: random numbers, the side pool, credits, shroud, the
+   specials table, explosions and bullets (spec 6.3 .. 6.11, 8.3, 8.6). */
+#include "core/bullet.h"
+#include "core/credits.h"
+#include "core/explosion.h"
+#include "core/shroud.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static void test_rng(void)
+{
+    Rng rng;
+    rng_seed(&rng, 1);
+    /* the well-known sequence of the C runtime generator seeded with 1 */
+    EXPECT(rng_next(&rng) == 41 && rng_next(&rng) == 18467 && rng_next(&rng) == 6334 && rng_next(&rng) == 26500);
+}
+
+static void test_facing(void)
+{
+    EXPECT(facing_towards(10, 10, 10, 0) == 0);     /* up */
+    EXPECT(facing_towards(10, 10, 20, 10) == 8);    /* right */
+    EXPECT(facing_towards(10, 10, 10, 20) == 16);   /* down */
+    EXPECT(facing_towards(10, 10, 0, 10) == 24);    /* left */
+    EXPECT(facing_towards(10, 10, 20, 0) == 4);     /* up-right */
+    EXPECT(facing_towards(0, 0, 0, 0) == 0);
+}
+
+static void test_trig(void)
+{
+    TrigTables *trig = malloc(sizeof *trig);
+    trig_init(trig);
+    EXPECT(trig->sine[0][100] == 0 && trig->cosine[0][100] == 100 * 2048);
+    EXPECT(trig->sine[8][100] == 100 * 2048 && trig->cosine[16][100] == -100 * 2048);
+    EXPECT((trig->sine[4][4] + 0x7ff) >> 11 == 3);   /* 4 * sin(45 deg) = 2.83, rounded up */
+    free(trig);
+}
+
+static void test_pool(void)
+{
+    Side *side = malloc(sizeof *side);
+    side_create(side, 3, 1);
+    EXPECT(side->active && side->index == 3 && side->house == 1 && side->free_count == SIDE_POOL_SIZE);
+    uint16_t first = side_allocate(side, OBJECT_UNIT);
+    uint16_t second = side_allocate(side, OBJECT_UNIT);
+    uint16_t bullet = side_allocate(side, OBJECT_BULLET);
+    EXPECT(first == 999 && second == 998 && bullet == 997);   /* the allocator pops the tail */
+    EXPECT(side_first(side, OBJECT_UNIT) == first && side_object(side, first)->next == second);
+    EXPECT(side->lists[OBJECT_UNIT].count == 2 && side->lists[OBJECT_BULLET].tail == bullet);
+    side_release(side, first);
+    EXPECT(side_first(side, OBJECT_UNIT) == second && side_object(side, second)->previous == NO_OBJECT);
+    EXPECT(side_allocate(side, OBJECT_EXPLOSION) == first);   /* freed records are reused first */
+    while (side_allocate(side, OBJECT_UNIT) != NO_OBJECT) {
+    }
+    EXPECT(side->free_count == 0 && side->lists[OBJECT_UNIT].count == 998);
+    free(side);
+}
+
+static void test_credits(void)
+{
+    Side *side = malloc(sizeof *side);
+    side_create(side, 0, 0);
+    side->spice = 300;
+    side->cash = 500;
+    EXPECT(!credits_take(side, 801));
+    EXPECT(credits_take(side, 400) && side->spice_drip == -300 && side->cash_drip == -100);
+    credits_update_drip(side);
+    EXPECT(side->spice == 275 && side->cash == 475);   /* step = max(10, 400 / 16) = 25 */
+    for (int i = 0; i < 40; i++) {
+        credits_update_drip(side);
+    }
+    EXPECT(side->spice == 0 && side->cash == 400 && side->spice_drip == 0 && side->cash_drip == 0);
+    credits_add_cash(side, 30);
+    credits_add_spice(side, -10);
+    credits_update_drip(side);
+    EXPECT(side->cash == 410 && side->spice == 0 && side->cash_drip == 10);   /* opposite drips cancel first, then 10 per tick */
+    EXPECT(credits_cost_percent(0) == 75 && credits_cost_percent(2) == 125 && credits_speed_percent(2) == 75);
+    free(side);
+}
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    /* circle masks of CIRCLES.BIN: 0 inside, 0xff outside; radius 1 = a plus */
+    int offset = 0;
+    for (int r = 0; r < 8; r++) {
+        data->circles.offset[r] = offset;
+        int d = 2 * r + 1;
+        for (int row = 0; row < d; row++) {
+            for (int col = 0; col < d; col++) {
+                int dx = col - r, dy = row - r;
+                data->circles.pixels[offset + row * d + col] = (dx * dx + dy * dy <= r * r) ? 0 : 0xff;
+            }
+        }
+        offset += d * d;
+    }
+    data->templates.explosion_frames[5] = 3;
+    data->templates.bullets[7].speed = 8 << 16;
+    data->templates.bullets[7].hit_explosion = 5;
+    data->templates.bullet_facing_frames[7] = 1;
+    data->templates.special_ids[SPECIAL_ID_SPICE_BULLET] = 7;
+    data->templates.special_ids[SPECIAL_ID_BLOOM_EXPLOSION] = 5;
+    data->templates.explosion_frames[5] = 3;
+    data->vars.number_of_crates = 0;
+    return data;
+}
+
+static World *make_world(GameData *data, int size)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 1);
+    world->map.width = size;
+    world->map.height = size;
+    for (int i = 0; i < size * size; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+        world->map.cells[i].shroud = SHROUD_INITIAL;
+    }
+    return world;
+}
+
+static void test_shroud(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 12);
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    shroud_reveal_circle(&world->map, &data->circles, 5, 5, 1, &world->radar);
+    EXPECT(shroud_is_revealed(map_cell(&world->map, 5, 5)) && shroud_is_revealed(map_cell(&world->map, 4, 5)));
+    EXPECT(!shroud_is_revealed(map_cell(&world->map, 4, 4)));
+    /* the diagonal neighbour of a plus has hidden cells on every side but one corner */
+    unsigned shape = map_cell(&world->map, 4, 4)->shroud & 0xf;
+    EXPECT(shape >= 2 && shape <= 15);
+    EXPECT(shroud_is_hidden(map_cell(&world->map, 0, 0)));
+    EXPECT(world->radar.visible[5 * 12 + 5] == world->radar.colours.sand && world->radar.visible[0] == 0);
+    shroud_reveal_all(&world->map, &world->radar);
+    EXPECT(shroud_is_revealed(map_cell(&world->map, 0, 0)) && world->radar.visible[0] == world->radar.colours.sand);
+    free(world);
+    free(data);
+}
+
+static void test_specials_and_bullets(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    map_cell(&world->map, 8, 8)->special = 42;      /* bloom with 10 bursts */
+    map_cell(&world->map, 2, 2)->special = 2;       /* thick spice */
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    EXPECT(map_spice_level(map_cell(&world->map, 2, 2)) == 4 && map_cell(&world->map, 2, 2)->tile == 0x2ed);
+    const SpecialEntry *bloom = &world->specials.entries[0];
+    EXPECT(bloom->active && bloom->stage == 7 && bloom->bursts_left == 10 && bloom->x == 8);
+    EXPECT(map_cell(&world->map, 8, 8)->flags & CELL_SPECIAL);
+    /* a bloom only matures once the spice above it is gone (cell free of 0x7003f8) */
+    map_cell(&world->map, 8, 8)->flags &= ~(uint32_t)CELL_SPICE_MASK;
+    int ticks = 0;
+    while (bloom->stage < 10 && ticks < 20000) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(bloom->stage == 10 && world->sides[0].lists[OBJECT_EXPLOSION].count >= 0);
+    int before = world->sides[0].lists[OBJECT_BULLET].count;
+    while (bloom->stage == 10 && ticks < 40000) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(bloom->stage == 7 && bloom->bursts_left == 9);
+    (void)before;
+    /* bullets fly, land and seed spice within a few hundred ticks */
+    for (int i = 0; i < 400; i++) {
+        world_tick(world);
+    }
+    int spice_cells = 0;
+    for (int i = 0; i < 16 * 16; i++) {
+        if (world->map.cells[i].flags & CELL_SPICE_MASK) {
+            spice_cells++;
+        }
+    }
+    EXPECT(spice_cells > 1);
+    EXPECT(world->sides[0].lists[OBJECT_BULLET].count == 0);
+    EXPECT(world->ticks == (uint32_t)ticks + 400);
+    free(world);
+    free(data);
+}
+
+static void test_explosion(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 4);
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    uint16_t index = explosion_spawn(world, 2, 5, 32 << 16, 32 << 16, 0, 0, 0, 0, 0);
+    EXPECT(index != NO_OBJECT && explosion_spawn(world, 2, 64, 0, 0, 0, 0, 0, 0, 0) == NO_OBJECT);
+    Side *side = &world->sides[2];
+    GameObject *object = side_object(side, index);
+    int alive_ticks = 0;
+    while (explosion_tick(world, side, object)) {
+        alive_ticks++;
+    }
+    /* frame 0 advances on the first tick (delay starts at 0), then every third tick; ends when frame reaches 3 */
+    EXPECT(alive_ticks == 6);
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_rng();
+    test_facing();
+    test_trig();
+    test_pool();
+    test_credits();
+    test_shroud();
+    test_specials_and_bullets();
+    test_explosion();
+    return 0;
+}

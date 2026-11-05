@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define MAP_MAX_SIZE 128
+#define TILE_PIXELS 32   /* pixels per cell */
 
 /* Cell flag bits (spec 10.1). Terrain bits come from TILEATR*.BIN, the rest is runtime state. */
 enum CellFlag {

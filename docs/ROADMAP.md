@@ -7,8 +7,10 @@ platforms and passing tests.
    tile attributes, software tile pass, SDL3 presentation, scrolling.
 2. **Data layer** (done): `Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`,
    `BUILEXP`, `.MIS`, `campaign.uib`, `DATA.R8` sprite tables (spec 2, 3, 4.3).
-3. **World**: sides and the record pool, map specials, shroud and radar,
-   the tick loop and clock (spec 6).
+3. **World** (done): sides and the record pool, map specials, shroud and
+   radar, the tick loop and clock (spec 6); explosions and straight-flying
+   bullets so spice blooms burst. Left for later milestones: unit shroud
+   reveal (4), crate pick-up (4), damage and homing (6).
 4. **Units**: movement (`CanUnitUseSquare`, `FindPath`, `MoveUnit`), the
    state machine, harvesting (spec 7.1, 10).
 5. **Buildings, production, economy**: placement, construction, upgrades,

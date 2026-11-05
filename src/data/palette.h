@@ -18,4 +18,11 @@ bool palette_parse(const uint8_t *bytes, size_t size, Palette *out);
 /* Load PALETTE.BIN from disk. */
 bool palette_load_file(const char *path, Palette *out);
 
+/* Nearest palette entry to a 6-bit RGB value (0x419d90): squared RGB
+   distance over the entries first..limit-1, the first minimum wins. */
+uint8_t palette_nearest_in_range(const Palette *palette, int red, int green, int blue, int first, int limit);
+
+/* The search used by the colour constants of 0x432aa0: entries 2..255. */
+uint8_t palette_nearest_index(const Palette *palette, int red, int green, int blue);
+
 #endif

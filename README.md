@@ -39,9 +39,13 @@ The game reads the original `Data` directory of an installed copy:
 
 ```
 ./build/dune2000 --data /path/to/Data --map 2PLAY1 --tileset BLOXBASE --attributes TILEATR2
+./build/dune2000 --data /path/to/Data --map CD/MISSIONS/A1V1.MAP --mission CD/MISSIONS/_A1V1.MIS \
+                 --tileset BLOXBGBS --attributes TILEATR3
 ```
 
-Arrow keys scroll, Escape quits. `--self-test` loads the map and every fixed
+`--map` takes a name under `maps/` or a path to a `.MAP` file; `--mission`
+loads the matching `.MIS` file (houses, diplomacy, cash, tech). Arrow keys
+scroll, Escape quits. `--self-test` loads the map and every fixed
 table (`Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`, `BUILEXP`,
 `TECHPOS`, `COLOURS`, `FONT`, `CIRCLES`, `DATA.R8`, `MOUSE.R8`, the `.uib`
 tables) and exits;

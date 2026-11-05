@@ -17,6 +17,15 @@ include(cmake/sdl3.cmake)
 add_library(dune2000_core STATIC
   src/core/game_clock.c
   src/core/map.c
+  src/core/trig.c
+  src/core/side.c
+  src/core/credits.c
+  src/core/shroud.c
+  src/core/radar.c
+  src/core/specials.c
+  src/core/explosion.c
+  src/core/bullet.c
+  src/core/world.c
   src/data/palette.c
   src/data/resource.c
   src/data/map_file.c
@@ -29,7 +38,9 @@ add_library(dune2000_core STATIC
   src/data/game_data.c
   src/render/framebuffer.c
   src/render/map_view.c
+  src/render/shade.c
 )
+target_link_libraries(dune2000_core PUBLIC $<$<PLATFORM_ID:Linux>:m>)
 target_include_directories(dune2000_core PUBLIC src)
 target_compile_options(dune2000_core PRIVATE
   $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic

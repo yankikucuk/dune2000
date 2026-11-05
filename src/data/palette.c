@@ -27,3 +27,25 @@ bool palette_load_file(const char *path, Palette *out)
     file_bytes_free(&file);
     return ok;
 }
+
+uint8_t palette_nearest_in_range(const Palette *palette, int red, int green, int blue, int first, int limit)
+{
+    int best_index = 0;
+    int best_distance = 0x8000000;
+    for (int i = first; i < limit; i++) {
+        int dr = red - (palette->red[i] >> 2);
+        int dg = green - (palette->green[i] >> 2);
+        int db = blue - (palette->blue[i] >> 2);
+        int distance = dr * dr + dg * dg + db * db;
+        if (distance < best_distance) {
+            best_distance = distance;
+            best_index = i;
+        }
+    }
+    return (uint8_t)best_index;
+}
+
+uint8_t palette_nearest_index(const Palette *palette, int red, int green, int blue)
+{
+    return palette_nearest_in_range(palette, red, green, blue, 2, 256);
+}

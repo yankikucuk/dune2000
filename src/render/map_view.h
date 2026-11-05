@@ -4,6 +4,8 @@
 
 #include "core/map.h"
 #include "data/resource.h"
+#include "data/sprites.h"
+#include "render/shade.h"
 #include "render/framebuffer.h"
 
 typedef struct MapView {
@@ -18,5 +20,12 @@ void map_view_clamp(MapView *view, const Map *map);
    (shroud low nibble 1) are skipped when draw_shroud is set, as the original does. */
 void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *map,
                          const Resource *tileset, bool draw_shroud);
+
+/* Draw the shroud edges over the view (spec 6.10): a cell with shape 2..15
+   receives the Shroud2 tile of its variant row and shape column through
+   the darkening shade blit; fully hidden cells were skipped by the tile
+   pass and stay black. */
+void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *map,
+                          const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
 
 #endif

@@ -36,4 +36,9 @@ void framebuffer_blit_opaque(Framebuffer *buffer, const ClipRect *clip, int x, i
 void framebuffer_blit_transparent(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                                   const uint8_t *pixels, int width, int height);
 
+/* BlitTImageShade (0x419220, 8-bit path): every source byte is a shade
+   level 0..31 and the destination becomes darken[level][destination]. */
+void framebuffer_blit_shade(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                            const uint8_t *levels, int width, int height, const uint8_t darken[32][256]);
+
 #endif

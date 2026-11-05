@@ -1,0 +1,83 @@
+/* The simulation state (spec 6): map, sides, specials, radar, random
+   numbers and the tick loop. Everything here is deterministic and free of
+   platform calls. */
+#ifndef DUNE2000_CORE_WORLD_H
+#define DUNE2000_CORE_WORLD_H
+
+#include "core/map.h"
+#include "core/radar.h"
+#include "core/rng.h"
+#include "core/side.h"
+#include "core/specials.h"
+#include "core/trig.h"
+#include "data/game_data.h"
+#include "data/mission_file.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_PREPLACED 1000
+#define MAX_FLAGS 8
+
+typedef enum GameType {
+    GAME_CAMPAIGN = 0,
+    GAME_SKIRMISH = 1
+} GameType;
+
+/* An object queued by the map loader for ModelAddUnit / ModelAddBuilding
+   (spec 3.2); consumed by the unit and building milestones. */
+typedef struct PreplacedObject {
+    uint8_t x, y;
+    uint32_t tile_data;     /* TILEDATA.BIN entry, or 0x800000c8..ca for map values 60..62 */
+} PreplacedObject;
+
+/* Special template ids of Templates.bin block 24 used by the world code. */
+enum SpecialId {
+    SPECIAL_ID_SPICE_BULLET = 50,       /* 0x6cec4a SpiceExpl */
+    SPECIAL_ID_BLOOM_EXPLOSION = 63     /* 0x6cec57 EX_SPICEBLOOM */
+};
+
+typedef struct World {
+    const GameData *data;             /* tables, not owned */
+    Map map;
+    Side sides[SIDE_COUNT];
+    SpecialTable specials;
+    Radar radar;
+    Rng rng;
+    TrigTables trig;
+    uint32_t ticks;                   /* gGameTicks */
+    uint16_t tick_random;             /* per-tick random word, the sync value (0x510528) */
+    uint8_t diplomacy[SIDE_COUNT][SIDE_COUNT];  /* 0 friendly, 1 hostile, 2 neutral */
+    uint8_t local_side;               /* gSideId */
+    GameType game_type;
+    int difficulty;                   /* 0 easy, 1 normal, 2 hard */
+    int32_t mission_timer;            /* -1 none */
+    uint16_t flag_tiles[MAX_FLAGS];
+    int flag_count;
+    PreplacedObject preplaced[MAX_PREPLACED];
+    int preplaced_count;
+    uint8_t crate_limit;              /* byte 0x540ba8 */
+    bool crates_enabled;              /* option 0x6b2374 */
+    bool won, lost;
+} World;
+
+/* CreateSide for the eight sides, trig tables, random seed; the map must
+   be loaded into world->map by the caller before world_start. */
+void world_init(World *world, const GameData *data, uint32_t random_seed);
+
+/* Mission prologue steps 4..11 of spec 3.1 that concern the simulation:
+   houses, diplomacy, tech and cash from the mission, cell specials
+   (spec 3.2), radar, starting cash. mission may be NULL for a bare map. */
+void world_start(World *world, const MissionFile *mission, uint8_t local_side, GameType type, int difficulty);
+
+/* 0x4526b0: resolve the second word of every cell (spice, blooms, flags,
+   pre-placed objects). Called by world_start. */
+void world_resolve_specials(World *world);
+
+/* One model tick in the order of spec 6.2. */
+void world_tick(World *world);
+
+/* Next active side after `side`, wrapping (0x436cc3 idiom). */
+int world_next_active_side(const World *world, int side);
+
+#endif

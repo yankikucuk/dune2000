@@ -50,3 +50,35 @@ void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *ma
         }
     }
 }
+
+void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *map,
+                          const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade)
+{
+    const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
+    int fraction_x = view->scroll_x - floor_div(view->scroll_x, TILE_SIZE) * TILE_SIZE;
+    int fraction_y = view->scroll_y - floor_div(view->scroll_y, TILE_SIZE) * TILE_SIZE;
+    int first_tile_x = (view->scroll_x - fraction_x) / TILE_SIZE;
+    int first_tile_y = (view->scroll_y - fraction_y) / TILE_SIZE;
+    for (int y = -fraction_y, tile_y = first_tile_y; y < VIEW_HEIGHT + TILE_SIZE; y += TILE_SIZE, tile_y++) {
+        for (int x = -fraction_x, tile_x = first_tile_x; x < VIEW_WIDTH + TILE_SIZE; x += TILE_SIZE, tile_x++) {
+            if (!map_contains(map, tile_x, tile_y)) {
+                continue;
+            }
+            const MapCell *cell = &map->cells[tile_y * map->width + tile_x];
+            unsigned shape = cell->shroud & 0xf;
+            if (shape < 2) {
+                continue;
+            }
+            unsigned variant = cell->shroud >> 4;
+            int sprite = index->shroud[variant * 16 + shape];
+            if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) {
+                continue;
+            }
+            const ResourceImage *image = &sprites->images[sprite];
+            if (image->pixels == NULL || image->depth != 8) {
+                continue;
+            }
+            framebuffer_blit_shade(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height, shade->darken);
+        }
+    }
+}

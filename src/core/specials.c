@@ -1,0 +1,155 @@
+#include "core/specials.h"
+#include "core/bullet.h"
+#include "core/explosion.h"
+#include "core/world.h"
+
+#define FREE_CELL_MASK 0x7003f8u       /* bloom bursts need an empty cell */
+#define CRATE_CELL_MASK 0x73f8u
+#define CRATE_CELL_WANTED 0x6000u
+#define BLOOM_TIMER_BASE 2000
+#define BLOOM_TIMER_RANGE 1000
+#define BLOOM_RESET_PUFFS 4
+
+static const uint8_t CRATE_THRESHOLDS[6] = {50, 65, 70, 75, 95, 100};   /* 0x4dafd0 */
+
+int specials_find_free(const SpecialTable *table)
+{
+    for (int i = 0; i < SPECIAL_COUNT; i++) {
+        if (!table->entries[i].active) {
+            return i;
+        }
+    }
+    return NO_SPECIAL;
+}
+
+int specials_add(World *world, int x, int y, int32_t timer, int stage, int puff_count, int bursts)
+{
+    int index = specials_find_free(&world->specials);
+    if (index == NO_SPECIAL) {
+        return NO_SPECIAL;
+    }
+    SpecialEntry *entry = &world->specials.entries[index];
+    entry->active = 1;
+    entry->x = (uint8_t)x;
+    entry->y = (uint8_t)y;
+    entry->timer = timer;
+    entry->stage = (uint8_t)stage;
+    entry->puff_count = (uint8_t)puff_count;
+    entry->bursts_left = (uint8_t)bursts;
+    map_cell(&world->map, x, y)->flags |= CELL_SPECIAL;
+    return index;
+}
+
+int specials_add_random_crate(World *world)
+{
+    Map *map = &world->map;
+    int x, y;
+    do {
+        x = rng_next(&world->rng) % map->width;
+        y = rng_next(&world->rng) % map->height;
+    } while ((map_cell(map, x, y)->flags & CRATE_CELL_MASK) != CRATE_CELL_WANTED);
+    int roll = rng_next(&world->rng) % 100;
+    int type = CRATE_UNSUPPORTED;
+    for (int i = 0; i < 6; i++) {
+        if (CRATE_THRESHOLDS[i] > roll) {
+            type = i;
+            break;
+        }
+    }
+    return specials_add(world, x, y, CRATE_LIFETIME, type, 0, 0);
+}
+
+static int32_t bloom_timer(World *world)
+{
+    return BLOOM_TIMER_BASE + rng_next(&world->rng) % BLOOM_TIMER_RANGE;
+}
+
+/* 0x436da0: after a burst, start over or deactivate. */
+static void bloom_reset(World *world, SpecialEntry *entry)
+{
+    if (entry->bursts_left != 0) {
+        entry->bursts_left--;
+        entry->puff_count = BLOOM_RESET_PUFFS;
+        entry->timer = bloom_timer(world);
+        entry->stage = BLOOM_FIRST_STAGE;
+    } else {
+        entry->active = 0;
+        map_cell(&world->map, entry->x, entry->y)->flags &= ~(uint32_t)CELL_SPECIAL;
+    }
+}
+
+void specials_spread_spice(World *world, int x, int y, int radius)
+{
+    int bursts = 2 * radius * radius;
+    int side = world->local_side;
+    for (int i = 0; i < bursts; i++) {
+        int facing = rng_next(&world->rng) & 0x1f;
+        int delay = rng_next(&world->rng) & 0xf;
+        int distance = rng_next(&world->rng) % radius;
+        int target_x = x + ((world->trig.sine[facing][distance] + 0x7ff) >> 11);
+        int target_y = y + ((world->trig.cosine[facing][distance] + 0x7ff) >> 11);
+        if (target_x <= 0 || target_y <= 0 || target_x >= world->map.width || target_y >= world->map.height) {
+            continue;
+        }
+        if ((map_cell(&world->map, target_x, target_y)->flags & (CELL_SAND | CELL_SPICE_MASK)) == 0) {
+            continue;
+        }
+        side = world_next_active_side(world, side);
+        int pixel_x = target_x * TILE_PIXELS + (rng_next(&world->rng) & 0x1f);
+        int pixel_y = target_y * TILE_PIXELS + (rng_next(&world->rng) & 0x1f);
+        bullet_spawn(world, side, world->data->templates.special_ids[SPECIAL_ID_SPICE_BULLET], delay, NO_OBJECT,
+                     x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, pixel_x, pixel_y, NO_OBJECT, NO_SIDE);
+    }
+    /* S_SPICEMOUND is played at (x, y) by the audio milestone. */
+}
+
+static bool cell_is_free(const World *world, int x, int y)
+{
+    return (map_cell((Map *)&world->map, x, y)->flags & FREE_CELL_MASK) == 0;
+}
+
+void specials_tick(World *world)
+{
+    int crates = 0;
+    int explosion_side = world->local_side;
+    for (int i = 0; i < SPECIAL_COUNT; i++) {
+        SpecialEntry *entry = &world->specials.entries[i];
+        if (!entry->active) {
+            continue;
+        }
+        if (entry->stage < BLOOM_FIRST_STAGE) {
+            crates++;
+        }
+        if (--entry->timer > 0) {
+            continue;
+        }
+        if (entry->stage < BLOOM_FIRST_STAGE || entry->stage > BLOOM_LAST_STAGE) {
+            entry->active = 0;        /* a crate expires */
+            map_cell(&world->map, entry->x, entry->y)->flags &= ~(uint32_t)CELL_SPECIAL;
+            continue;
+        }
+        if (entry->stage == BLOOM_LAST_STAGE) {
+            if (cell_is_free(world, entry->x, entry->y)) {
+                specials_spread_spice(world, entry->x, entry->y, 6);
+                bloom_reset(world, entry);
+            } else {
+                entry->timer = bloom_timer(world);
+            }
+            continue;
+        }
+        if (cell_is_free(world, entry->x, entry->y)) {
+            entry->puff_count++;
+            entry->stage++;
+            explosion_side = world_next_active_side(world, explosion_side);
+            int type = world->data->templates.special_ids[SPECIAL_ID_BLOOM_EXPLOSION];
+            if (type != 0xff) {
+                explosion_spawn(world, explosion_side, type, (entry->x * TILE_PIXELS + 16) << 16,
+                                (entry->y * TILE_PIXELS + 16) << 16, 0, 0, 0, 0, 0);
+            }
+        }
+        entry->timer = bloom_timer(world);
+    }
+    if (world->crates_enabled && crates < world->crate_limit) {
+        specials_add_random_crate(world);
+    }
+}

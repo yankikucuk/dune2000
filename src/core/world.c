@@ -1,0 +1,197 @@
+#include "core/world.h"
+#include "core/bullet.h"
+#include "core/credits.h"
+#include "core/explosion.h"
+#include "core/shroud.h"
+
+#include <string.h>
+
+#define THIN_SPICE_FLAGS 0x216000u
+#define THICK_SPICE_FLAGS 0x416000u
+#define BLOOM_FLAGS 0x217000u
+#define THICK_SPICE_TILE 0x2ed
+#define SAND_TILE 0x319
+#define SPECIAL_THIN_SPICE 1
+#define SPECIAL_THICK_SPICE 2
+#define SPECIAL_SUPER_DENSE 3
+#define SPECIAL_FLAG 23
+#define SPECIAL_BLOOM_FIRST 41
+#define SPECIAL_BLOOM_LAST 45
+#define SPECIAL_MARKER_FIRST 60
+#define SPECIAL_MARKER_LAST 62
+#define TILE_DATA_ENTRIES 1000
+
+void world_init(World *world, const GameData *data, uint32_t random_seed)
+{
+    memset(world, 0, sizeof *world);
+    world->data = data;
+    rng_seed(&world->rng, random_seed);
+    trig_init(&world->trig);
+    for (int i = 0; i < SIDE_COUNT; i++) {
+        side_create(&world->sides[i], (uint8_t)i, (uint8_t)i);
+        world->sides[i].colour = (uint8_t)i;
+    }
+    world->mission_timer = -1;
+}
+
+static void resolve_bloom(World *world, int x, int y, int bursts)
+{
+    int32_t timer = 2000 + rng_next(&world->rng) % 1000;
+    specials_add(world, x, y, timer, BLOOM_FIRST_STAGE, 0, bursts);
+    MapCell *cell = map_cell(&world->map, x, y);
+    cell->tile = SAND_TILE;
+    cell->flags = BLOOM_FLAGS;
+}
+
+void world_resolve_specials(World *world)
+{
+    static const int bloom_bursts[5] = {5, 10, 25, 50, 255};
+    Map *map = &world->map;
+    world->flag_count = 0;
+    world->preplaced_count = 0;
+    for (int y = 0; y < map->height; y++) {
+        for (int x = 0; x < map->width; x++) {
+            MapCell *cell = map_cell(map, x, y);
+            unsigned value = cell->special;
+            if (value == 0) {
+                continue;
+            }
+            if (value == SPECIAL_THIN_SPICE) {
+                cell->tile = SAND_TILE;
+                cell->flags = THIN_SPICE_FLAGS;
+            } else if (value == SPECIAL_THICK_SPICE) {
+                cell->tile = THICK_SPICE_TILE;
+                cell->flags = THICK_SPICE_FLAGS;
+            } else if (value == SPECIAL_SUPER_DENSE) {
+                /* "SuperDense spice found on map" warning, nothing placed */
+            } else if (value == SPECIAL_FLAG) {
+                if (world->flag_count < MAX_FLAGS) {
+                    world->flag_tiles[world->flag_count++] = cell->tile;
+                }
+            } else if (value >= SPECIAL_BLOOM_FIRST && value <= SPECIAL_BLOOM_LAST) {
+                resolve_bloom(world, x, y, bloom_bursts[value - SPECIAL_BLOOM_FIRST]);
+            } else if (world->preplaced_count < MAX_PREPLACED) {
+                uint32_t entry;
+                if (value >= SPECIAL_MARKER_FIRST && value <= SPECIAL_MARKER_LAST) {
+                    entry = 0x800000c8u + (value - SPECIAL_MARKER_FIRST);
+                } else if (value < TILE_DATA_ENTRIES) {
+                    entry = world->data->tile_data.entry[value];
+                } else {
+                    continue;
+                }
+                if (entry == 0xffffffffu) {
+                    continue;
+                }
+                PreplacedObject *object = &world->preplaced[world->preplaced_count++];
+                object->x = (uint8_t)x;
+                object->y = (uint8_t)y;
+                object->tile_data = entry;
+            }
+            cell->special = 0;
+        }
+    }
+}
+
+void world_start(World *world, const MissionFile *mission, uint8_t local_side, GameType type, int difficulty)
+{
+    world->local_side = local_side;
+    world->game_type = type;
+    world->difficulty = difficulty;
+    world->ticks = 0;
+    world->won = false;
+    world->lost = false;
+    uint8_t side_colour[SIDE_COUNT];
+    for (int i = 0; i < SIDE_COUNT; i++) {
+        Side *side = &world->sides[i];
+        if (mission != NULL) {
+            side->house = mission->house[i];
+            side->tech_level = mission->tech_level[i];
+            side->starting_cash = mission->starting_cash[i];
+            for (int j = 0; j < SIDE_COUNT; j++) {
+                world->diplomacy[i][j] = mission->diplomacy[i][j];
+            }
+        } else {
+            for (int j = 0; j < SIDE_COUNT; j++) {
+                world->diplomacy[i][j] = (i == j) ? 0 : 1;
+            }
+        }
+        side->colour = side->house;
+        side_colour[i] = side->colour;
+    }
+    world->mission_timer = mission != NULL ? mission->timer : -1;
+    world->crates_enabled = type == GAME_SKIRMISH;
+    world->crate_limit = world->data->vars.number_of_crates;
+    world_resolve_specials(world);
+    radar_setup(&world->radar, &world->map, &world->data->palette, side_colour);
+    radar_rebuild(&world->radar, &world->map);
+    /* Starting cash goes into the cash pool (0x454c40). */
+    for (int i = 0; i < SIDE_COUNT; i++) {
+        world->sides[i].cash = world->sides[i].starting_cash;
+    }
+}
+
+int world_next_active_side(const World *world, int side)
+{
+    for (int step = 0; step < SIDE_COUNT; step++) {
+        side = (side + 1) & 7;
+        if (world->sides[side].active) {
+            return side;
+        }
+    }
+    return side;
+}
+
+/* ModelTick (0x440830): walk the four lists of every side; the next link is
+   read before the tick so a dying object can be unlinked. Units and
+   buildings are ticked by their own milestones; until then they live. */
+static void model_tick(World *world)
+{
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        if (!side->active) {
+            continue;
+        }
+        for (ObjectKind kind = OBJECT_UNIT; kind < OBJECT_KIND_COUNT; kind++) {
+            uint16_t index = side_first(side, kind);
+            while (index != NO_OBJECT) {
+                GameObject *object = side_object(side, index);
+                uint16_t next = object->next;
+                bool alive = true;
+                if (kind == OBJECT_BULLET) {
+                    alive = bullet_tick(world, side, object);
+                } else if (kind == OBJECT_EXPLOSION) {
+                    alive = explosion_tick(world, side, object);
+                }
+                if (!alive) {
+                    side_release(side, index);
+                }
+                index = next;
+            }
+        }
+    }
+}
+
+void world_tick(World *world)
+{
+    /* 0x43183c: the per-tick random word is the lock-step sync value. */
+    world->tick_random = (uint16_t)rng_next(&world->rng);
+    world->ticks++;
+    if (world->mission_timer != -1) {
+        world->mission_timer--;
+    }
+    /* opponent records (spec 9), CheckEvents (3.7): later milestones */
+    specials_tick(world);
+    /* orders (7.2) run here */
+    model_tick(world);
+    /* DoRepairs, power (6.6): building milestone */
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        if (side->active) {
+            credits_update_drip(side);
+            credits_update_capacity(side, &world->data->templates);
+        }
+    }
+    /* unit shroud reveal (6.10), ProductionTick (6.6), carryall requests,
+       starport, deliveries (6.7), elimination and win / lose (6.11) follow
+       in the unit, building and campaign milestones */
+}

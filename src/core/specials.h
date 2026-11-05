@@ -1,0 +1,53 @@
+/* Map specials (spec 6.8): the 30-entry table of crates and spice blooms
+   at 0x510700, marked on the cell with CELL_SPECIAL. */
+#ifndef DUNE2000_CORE_SPECIALS_H
+#define DUNE2000_CORE_SPECIALS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define SPECIAL_COUNT 30
+#define BLOOM_FIRST_STAGE 7
+#define BLOOM_LAST_STAGE 10
+#define CRATE_LIFETIME 5000
+#define NO_SPECIAL 0xff
+
+/* Crate types (stage < 7). */
+enum CrateType {
+    CRATE_CASH = 0, CRATE_EXPLODE = 1, CRATE_REVEAL = 2, CRATE_HIDE = 3,
+    CRATE_UNIT = 4, CRATE_STEALTH = 5, CRATE_UNSUPPORTED = 6
+};
+
+typedef struct SpecialEntry {
+    uint8_t x, y;
+    uint8_t stage;          /* crate type 0..6 or bloom stage 7..10 */
+    uint8_t active;
+    uint8_t puff_count;
+    uint8_t bursts_left;
+    int32_t timer;
+} SpecialEntry;
+
+typedef struct SpecialTable {
+    SpecialEntry entries[SPECIAL_COUNT];
+} SpecialTable;
+
+struct World;
+
+/* 0x436420: index of a free entry or NO_SPECIAL. */
+int specials_find_free(const SpecialTable *table);
+
+/* 0x436570: add an entry and mark the cell. Returns the index or NO_SPECIAL. */
+int specials_add(struct World *world, int x, int y, int32_t timer, int stage, int puff_count, int bursts);
+
+/* 0x436450: create a crate on a random free sand cell with the type
+   thresholds [50, 65, 70, 75, 95, 100] (spec 6.8). */
+int specials_add_random_crate(struct World *world);
+
+/* 0x436700: the per-tick update of every active entry. */
+void specials_tick(struct World *world);
+
+/* 0x436ba0: burst spice around (x, y): 2 r^2 SpiceExpl bullets to random
+   sand or spice tiles within r tiles. */
+void specials_spread_spice(struct World *world, int x, int y, int radius);
+
+#endif

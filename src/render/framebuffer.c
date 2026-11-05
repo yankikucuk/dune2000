@@ -70,3 +70,21 @@ void framebuffer_blit_transparent(Framebuffer *buffer, const ClipRect *clip, int
         }
     }
 }
+
+void framebuffer_blit_shade(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                            const uint8_t *levels, int width, int height, const uint8_t darken[32][256])
+{
+    int left = x < clip->left ? clip->left : x;
+    int top = y < clip->top ? clip->top : y;
+    int right = x + width > clip->right ? clip->right : x + width;
+    int bottom = y + height > clip->bottom ? clip->bottom : y + height;
+    for (int row = top; row < bottom; row++) {
+        const uint8_t *source = levels + (row - y) * width + (left - x);
+        uint8_t *destination = buffer->pixels + row * SCREEN_WIDTH + left;
+        for (int column = left; column < right; column++) {
+            uint8_t level = *source++;
+            *destination = darken[level & 31][*destination];
+            destination++;
+        }
+    }
+}
