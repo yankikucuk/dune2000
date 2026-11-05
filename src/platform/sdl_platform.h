@@ -6,6 +6,7 @@
 #include "render/framebuffer.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct Platform Platform;
@@ -46,6 +47,12 @@ bool platform_audio_open(Platform *platform);
 /* Frames of audio still queued; the caller keeps about a tenth of a second buffered. */
 int platform_audio_queued_frames(Platform *platform);
 void platform_audio_push(Platform *platform, const int16_t *stereo_frames, int frames);
+
+/* The directory of the application's resources (Contents/Resources inside a
+   bundle, the executable's directory otherwise) and the per-user writable
+   directory for saved games; both end with a separator. */
+void platform_base_path(char *out, size_t out_size);
+void platform_pref_path(char *out, size_t out_size);
 
 /* Milliseconds since start. */
 unsigned platform_ticks_ms(void);

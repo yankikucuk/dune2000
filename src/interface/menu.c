@@ -477,6 +477,7 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     snprintf(menu->data_directory, sizeof menu->data_directory, "%s", data_directory);
     palette_matcher_init(&menu->matcher, &data->palette);
     snprintf(menu->player_name, sizeof menu->player_name, "Player");
+    snprintf(menu->save_directory, sizeof menu->save_directory, "GameSave");
     /* defaults of dune2000.cfg (11.8) and the Init values the scripts expect */
     menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
     menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);

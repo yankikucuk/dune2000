@@ -194,3 +194,16 @@ void platform_audio_push(Platform *platform, const int16_t *stereo_frames, int f
     if (platform->audio == NULL) return;
     SDL_PutAudioStreamData(platform->audio, stereo_frames, frames * 4);
 }
+
+void platform_base_path(char *out, size_t out_size)
+{
+    const char *base = SDL_GetBasePath();
+    snprintf(out, out_size, "%s", base != NULL ? base : "./");
+}
+
+void platform_pref_path(char *out, size_t out_size)
+{
+    char *pref = SDL_GetPrefPath("", "Dune 2000");
+    snprintf(out, out_size, "%s", pref != NULL ? pref : "./");
+    SDL_free(pref);
+}

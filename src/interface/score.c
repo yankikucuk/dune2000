@@ -10,7 +10,6 @@
 #define SCORE_TICK_MS 40
 #define BAR_X 265
 #define HIGH_SCORE_RECORD 220
-#define HIGH_SCORE_FILE "GameSave/hs.dat"
 
 static const int WEIGHTS[3] = {150, 100, 50};       /* 0x4d8e84.. */
 static const int ROW_Y[3][2] = {{38, 58}, {98, 118}, {158, 178}};
@@ -175,10 +174,12 @@ void score_open(MenuSystem *menu, MenuPage *page)
         snprintf(name, sizeof name, "%s%s", PREFIX[i], BAR_COLOURS[enemy]);
         screen->their_bar[i] = menu_page_image(menu, page, name);
     }
-    high_scores_load(HIGH_SCORE_FILE, &screen->table);
+    char path[1100];
+    snprintf(path, sizeof path, "%s/hs.dat", menu->save_directory);
+    high_scores_load(path, &screen->table);
     if (screen->stats.campaign && !screen->saved) {
         high_scores_insert(&screen->table, menu->player_name, house, screen->stats.mission_number, screen->our_score, screen->rank);
-        high_scores_save(HIGH_SCORE_FILE, &screen->table);
+        high_scores_save(path, &screen->table);
         screen->saved = true;
     }
     show_number(page, "ourScore", 0);

@@ -75,4 +75,8 @@ platforms and passing tests.
     units, option overrides, computer sides). Left: a VQA
     movie player for the `MOVIE` widget, the jukebox, the credits
     scroller, the opponent's DoSpecialWeapons / airlift.
-13. Network play (deferred).
+13. **macOS bundle** (done): `Dune 2000.app` with the icon, SDL3 in
+    Contents/Frameworks, the data in Contents/Resources, data discovery
+    and per-user saves (`packaging/macos/`). Windows and Linux packaging
+    later.
+14. Network play (deferred).

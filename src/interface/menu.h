@@ -162,6 +162,7 @@ typedef struct MenuSaveSlot {
 typedef struct MenuSystem {
     const GameData *data;
     char data_directory[1024];
+    char save_directory[1024];   /* GameSave: saves and hs.dat (set by the application) */
     PaletteMatcher matcher;
     const HudAssets *hud;
     MenuPage *pages[MENU_PAGE_SLOTS];

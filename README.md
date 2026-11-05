@@ -37,6 +37,26 @@ ctest --preset default
 
 ## Running
 
+### macOS application
+
+On macOS the build also produces `Dune 2000.app` (target `dune2000_app`,
+icon and SDL3 inside the bundle). Configure with the data directories and
+the bundle carries them in `Contents/Resources`, so it runs on its own:
+
+```
+cmake --preset default -DDUNE2000_DATA_DIR=/path/to/Data -DDUNE2000_MISSIONS_DIR=/path/to/CD/MISSIONS
+cmake --build --preset default
+cp -R "build/Dune 2000.app" ~/Applications/
+```
+
+Without the configure options the application looks for `Data` and
+`MISSIONS` in `DUNE2000_DATA` / `DUNE2000_MISSIONS`, next to its own
+resources, then in `~/Library/Application Support/Dune 2000/`. Saved games
+and `hs.dat` of the bundled application go to
+`~/Library/Application Support/Dune 2000/GameSave/`.
+
+### Command line
+
 The game reads the original `Data` directory of an installed copy. With
 only `--data` (and `--missions` for the campaign files) it starts at the
 main menu like the original; the pages are built from the shipped

@@ -35,7 +35,6 @@
 #define SELF_TEST_TICKS 500
 #define INITIAL_REVEAL_RADIUS 7
 #define LAST_MISSION 9
-#define SAVE_DIRECTORY "GameSave"
 
 typedef struct Options {
     const char *data_directory;
@@ -106,11 +105,51 @@ static bool parse_options(int argc, char **argv, Options *options)
             return false;
         }
     }
-    if (options->campaign_house != 0 && options->missions_directory == NULL) return false;
     if (options->campaign_house != 0 && strchr("AHO", options->campaign_house) == NULL) return false;
     options->menu_mode = !map_given && !mission_given && options->campaign_house == 0 && !options->self_test &&
                          (options->dump_path == NULL || options->dump_page != NULL);
-    return options->data_directory != NULL;
+    return true;
+}
+
+static bool directory_exists(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && (info.st_mode & S_IFDIR);
+}
+
+/* Where the game data lives when the command line does not say: the
+   DUNE2000_DATA / DUNE2000_MISSIONS variables, the application's own
+   resources (Contents/Resources of the bundle, or next to the executable),
+   then the per-user directory (~/Library/Application Support/Dune 2000). */
+static void discover_directories(Options *options)
+{
+    static char data[1024], missions[1024];
+    char base[1024], pref[1024];
+    platform_base_path(base, sizeof base);
+    platform_pref_path(pref, sizeof pref);
+    if (options->data_directory == NULL) {
+        const char *env = getenv("DUNE2000_DATA");
+        if (env != NULL && env[0] && directory_exists(env)) {
+            options->data_directory = env;
+        } else {
+            snprintf(data, sizeof data, "%sData", base);
+            if (!directory_exists(data)) snprintf(data, sizeof data, "%sData", pref);
+            if (directory_exists(data)) options->data_directory = data;
+        }
+    }
+    if (options->missions_directory == NULL) {
+        const char *env = getenv("DUNE2000_MISSIONS");
+        if (env != NULL && env[0] && directory_exists(env)) {
+            options->missions_directory = env;
+        } else {
+            snprintf(missions, sizeof missions, "%sMISSIONS", base);
+            if (!directory_exists(missions)) snprintf(missions, sizeof missions, "%sMISSIONS", pref);
+            if (!directory_exists(missions) && options->data_directory != NULL) {
+                snprintf(missions, sizeof missions, "%s/../MISSIONS", options->data_directory);
+            }
+            if (directory_exists(missions)) options->missions_directory = missions;
+        }
+    }
 }
 
 /* Everything a session owns: the tables, the interface assets, the current mission and the simulation. */
@@ -136,6 +175,7 @@ typedef struct Session {
     char house;                /* campaign house letter or 0 for skirmish */
     int mission_number;
     char stem[16];             /* campaign mission stem, e.g. A1V2 */
+    char save_directory[1024]; /* GameSave: next to the working directory, or per user for the bundle */
     char mission_path[1024], map_path[1024];
 } Session;
 
@@ -333,6 +373,16 @@ static bool load_session(Session *session)
     if (!options->menu_mode && !start_mission(session)) return false;
     audio_init(&session->audio, &session->data, options->data_directory, options->menu_mode ? 0 : session->world.sides[0].house);
     if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
+    char base[1024];
+    platform_base_path(base, sizeof base);
+    if (strstr(base, ".app/") != NULL) {
+        char pref[1024];
+        platform_pref_path(pref, sizeof pref);
+        snprintf(session->save_directory, sizeof session->save_directory, "%sGameSave", pref);
+    } else {
+        snprintf(session->save_directory, sizeof session->save_directory, "GameSave");
+    }
+    snprintf(session->menu.save_directory, sizeof session->menu.save_directory, "%s", session->save_directory);
     session->in_game = !options->menu_mode;
     return true;
 }
@@ -428,7 +478,7 @@ static int run_self_test(Session *session)
 static void slot_path(const Session *session, int slot, char *out, size_t out_size)
 {
     bool skirmish = menu_get_int((MenuSystem *)&session->menu, "gGameType") == GAME_TYPE_SKIRMISH;
-    snprintf(out, out_size, "%s/%c%d.SAV", SAVE_DIRECTORY, skirmish ? 'P' : 'S', slot);
+    snprintf(out, out_size, "%s/%c%d.SAV", session->save_directory, skirmish ? 'P' : 'S', slot);
 }
 
 static void refresh_save_slots(Session *session)
@@ -444,12 +494,12 @@ static void refresh_save_slots(Session *session)
     }
 }
 
-static void ensure_save_directory(void)
+static void ensure_save_directory(const Session *session)
 {
 #ifdef _WIN32
-    _mkdir(SAVE_DIRECTORY);
+    _mkdir(session->save_directory);
 #else
-    if (mkdir(SAVE_DIRECTORY, 0755) != 0 && errno != EEXIST) {
+    if (mkdir(session->save_directory, 0755) != 0 && errno != EEXIST) {
         fprintf(stderr, "GameSave directory does not exist - Creating it now.\n");
     }
 #endif
@@ -458,7 +508,7 @@ static void ensure_save_directory(void)
 /* Slot 0 is always the newest: the chosen slot is dropped, the older files move up by one, S0 is written. */
 static void save_to_slot(Session *session, int chosen, const char *description)
 {
-    ensure_save_directory();
+    ensure_save_directory(session);
     char from[256], to[256];
     if (chosen > 0) {
         slot_path(session, chosen, from, sizeof from);
@@ -788,6 +838,18 @@ int main(int argc, char **argv)
 {
     Options options;
     if (!parse_options(argc, argv, &options)) {
+        print_usage();
+        return 2;
+    }
+    discover_directories(&options);
+    if (options.campaign_house != 0 && options.missions_directory == NULL) {
+        fprintf(stderr, "--campaign needs the MISSIONS directory (--missions or DUNE2000_MISSIONS)\n");
+        return 2;
+    }
+    if (options.data_directory == NULL) {
+        char pref[1024];
+        platform_pref_path(pref, sizeof pref);
+        fprintf(stderr, "no game data found: pass --data <Data directory> or put the Data and MISSIONS directories in %s\n", pref);
         print_usage();
         return 2;
     }

@@ -87,3 +87,54 @@ target_compile_options(dune2000 PRIVATE
 
 enable_testing()
 add_subdirectory(tests)
+
+# ---- macOS application bundle ----
+# "Dune 2000.app" wraps the same executable with an icon, the SDL3 library
+# in Contents/Frameworks and, when DUNE2000_DATA_DIR / DUNE2000_MISSIONS_DIR
+# point at an installed copy, the game data in Contents/Resources so the
+# bundle runs on its own (see "Running" in README.md for the lookup order).
+if(APPLE)
+  option(DUNE2000_APP_BUNDLE "Build the Dune 2000.app bundle" ON)
+  set(DUNE2000_DATA_DIR "" CACHE PATH "Data directory copied into the bundle (optional)")
+  set(DUNE2000_MISSIONS_DIR "" CACHE PATH "MISSIONS directory copied into the bundle (optional)")
+endif()
+if(APPLE AND DUNE2000_APP_BUNDLE)
+  set(DUNE2000_ICON "${CMAKE_SOURCE_DIR}/packaging/macos/Dune2000.icns")
+  add_executable(dune2000_app MACOSX_BUNDLE
+    src/main.c
+    src/platform/sdl_platform.c
+    "${DUNE2000_ICON}"
+  )
+  target_link_libraries(dune2000_app PRIVATE dune2000_core SDL3::SDL3)
+  target_compile_options(dune2000_app PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${DUNE2000_WARNINGS_AS_ERRORS}>:-Werror>)
+  set_source_files_properties("${DUNE2000_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  set_target_properties(dune2000_app PROPERTIES
+    OUTPUT_NAME "Dune 2000"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/packaging/macos/Info.plist.in"
+    MACOSX_BUNDLE_BUNDLE_NAME "Dune 2000"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "dev.yankikucuk.dune2000"
+    MACOSX_BUNDLE_ICON_FILE "Dune2000.icns"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1"
+    MACOSX_BUNDLE_BUNDLE_VERSION "1"
+    MACOSX_BUNDLE_COPYRIGHT "Dune 2000 is a trademark of its owners; this is an independent rewrite."
+    BUILD_RPATH "@executable_path/../Frameworks"
+  )
+  set(DUNE2000_BUNDLE_DIR "$<TARGET_BUNDLE_DIR:dune2000_app>")
+  # the SDL3 dynamic library travels inside the bundle
+  add_custom_command(TARGET dune2000_app POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${DUNE2000_BUNDLE_DIR}/Contents/Frameworks"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3>" "${DUNE2000_BUNDLE_DIR}/Contents/Frameworks/"
+    COMMAND "${CMAKE_SOURCE_DIR}/packaging/macos/bundle_sdl.sh" "$<TARGET_FILE:dune2000_app>"
+    VERBATIM
+  )
+  if(DUNE2000_DATA_DIR)
+    add_custom_command(TARGET dune2000_app POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory "${DUNE2000_DATA_DIR}" "${DUNE2000_BUNDLE_DIR}/Contents/Resources/Data"
+      VERBATIM)
+  endif()
+  if(DUNE2000_MISSIONS_DIR)
+    add_custom_command(TARGET dune2000_app POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory "${DUNE2000_MISSIONS_DIR}" "${DUNE2000_BUNDLE_DIR}/Contents/Resources/MISSIONS"
+      VERBATIM)
+  endif()
+endif()
