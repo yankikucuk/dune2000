@@ -57,7 +57,7 @@ typedef struct World {
     GameType game_type;
     int difficulty;                   /* 0 easy, 1 normal, 2 hard */
     int32_t mission_timer;            /* -1 none */
-    uint16_t flag_tiles[MAX_FLAGS];
+    uint8_t flag_x[MAX_FLAGS], flag_y[MAX_FLAGS];   /* start flags (special 23), 0x6d06e8 */
     int flag_count;
     PreplacedObject preplaced[MAX_PREPLACED];
     int preplaced_count;

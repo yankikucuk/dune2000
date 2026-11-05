@@ -70,7 +70,9 @@ platforms and passing tests.
     score flow, the in-game menu (ESC) with load / save / delete /
     restart / abort, the options page driving speed and volumes, the
     skirmish page, the score page with the 11.6 formulas and `hs.dat`
-    high scores, the globe with the 27 region outlines. Left: a VQA
+    high scores, the globe with the 27 region outlines, the skirmish
+    set-up from the practice mission (start flags, MCV, TECHPOS starting
+    units, option overrides, computer sides). Left: a VQA
     movie player for the `MOVIE` widget, the jukebox, the credits
     scroller, the opponent's DoSpecialWeapons / airlift.
 13. Network play (deferred).

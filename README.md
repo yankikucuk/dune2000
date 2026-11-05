@@ -52,6 +52,11 @@ in-game menu (load, save, delete, settings, abort, briefing, resume);
 saved games go to `GameSave/` under the working directory and the high
 scores to `GameSave/hs.dat`.
 
+A skirmish (the Multiplayer Game → Skirmish page, or `--map` alone)
+uses `maps/_PRAC.MIS` with the page's unit count, tech level, credits,
+opponent count, house and colour; the players start at the map's flags
+with an MCV and the `TECHPOS.BIN` units of the tech level.
+
 The map and mission options skip the menus and start a world directly:
 
 ```

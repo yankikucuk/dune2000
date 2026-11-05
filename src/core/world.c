@@ -161,7 +161,9 @@ void world_resolve_specials(World *world)
                 /* "SuperDense spice found on map" warning, nothing placed */
             } else if (value == SPECIAL_FLAG) {
                 if (world->flag_count < MAX_FLAGS) {
-                    world->flag_tiles[world->flag_count++] = cell->tile;
+                    world->flag_x[world->flag_count] = (uint8_t)x;
+                    world->flag_y[world->flag_count] = (uint8_t)y;
+                    world->flag_count++;
                 }
             } else if (value >= SPECIAL_BLOOM_FIRST && value <= SPECIAL_BLOOM_LAST) {
                 resolve_bloom(world, x, y, bloom_bursts[value - SPECIAL_BLOOM_FIRST]);

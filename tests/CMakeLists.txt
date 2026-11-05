@@ -51,6 +51,10 @@ add_executable(test_special test_special.c)
 target_link_libraries(test_special PRIVATE dune2000_core)
 add_test(NAME special COMMAND test_special)
 
+add_executable(test_skirmish test_skirmish.c)
+target_link_libraries(test_skirmish PRIVATE dune2000_core)
+add_test(NAME skirmish COMMAND test_skirmish)
+
 add_executable(test_menu test_menu.c)
 target_link_libraries(test_menu PRIVATE dune2000_core)
 add_test(NAME menu COMMAND test_menu)

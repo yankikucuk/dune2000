@@ -6,6 +6,7 @@
 #include "core/game_clock.h"
 #include "core/map.h"
 #include "core/save_game.h"
+#include "core/skirmish.h"
 #include "core/shroud.h"
 #include "core/unit.h"
 #include "core/world.h"
@@ -129,6 +130,7 @@ typedef struct Session {
     Interface interface;
     Audio audio;
     MenuSystem menu;
+    SkirmishOptions skirmish;  /* the game-setup options of a skirmish (3.1 step 4) */
     bool in_game;              /* a world is running (the menus may sit above it) */
     GameClock clock;
     char house;                /* campaign house letter or 0 for skirmish */
@@ -193,6 +195,17 @@ static bool start_mission(Session *session)
     char name[256];
     session->has_mission = false;
     const char *mission_path = session->mission_path[0] ? session->mission_path : options->mission_path;
+    char practice_path[1024];
+    bool skirmish = mission_path == NULL;
+    if (skirmish) {
+        /* every skirmish uses the practice mission file (3.1) */
+        file_path_join(practice_path, sizeof practice_path, options->data_directory, "maps/_PRAC.MIS");
+        FILE *probe = fopen(practice_path, "rb");
+        if (probe != NULL) {
+            fclose(probe);
+            mission_path = practice_path;
+        }
+    }
     if (mission_path != NULL) {
         if (!mission_load(mission_path, &session->mission)) {
             fprintf(stderr, "cannot load %s\n", mission_path);
@@ -222,13 +235,16 @@ static bool start_mission(Session *session)
     map_file_apply_attributes(&session->world.map, &session->attributes);
     GameType type = session->house ? GAME_CAMPAIGN : GAME_SKIRMISH;
     int local_side = 0;
-    world_start(&session->world, session->has_mission ? &session->mission : NULL, local_side, type, 1);
+    world_start(&session->world, session->has_mission ? &session->mission : NULL, local_side, type,
+                skirmish ? session->skirmish.difficulty : 1);
     world_place_buildings(&session->world);
     world_place_units(&session->world);
+    if (skirmish) skirmish_setup(&session->world, &session->skirmish);
     /* computer control: the mission's opponent records, or every other side that owns something */
     for (int side = 1; side < SIDE_COUNT; side++) {
         World *world = &session->world;
         bool owns = world->sides[side].lists[OBJECT_UNIT].count > 0 || world->sides[side].lists[OBJECT_BUILDING].count > 0;
+        if (skirmish) break;    /* skirmish_setup activated the computer sides */
         if ((session->has_mission && world->opponents[side].active) || (!session->has_mission && owns)) {
             world_activate_opponent(world, side);
         }
@@ -272,6 +288,7 @@ static bool load_session(Session *session)
     }
     session->house = options->campaign_house;
     session->mission_number = options->mission_number;
+    skirmish_options_default(&session->skirmish);
     if (session->house && !campaign_paths(options, session->house, session->mission_number, session)) {
         fprintf(stderr, "no mission %c%d in %s\n", session->house, session->mission_number, options->missions_directory);
         return false;
@@ -523,6 +540,16 @@ static bool start_from_menu(Session *session, const MenuRequest *request)
         session->stem[0] = 0;
         Options *options = (Options *)session->options;
         options->map_name = request->text[0] ? strdup(request->text) : "2PLAY1";
+        SkirmishOptions *setup = &session->skirmish;
+        setup->starting_units = menu_get_int(menu, "gNetUnitCount");
+        setup->tech_level = menu_get_int(menu, "gNetTechLevel");
+        setup->credits = menu_get_int(menu, "gNetStartingCredits");
+        setup->opponents = menu_get_int(menu, "gNetAIPlayers");
+        setup->player_house = menu_get_int(menu, "gNetPlayerSide");
+        setup->player_colour = menu_get_int(menu, "gNetPlayerColour");
+        setup->difficulty = menu_get_int(menu, "gDifficultyLevel");
+        setup->crates = menu_get_int(menu, "gNetCrates") != 0;
+        setup->worms = menu_get_int(menu, "gNetWorms");
     } else {
         char stem[16];
         if (request->text[0]) {

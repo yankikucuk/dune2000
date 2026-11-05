@@ -37,6 +37,7 @@ add_library(dune2000_core STATIC
   src/core/opponent.c
   src/core/campaign.c
   src/core/save_game.c
+  src/core/skirmish.c
   src/data/palette.c
   src/data/resource.c
   src/data/map_file.c
