@@ -454,9 +454,20 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     int line = 0;
     for (int i = 0; i < 4; i++) {
         const char *message = message_text(interface->message_log[i]);
+        if (interface->message_log[i] == MESSAGE_TEXT && interface->message_text_id[i] >= 0
+            && (size_t)interface->message_text_id[i] < data->text.count) {
+            message = data->text.entries[interface->message_text_id[i]].value;
+        }
         if (message == NULL || interface->message_age[i] > MESSAGE_LIFETIME) continue;
         hud_draw_text(buffer, assets, 8, VIEW_TOP + 4 + line * 20, message, 255);
         line++;
+    }
+    if (world->won || world->lost) {
+        const ResourceImage *banner = &assets->ui->singles[world->won ? UI_SINGLE_BANNER_ACCOMPLISHED : UI_SINGLE_BANNER_FAILED];
+        blit_image(buffer, &SCREEN_CLIP, banner, (VIEW_WIDTH - banner->width) / 2, VIEW_TOP + 120);
+        if (world->campaign.end_countdown <= 0) {
+            hud_draw_text(buffer, assets, (VIEW_WIDTH - 120) / 2, VIEW_TOP + 170, "Press Enter to continue", 255);
+        }
     }
 }
 

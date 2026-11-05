@@ -68,6 +68,8 @@ typedef struct Interface {
     int group_counts[CONTROL_GROUPS];
     int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];
     GameMessage message_log[4];             /* the last announcements, newest first */
+    int message_text_id[4];                 /* text.uib ids of MESSAGE_TEXT entries */
+    bool continue_requested;                /* Enter after the mission ended */
     int message_age[4];
     bool placement_valid;
     int hover_x, hover_y;

@@ -52,6 +52,11 @@ mode, H / Home centre on the yard, N next unit, E select on screen, Ctrl +
 digit sets a control group, Ctrl + F9..F12 / F9..F12 save and restore view
 positions, Escape leaves a mode or quits.
 
+`--campaign A|H|O --missions <MISSIONS directory>` plays the campaign of a
+house from the CD's mission files; a won mission advances to the next one,
+a lost one replays (press Enter when the banner shows). `--save file.sav`
+enables F5 / F8 quick save and load (the port's own format, see ADR 0002).
+
 `--map` takes a name under `maps/` or a path to a `.MAP` file; `--mission`
 loads the matching `.MIS` file (houses, diplomacy, cash, tech). Arrow keys
 scroll, Escape quits. `--self-test` loads the map and every fixed

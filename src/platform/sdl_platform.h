@@ -12,7 +12,7 @@ typedef struct Platform Platform;
 
 /* Keys the game reacts to (spec 7.2.3), as edge-triggered presses. */
 typedef enum GameKey {
-    KEY_NONE = 0, KEY_ESCAPE, KEY_HOME, KEY_S, KEY_A, KEY_X, KEY_P, KEY_G, KEY_R, KEY_H, KEY_E, KEY_N, KEY_T, KEY_Y,
+    KEY_NONE = 0, KEY_ESCAPE, KEY_HOME, KEY_RETURN, KEY_S, KEY_A, KEY_X, KEY_P, KEY_G, KEY_R, KEY_H, KEY_E, KEY_N, KEY_T, KEY_Y,
     KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
     KEY_DIGIT_0, KEY_DIGIT_1, KEY_DIGIT_2, KEY_DIGIT_3, KEY_DIGIT_4, KEY_DIGIT_5, KEY_DIGIT_6, KEY_DIGIT_7,
     KEY_DIGIT_8, KEY_DIGIT_9, KEY_COUNT

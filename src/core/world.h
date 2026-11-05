@@ -13,6 +13,7 @@
 #include "core/trig.h"
 #include "data/game_data.h"
 #include "data/mission_file.h"
+#include "core/campaign.h"
 #include "core/opponent.h"
 #include "core/orders.h"
 #include "core/production.h"
@@ -67,6 +68,8 @@ typedef struct World {
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
     bool worms_option;                /* 0x6b2378 */
     Opponent opponents[SIDE_COUNT];
+    Campaign campaign;
+    int message_text[32];             /* text.uib ids for MESSAGE_TEXT entries of the ring */
     SoundEvents sounds;
     OrderQueue orders;
     int order_latency;                /* 0x4ddca0 */
@@ -81,8 +84,12 @@ void world_voice(World *world, int side, int sound, bool unique, int interval, i
 /* Queue a message for the local side (voices of the audio milestone). */
 void world_announce(World *world, int side, GameMessage message);
 
+/* Queue a SHOWMESSAGE text id for the local side. */
+void world_announce_text(World *world, int text_id);
+
 /* Pop the oldest pending message, MESSAGE_NONE when there is none. */
 GameMessage world_next_message(World *world);
+int world_last_message_text(const World *world);   /* the text id of the message just popped */
 
 /* ActivateAI for a side (spec 9.1); the mission's record marks the computer sides. */
 void world_activate_opponent(World *world, int side);

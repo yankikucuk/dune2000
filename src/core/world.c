@@ -61,21 +61,42 @@ void world_voice(World *world, int side, int sound, bool unique, int interval, i
     sound_events_push(&world->sounds, &event);
 }
 
+static void push_message(World *world, GameMessage message, int text_id)
+{
+    if (world->message_count >= 32) return;
+    int slot = (world->message_head + world->message_count) % 32;
+    world->messages[slot] = message;
+    world->message_text[slot] = text_id;
+    world->message_count++;
+}
+
 void world_announce(World *world, int side, GameMessage message)
 {
     if (side != world->local_side) return;
-    if (world->message_count >= 32) return;
-    world->messages[(world->message_head + world->message_count) % 32] = message;
-    world->message_count++;
+    push_message(world, message, -1);
 }
+
+void world_announce_text(World *world, int text_id)
+{
+    push_message(world, MESSAGE_TEXT, text_id);
+}
+
+static int last_message_text = -1;
 
 GameMessage world_next_message(World *world)
 {
     if (world->message_count == 0) return MESSAGE_NONE;
     GameMessage message = world->messages[world->message_head];
+    last_message_text = world->message_text[world->message_head];
     world->message_head = (world->message_head + 1) % 32;
     world->message_count--;
     return message;
+}
+
+int world_last_message_text(const World *world)
+{
+    (void)world;
+    return last_message_text;
 }
 
 void world_place_buildings(World *world)
@@ -177,6 +198,7 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
     for (int i = 0; i < SIDE_COUNT; i++) {
         Side *side = &world->sides[i];
         if (mission != NULL) {
+            if (i == 0) campaign_load_mission(&world->campaign, mission);
             opponent_load_parameters(&world->opponents[i], mission);
             side->house = mission->house[i];
             side->tech_level = mission->tech_level[i];
@@ -285,7 +307,7 @@ void world_tick(World *world)
     for (int i = 0; i < SIDE_COUNT; i++) {
         if (world->opponents[i].active) opponent_tick(world, &world->opponents[i]);
     }
-    /* CheckEvents (3.7): campaign milestone */
+    campaign_check_events(world);
     specials_tick(world);
     orders_process(world);
     model_tick(world);
@@ -307,5 +329,4 @@ void world_tick(World *world)
         production_starport_tick(world, phase_side);
         delivery_tick(world, phase_side);
     }
-    /* elimination and win / lose (6.11) follow in the campaign milestone */
 }

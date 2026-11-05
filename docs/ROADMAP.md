@@ -48,6 +48,11 @@ platforms and passing tests.
    unit responses, music looping from `music/<stem>.aud` when present,
    SDL3 audio output; the core raises sound events only (spec 5). Music
    track rotation per house is left for the campaign flow.
-10. **Campaign flow**: missions, events, briefings, globe, score, saves
-    (spec 3, 6.9, 6.11, 11.6, 11.7).
+10. **Campaign flow** (core done): conditions and events of the mission
+    script, side status flags, the automatic outcome, the result banner
+    with the countdown, mission progression through the campaign table
+    (`--campaign A|H|O`), the mission's own tileset, saved games in the
+    port's format (F5 / F8 with `--save`). Left: the briefing and score
+    pages, the globe, menus and the widget engine (11.2, 11.3, 11.6),
+    high scores.
 11. Network play (deferred).

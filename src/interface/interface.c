@@ -642,6 +642,9 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
             map_view_clamp(&interface->view, &world->map);
         }
     }
+    if (input->pressed[KEY_RETURN] && (world->won || world->lost) && world->campaign.end_countdown <= 0) {
+        interface->continue_requested = true;
+    }
     if (input->pressed[KEY_ESCAPE]) {
         if (interface->cursor_mode != CURSOR_MODE_NORMAL) interface->cursor_mode = CURSOR_MODE_NORMAL;
         else interface->quit_requested = true;
@@ -759,9 +762,11 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
         for (int i = 3; i > 0; i--) {
             interface->message_log[i] = interface->message_log[i - 1];
             interface->message_age[i] = interface->message_age[i - 1];
+            interface->message_text_id[i] = interface->message_text_id[i - 1];
         }
         interface->message_log[0] = message;
         interface->message_age[0] = 0;
+        interface->message_text_id[0] = world_last_message_text(world);
     }
     for (int i = 0; i < 4; i++) interface->message_age[i]++;
 }

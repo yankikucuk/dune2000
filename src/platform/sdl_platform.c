@@ -58,6 +58,7 @@ static GameKey key_of(SDL_Scancode scancode)
     switch (scancode) {
     case SDL_SCANCODE_ESCAPE: return KEY_ESCAPE;
     case SDL_SCANCODE_HOME: return KEY_HOME;
+    case SDL_SCANCODE_RETURN: return KEY_RETURN;
     case SDL_SCANCODE_S: return KEY_S;
     case SDL_SCANCODE_A: return KEY_A;
     case SDL_SCANCODE_X: return KEY_X;
