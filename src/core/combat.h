@@ -1,0 +1,66 @@
+/* Combat (spec 8): weapon choice, range tests, target search, firing,
+   damage, deaths, cloaking. */
+#ifndef DUNE2000_CORE_COMBAT_H
+#define DUNE2000_CORE_COMBAT_H
+
+#include "core/objects.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct World;
+struct Side;
+
+typedef struct TargetSearch {
+    int x, y;              /* target pixel position */
+    uint16_t index;
+    uint8_t side;
+    ObjectKind kind;
+} TargetSearch;
+
+/* NewBestBullet (0x486c50): the bullet template to fire at the target. */
+int combat_best_bullet(struct World *world, int primary, int secondary, int64_t distance_squared,
+                       int target_side, uint16_t target_index, ObjectKind target_kind);
+
+/* 0x47f3d0: is (tx, ty) within `range` pixels of (x, y)? */
+bool combat_in_range(int x, int y, int tx, int ty, int range);
+
+/* CanUnitAttackTile (0x47f550) / the building range test (0x47f420). */
+bool unit_can_attack_tile(struct World *world, const GameObject *object, int tile_x, int tile_y, bool air_target);
+bool building_can_attack_tile(struct World *world, const GameObject *object, int tile_x, int tile_y, bool air_target);
+
+/* EnemyUnitInRange (0x4a14f0) and the building variant (0x4a1bd0):
+   spiral search around the pixel position; range 0 = the weapons' range. */
+bool combat_find_enemy_unit(struct World *world, int side, int x, int y, int range, int primary, int secondary,
+                            bool include_air, TargetSearch *out);
+bool combat_find_enemy_building(struct World *world, int side, int x, int y, int range, int primary, int secondary,
+                                TargetSearch *out);
+
+/* ShootTarget for units (0x47deb0) and buildings (0x47e330): turn, then
+   fire at the pixel target; target_kind 1 unit, 2 building, 0 tile. */
+void unit_shoot(struct World *world, struct Side *side, GameObject *object, int target_x, int target_y,
+                uint16_t target_index, int target_side, ObjectKind target_kind);
+void building_shoot(struct World *world, struct Side *side, GameObject *object, int target_x, int target_y,
+                    uint16_t target_index, int target_side, ObjectKind target_kind);
+
+/* GuardFire (0x47e760): fire at the current target or find one. True when
+   the unit is busy (reloading or fired). */
+bool unit_guard_fire(struct World *world, struct Side *side, GameObject *object);
+
+/* DamageTiles (0x485530): a hit at pixel (x, y) with the bullet's warhead. */
+void combat_damage_tiles(struct World *world, int x, int y, int bullet_type, int firer_side, uint16_t firer_index);
+
+/* Kill a unit (0x485030 with the counters of 0x487b30 / DamageTiles). */
+void unit_kill(struct World *world, int side, uint16_t index, int killer_side, uint16_t killer_index, int animation);
+
+/* Cloaking (0x487850) and the hidden test (0x487830). */
+void unit_cloak_tick(struct World *world, int side, Unit *unit, int x, int y);
+bool unit_is_hidden(const Unit *unit);
+
+/* 0x487ab0: a neutral side that is attacked becomes hostile. */
+void combat_neutral_becomes_hostile(struct World *world, int victim_side, int attacker_side);
+
+/* Crush check of the prologue (0x487c90): infantry under a hostile vehicle. */
+void combat_crush_check(struct World *world, struct Side *side, GameObject *object);
+
+#endif

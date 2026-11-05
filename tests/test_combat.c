@@ -1,0 +1,255 @@
+/* Combat (spec 8): weapon choice, target search, firing, damage, deaths,
+   turrets, homing missiles, crushing and cloaking. */
+#include "core/building.h"
+#include "core/combat.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { TANK = 0, INFANTRY = 1, FREMEN = 2, LAUNCHER = 3 };
+enum { GUN = 0, MISSILE = 1, SMALL_GUN = 2 };
+enum { TURRET = 0 };
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 4;
+    for (int i = 0; i < 4; i++) {
+        UnitTemplate *u = &t->units[i];
+        u->house_mask = 0xff;
+        u->hit_points = 100;
+        u->speed = 2 << 16;
+        u->primary_weapon = 0xff;
+        u->secondary_weapon = 0xff;
+        u->turret_element = -1;
+        u->factory_type = -1;
+        u->second_dependency = -1;
+        u->death_explosion = 0xff;
+        u->rate_of_fire = 10;
+        u->sight_range = 3;
+        u->muzzle_explosion = 0xff;
+        for (int f = 0; f < 32; f++) u->facing_frame[f] = (uint8_t)f;
+    }
+    t->units[TANK].primary_weapon = GUN;
+    t->units[TANK].crusher = 1;
+    t->units[TANK].armour_class = 2;
+    t->units[TANK].hit_points = 400;
+    t->units[INFANTRY].infantry = 1;
+    t->units[INFANTRY].primary_weapon = SMALL_GUN;
+    t->units[INFANTRY].armour_class = 0;
+    t->units[INFANTRY].speed = 1 << 16;
+    t->units[FREMEN].infantry = 1;
+    t->units[FREMEN].special_kind = KIND_FREMEN;
+    t->units[FREMEN].primary_weapon = SMALL_GUN;
+    t->units[LAUNCHER].primary_weapon = MISSILE;
+    t->units[LAUNCHER].armour_class = 2;
+    t->bullet_count = 3;
+    t->bullets[GUN].speed = 8 << 16;
+    t->bullets[GUN].damage = 60;
+    t->bullets[GUN].range = 5 * 32;
+    t->bullets[GUN].warhead = 0;
+    t->bullets[GUN].hit_explosion = -1;
+    t->bullets[MISSILE].speed = 4 << 16;
+    t->bullets[MISSILE].damage = 120;
+    t->bullets[MISSILE].range = 8 * 32;
+    t->bullets[MISSILE].warhead = 1;
+    t->bullets[MISSILE].flags = BULLET_HOMING;
+    t->bullets[MISSILE].hit_explosion = -1;
+    t->bullet_facing_frames[MISSILE] = 32;
+    t->bullets[SMALL_GUN].speed = 8 << 16;
+    t->bullets[SMALL_GUN].damage = 10;
+    t->bullets[SMALL_GUN].range = 3 * 32;
+    t->bullets[SMALL_GUN].hit_explosion = -1;
+    t->bullet_facing_frames[GUN] = 1;
+    t->bullet_facing_frames[SMALL_GUN] = 1;
+    t->building_count = 1;
+    BuildingTemplate *b = &t->buildings[TURRET];
+    b->hit_points = 500;
+    b->house_mask = 0xff;
+    b->kind = BUILDING_KIND_TURRET;
+    b->type_id = 8;
+    b->is_turret = 1;
+    b->primary_weapon = GUN;
+    b->secondary_weapon = 0xff;
+    b->rate_of_fire = 10;
+    b->footprint = 1;
+    b->solid_mask = 1;
+    b->height_px = 32;
+    b->width_px = 32;
+    b->armour_class = 1;
+    b->death_explosion = 0xff;
+    b->fires_without_power = 1;
+    b->prerequisite1 = -1;
+    b->prerequisite2 = -1;
+    b->initial_flags = BUILDING_SPECIAL_KIND;
+    for (int w = 0; w < 30; w++) {
+        for (int c = 0; c < 12; c++) data->armour.percent[w][c] = 100;
+        data->armour.radius[w] = 24;
+    }
+    data->armour.percent[0][2] = 50;      /* the gun does half damage to heavy armour */
+    data->armour.percent[1][0] = 10;      /* the missile is poor against infantry */
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    int offset = 0;
+    for (int r = 0; r < 8; r++) {
+        data->circles.offset[r] = offset;
+        int d = 2 * r + 1;
+        for (int row = 0; row < d; row++)
+            for (int col = 0; col < d; col++) {
+                int dx = col - r, dy = row - r;
+                data->circles.pixels[offset + row * d + col] = (dx * dx + dy * dy <= r * r) ? 0 : 0xff;
+            }
+        offset += d * d;
+    }
+    return data;
+}
+
+static World *make_world(GameData *data, int size)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 11);
+    world->map.width = size;
+    world->map.height = size;
+    for (int i = 0; i < size * size; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+        world->map.cells[i].shroud = SHROUD_INITIAL;
+    }
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    return world;
+}
+
+static void run(World *world, int ticks)
+{
+    for (int i = 0; i < ticks; i++) world_tick(world);
+}
+
+static void test_weapon_choice_and_range(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    uint16_t tank = unit_spawn(world, 0, TANK, 5, 5, 5, 5, 0, 0);
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 8, 5, 8, 5, 0, 0);
+    GameObject *tank_object = side_object(&world->sides[0], tank);
+    EXPECT(combat_in_range(0, 0, 3, 4, 5) && !combat_in_range(0, 0, 3, 4, 4));
+    EXPECT(unit_can_attack_tile(world, tank_object, 8, 5, false) && !unit_can_attack_tile(world, tank_object, 11, 5, false));
+    EXPECT(combat_best_bullet(world, GUN, MISSILE, 4 * 32 * 4 * 32, 1, foot, OBJECT_UNIT) == GUN);        /* in the gun's range the better value wins */
+    EXPECT(combat_best_bullet(world, GUN, MISSILE, 7 * 32 * 7 * 32, 1, foot, OBJECT_UNIT) == MISSILE);    /* out of the gun's range */
+    TargetSearch found;
+    EXPECT(combat_find_enemy_unit(world, 0, 5 * 32 + 16, 5 * 32 + 16, 0, GUN, 0xff, true, &found));
+    EXPECT(found.index == foot && found.side == 1 && found.kind == OBJECT_UNIT);
+    EXPECT(!combat_find_enemy_unit(world, 1, 20 * 32, 20 * 32, 0, SMALL_GUN, 0xff, true, &found));
+    world->diplomacy[0][1] = 0;    /* allies are not targets */
+    EXPECT(!combat_find_enemy_unit(world, 0, 5 * 32 + 16, 5 * 32 + 16, 0, GUN, 0xff, true, &found));
+    free(world);
+    free(data);
+}
+
+static void test_fire_and_damage(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    Side *attacker = &world->sides[0];
+    Side *victim = &world->sides[1];
+    uint16_t tank = unit_spawn(world, 0, TANK, 5, 5, 5, 5, 0, 0);
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 8, 5, 8, 5, 0, 0);
+    GameObject *tank_object = side_object(attacker, tank);
+    EXPECT(tank_object->as.unit.state == UNIT_STATE_IDLE);
+    int ticks = 0;
+    bool saw_bullet = false;
+    while (ticks < 400 && victim->lists[OBJECT_UNIT].count > 0) {
+        world_tick(world);
+        ticks++;
+        if (attacker->lists[OBJECT_BULLET].count > 0) saw_bullet = true;
+    }
+    EXPECT(saw_bullet && victim->lists[OBJECT_UNIT].count == 0 && ticks < 400);
+    EXPECT(victim->units_lost == 1 && victim->units_lost_per_template[INFANTRY] == 1 && attacker->enemy_units_destroyed == 1);
+    EXPECT(tank_object->as.unit.target_index == NO_OBJECT);
+    (void)foot;
+    /* half damage against heavy armour: a tank needs more hits */
+    uint16_t enemy_tank = unit_spawn(world, 1, TANK, 8, 7, 8, 7, 0, 0);
+    Unit *enemy = &side_object(victim, enemy_tank)->as.unit;
+    int hits = 0;
+    int32_t hp = enemy->hit_points;
+    for (int i = 0; i < 300 && enemy->state != UNIT_STATE_DYING; i++) {
+        world_tick(world);
+        if (enemy->hit_points < hp) {
+            EXPECT(hp - enemy->hit_points == 30);
+            hp = enemy->hit_points;
+            hits++;
+        }
+    }
+    EXPECT(hits >= 2);
+    free(world);
+    free(data);
+}
+
+static void test_turret(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    uint16_t turret = building_spawn(world, 0, TURRET, 10, 10, true, true, true);
+    EXPECT(turret != NO_OBJECT);
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 13, 10, 13, 10, 0, 0);
+    (void)foot;
+    run(world, 200);
+    EXPECT(world->sides[1].lists[OBJECT_UNIT].count == 0 && world->sides[0].enemy_units_destroyed == 1);
+    free(world);
+    free(data);
+}
+
+static void test_homing_missile(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    uint16_t launcher = unit_spawn(world, 0, LAUNCHER, 4, 4, 4, 4, 0, 0);
+    uint16_t target = unit_spawn(world, 1, TANK, 9, 4, 9, 4, 0, 0);
+    GameObject *target_object = side_object(&world->sides[1], target);
+    unit_order_move(world, &world->sides[1], target_object, 9, 12);    /* the target drives away */
+    unit_order_attack(world, &world->sides[0], side_object(&world->sides[0], launcher), 1, target, OBJECT_UNIT);
+    int ticks = 0;
+    while (ticks < 600 && target_object->as.unit.hit_points == 400) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(target_object->as.unit.hit_points == 400 - 120 && ticks < 600);
+    free(world);
+    free(data);
+}
+
+static void test_crush_and_cloak(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 6, 6, 6, 6, 0, 0);
+    uint16_t tank = unit_spawn(world, 0, TANK, 4, 6, 4, 6, 0, 0);
+    data->templates.units[TANK].primary_weapon = 0xff;    /* only the tracks hurt */
+    unit_order_move(world, &world->sides[0], side_object(&world->sides[0], tank), 8, 6);
+    run(world, 200);
+    EXPECT(world->sides[1].lists[OBJECT_UNIT].count == 0 && world->sides[1].units_lost == 1);
+    (void)foot;
+    uint16_t fremen = unit_spawn(world, 1, FREMEN, 12, 12, 12, 12, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], fremen)->as.unit;
+    EXPECT(unit->flags & UNIT_CAN_CLOAK);
+    run(world, 60);
+    EXPECT(unit_is_hidden(unit));
+    unit_spawn(world, 0, INFANTRY, 13, 12, 13, 12, 0, 0);     /* an enemy next door */
+    run(world, 30);
+    EXPECT(!(unit->flags & UNIT_HIDDEN));
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_weapon_choice_and_range();
+    test_fire_and_damage();
+    test_turret();
+    test_homing_missile();
+    test_crush_and_cloak();
+    return 0;
+}

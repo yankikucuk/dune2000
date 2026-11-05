@@ -1,9 +1,12 @@
 #include "core/bullet.h"
+#include "core/combat.h"
 #include "core/explosion.h"
 #include "core/shroud.h"
+#include "core/unit.h"
 #include "core/world.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 #define MAX_BULLET_TYPES 64
 #define DEFAULT_HEIGHT (6 << 16)
@@ -107,18 +110,73 @@ static void seed_spice(World *world, int tile_x, int tile_y)
     radar_set_pixel(&world->radar, map, tile_x, tile_y);
 }
 
+static bool outside_map(const World *world, const Bullet *bullet);
+
 static void land(World *world, Side *side, Bullet *bullet)
 {
     const Templates *templates = &world->data->templates;
     if (bullet->type == templates->special_ids[SPECIAL_ID_SPICE_BULLET]) {
         seed_spice(world, bullet->target_x / TILE_PIXELS, bullet->target_y / TILE_PIXELS);
     }
-    /* DamageTiles (spec 8.4) is applied here by the combat milestone. */
+    combat_damage_tiles(world, bullet->target_x, bullet->target_y, bullet->type, side->index, bullet->firer_index);
     int hit = templates->bullets[bullet->type].hit_explosion;
     if (hit >= 0) {
         explosion_spawn(world, side->index, hit, (int32_t)bullet->target_x << 16, (int32_t)bullet->target_y << 16,
                         bullet->height, 0, 0, 0, 0);
     }
+}
+
+/* Homing missiles (spec 8.5 step 4): follow the target, turn by a facing
+   allowance that shrinks with the distance, hit on the target's 8-pixel block. */
+static bool homing_tick(World *world, Side *side, Bullet *bullet)
+{
+    int32_t frames = world->data->templates.bullet_facing_frames[bullet->type];
+    if (frames <= 0) frames = 1;
+    int32_t target_altitude = 0;
+    if (bullet->target_index != NO_OBJECT && bullet->target_side < SIDE_COUNT) {
+        GameObject *target = side_object(&world->sides[bullet->target_side], bullet->target_index);
+        if (target->kind == OBJECT_UNIT && target->as.unit.state != UNIT_STATE_DYING) {
+            bullet->target_x = (uint16_t)(target->as.unit.x >> 16);
+            bullet->target_y = (uint16_t)(target->as.unit.y >> 16);
+            target_altitude = target->as.unit.altitude;
+        } else {
+            bullet->target_index = NO_OBJECT;
+        }
+    }
+    int x = bullet->x >> 16, y = bullet->y >> 16;
+    int dx = (bullet->target_x - x) / TILE_PIXELS, dy = (bullet->target_y - y) / TILE_PIXELS;
+    int distance = dx * dx + dy * dy;
+    int allowance = distance > 16 ? 1 : distance > 14 ? 2 : distance > 12 ? 3 : distance > 10 ? 4 : distance > 8 ? 6 : distance > 6 ? 8 : 32;
+    int wanted = (trig_angle(x - bullet->target_x, bullet->target_y - y) * frames / 4096) % frames;
+    int current = bullet->facing % frames;
+    int diff = ((wanted - current) % frames + frames) % frames;
+    if (diff > frames / 2) diff -= frames;
+    if (abs(diff) == frames / 2 && current == bullet->previous_facing) {
+        bullet->steps = 1;    /* a 180 degree flip */
+    }
+    if (diff > allowance) diff = allowance;
+    if (diff < -allowance) diff = -allowance;
+    bullet->previous_facing = bullet->facing;
+    bullet->facing = (uint8_t)(((current + diff) % frames + frames) % frames);
+    bullet->frame = bullet->facing;
+    int facing32 = bullet->facing * 32 / frames;
+    int radius = (bullet->speed >> 11) & 511;
+    bullet->x += world->trig.sine[facing32 & 31][radius];
+    bullet->y -= world->trig.cosine[facing32 & 31][radius];
+    int32_t climb = (target_altitude - bullet->height) / 2;
+    if (climb > 2 << 16) climb = 2 << 16;
+    if (climb < -(2 << 16)) climb = -(2 << 16);
+    bullet->height += climb;
+    bool arrived = bullet->steps <= 0
+                || (((bullet->x >> 16) >> 3) == (bullet->target_x >> 3) && ((bullet->y >> 16) >> 3) == (bullet->target_y >> 3));
+    bullet->steps--;
+    if (arrived) {
+        bullet->target_x = (uint16_t)(bullet->x >> 16);
+        bullet->target_y = (uint16_t)(bullet->y >> 16);
+        land(world, side, bullet);
+        return false;
+    }
+    return !outside_map(world, bullet);
 }
 
 static bool outside_map(const World *world, const Bullet *bullet)
@@ -160,8 +218,12 @@ bool bullet_tick(World *world, Side *side, GameObject *object)
     if (bullet->flags & BULLET_TRAIL) {
         explosion_spawn(world, side->index, template->trail_explosion, bullet->x, bullet->y, bullet->height, 0, 0, 0, 0);
     }
-    /* Homing (flag bit 5) follows its target in the combat milestone; until
-       then homing bullets fly straight to the target point. */
+    if ((bullet->flags & BULLET_SOUND) && bullet->steps * 2 < ((int64_t)template->range << 16) / (bullet->speed > 0 ? bullet->speed : 1)) {
+        combat_damage_tiles(world, bullet->x >> 16, bullet->y >> 16, bullet->type, side->index, bullet->firer_index);
+    }
+    if (bullet->flags & BULLET_HOMING) {
+        return homing_tick(world, side, bullet);
+    }
     if (bullet->flags & BULLET_SPINS) {
         int32_t frames = world->data->templates.bullet_facing_frames[bullet->type];
         bullet->frame = (uint8_t)(frames > 0 ? (bullet->frame + 1) % frames : 0);

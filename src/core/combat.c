@@ -1,0 +1,667 @@
+#include "core/combat.h"
+#include "core/building.h"
+#include "core/bullet.h"
+#include "core/explosion.h"
+#include "core/movement.h"
+#include "core/production.h"
+#include "core/shroud.h"
+#include "core/unit.h"
+#include "core/world.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+#define NO_WEAPON 0xff
+#define CLOAK_TRANSITION 22
+#define STATE_SELF_DESTRUCT 31
+#define STATE_THUMPER 32
+#define OCCUPANCY_MASK 0x3e8u
+#define INFANTRY_SLOT_MASK 0x3e0u
+
+static const Templates *templates_of(const World *world)
+{
+    return &world->data->templates;
+}
+
+static const UnitTemplate *unit_template(const World *world, const Unit *unit)
+{
+    return &templates_of(world)->units[unit->template_index];
+}
+
+static GameObject *object_of(World *world, int side, uint16_t index)
+{
+    if (side < 0 || side >= SIDE_COUNT || index >= SIDE_POOL_SIZE) return NULL;
+    return side_object(&world->sides[side], index);
+}
+
+bool combat_in_range(int x, int y, int tx, int ty, int range)
+{
+    int64_t dx = tx - x, dy = ty - y;
+    return (int64_t)range * range >= dx * dx + dy * dy;
+}
+
+static int weapon_range(const World *world, int weapon)
+{
+    return weapon == NO_WEAPON ? 0 : templates_of(world)->bullets[weapon].range;
+}
+
+static bool weapon_anti_air(const World *world, int weapon)
+{
+    return weapon != NO_WEAPON && templates_of(world)->bullets[weapon].anti_air != 0;
+}
+
+/* The range to test with (CanUnitAttackTile / 0x47f420): the larger
+   range, or for an air target the larger anti-air range. */
+static bool effective_range(const World *world, int primary, int secondary, bool air_target, int *range)
+{
+    if (primary == NO_WEAPON) return false;
+    int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+    if (!air_target) {
+        *range = r1 > r2 ? r1 : r2;
+        return true;
+    }
+    bool aa1 = weapon_anti_air(world, primary), aa2 = weapon_anti_air(world, secondary);
+    if (!aa1 && !aa2) return false;
+    if (aa1 && aa2) *range = r1 > r2 ? r1 : r2;
+    else *range = aa1 ? r1 : r2;
+    return true;
+}
+
+bool unit_can_attack_tile(World *world, const GameObject *object, int tile_x, int tile_y, bool air_target)
+{
+    const Unit *unit = &object->as.unit;
+    const UnitTemplate *template = unit_template(world, unit);
+    int range;
+    if (!effective_range(world, template->primary_weapon, template->secondary_weapon, air_target, &range)) return false;
+    return combat_in_range(unit->tile_x * TILE_PIXELS + 16, unit->tile_y * TILE_PIXELS + 16,
+                           tile_x * TILE_PIXELS + 16, tile_y * TILE_PIXELS + 16, range);
+}
+
+bool building_can_attack_tile(World *world, const GameObject *object, int tile_x, int tile_y, bool air_target)
+{
+    const Building *building = &object->as.building;
+    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
+    int range;
+    if (!effective_range(world, template->primary_weapon, template->secondary_weapon, air_target, &range)) return false;
+    int x = (building->x >> 16) + 16;
+    int y = (building->y >> 16) - template->height_px + 16;
+    return combat_in_range(x, y, tile_x * TILE_PIXELS + 16, tile_y * TILE_PIXELS + 16, range);
+}
+
+int combat_best_bullet(World *world, int primary, int secondary, int64_t distance_squared, int target_side,
+                       uint16_t target_index, ObjectKind target_kind)
+{
+    const Templates *templates = templates_of(world);
+    if (primary == NO_WEAPON) return secondary;    /* "no primary weapon" */
+    if (secondary == NO_WEAPON) return primary;
+    int armour = 0;
+    bool air = false;
+    GameObject *target = object_of(world, target_side, target_index);
+    if (target != NULL && target_kind == OBJECT_UNIT && target->kind == OBJECT_UNIT) {
+        armour = unit_template(world, &target->as.unit)->armour_class;
+        air = (target->as.unit.flags & UNIT_AIR) != 0;
+    } else if (target != NULL && target_kind == OBJECT_BUILDING && target->kind == OBJECT_BUILDING) {
+        armour = templates->buildings[target->as.building.template_index].armour_class;
+    }
+    if (air) {
+        if (weapon_anti_air(world, primary)) return primary;
+        if (weapon_anti_air(world, secondary)) return secondary;
+        return primary;    /* "Trying to shoot air unit with no AA weapon" */
+    }
+    int short_weapon = weapon_range(world, primary) <= weapon_range(world, secondary) ? primary : secondary;
+    int long_weapon = short_weapon == primary ? secondary : primary;
+    int64_t short_range = weapon_range(world, short_weapon);
+    if (short_range * short_range >= distance_squared) {
+        const ArmourTable *armour_table = &world->data->armour;
+        int64_t value_primary = (int64_t)armour_table->percent[templates->bullets[primary].warhead][armour] * templates->bullets[primary].damage;
+        int64_t value_secondary = (int64_t)armour_table->percent[templates->bullets[secondary].warhead][armour] * templates->bullets[secondary].damage;
+        return value_primary >= value_secondary ? primary : secondary;
+    }
+    return long_weapon;
+}
+
+/* ---- target search ---- */
+
+static GameObject *unit_on_tile(World *world, int side, int x, int y)
+{
+    Side *owner = &world->sides[side];
+    for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
+        GameObject *object = side_object(owner, i);
+        const Unit *unit = &object->as.unit;
+        if (unit->flags & UNIT_AIR) continue;
+        if ((unit->tile_x == x && unit->tile_y == y) || (unit->next_tile_x == x && unit->next_tile_y == y)) return object;
+    }
+    return NULL;
+}
+
+/* Square spiral around a tile (tables 0x4e710c..): the callback returns true to stop. */
+typedef bool (*SpiralVisitor)(World *world, int x, int y, void *context);
+
+static bool spiral_search(World *world, int centre_x, int centre_y, int rings, SpiralVisitor visit, void *context)
+{
+    static const int DX[4] = {-1, 0, 1, 0};
+    static const int DY[4] = {0, 1, 0, -1};
+    static const int LEG_GROWTH[4] = {0, 1, 0, 1};
+    int x = centre_x, y = centre_y;
+    if (visit(world, x, y, context)) return true;
+    int leg = 1, direction = 0;
+    for (int ring = 0; ring < rings; ring++) {
+        for (int step = 0; step < leg; step++) {
+            x += DX[direction];
+            y += DY[direction];
+            if (map_contains(&world->map, x, y) && visit(world, x, y, context)) return true;
+        }
+        leg += LEG_GROWTH[direction];
+        direction = (direction + 1) & 3;
+    }
+    return false;
+}
+
+typedef struct UnitSearch {
+    int side;
+    int x, y;
+    int range;
+    bool air;
+    bool air_capable;
+    TargetSearch *out;
+} UnitSearch;
+
+static bool visit_ground_unit(World *world, int x, int y, void *context)
+{
+    UnitSearch *search = context;
+    const MapCell *cell = map_cell(&world->map, x, y);
+    if (!(cell->flags & OCCUPANCY_MASK)) return false;
+    int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
+    if (world->diplomacy[search->side][occupant] != 1) return false;
+    GameObject *object = unit_on_tile(world, occupant, x, y);
+    if (object == NULL || object->as.unit.state == UNIT_STATE_DYING) return false;
+    if (unit_is_hidden(&object->as.unit)) return false;
+    int px = x * TILE_PIXELS + 16, py = y * TILE_PIXELS + 16;
+    if (!combat_in_range(search->x, search->y, px, py, search->range)) return false;
+    search->out->x = object->as.unit.x >> 16;
+    search->out->y = object->as.unit.y >> 16;
+    search->out->index = object->index;
+    search->out->side = (uint8_t)occupant;
+    search->out->kind = OBJECT_UNIT;
+    return true;
+}
+
+static bool visit_air_unit(World *world, int x, int y, void *context)
+{
+    UnitSearch *search = context;
+    const MapCell *cell = map_cell(&world->map, x, y);
+    if (!(cell->flags & CELL_DEATH_MARK)) return false;
+    const Templates *templates = templates_of(world);
+    int frigate = templates->special_ids[14];
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        if (world->diplomacy[search->side][s] != 1) continue;
+        Side *owner = &world->sides[s];
+        for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
+            const Unit *unit = &side_object(owner, i)->as.unit;
+            if (!(unit->flags & UNIT_AIR) || unit->template_index == frigate) continue;
+            if (!((unit->next_tile_x == x || unit->tile_x == x) && (unit->next_tile_y == y || unit->tile_y == y))) continue;
+            if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, search->range)) continue;
+            search->out->x = unit->x >> 16;
+            search->out->y = unit->y >> 16;
+            search->out->index = i;
+            search->out->side = (uint8_t)s;
+            search->out->kind = OBJECT_UNIT;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool combat_find_enemy_unit(World *world, int side, int x, int y, int range, int primary, int secondary,
+                            bool include_air, TargetSearch *out)
+{
+    out->index = NO_OBJECT;
+    if (primary == NO_WEAPON && range == 0) return false;
+    UnitSearch search = {side, x, y, range, false, false, out};
+    if (range == 0) {
+        int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+        search.range = r1 > r2 ? r1 : r2;
+    }
+    int rings = (2 * search.range / TILE_PIXELS + 2) * 2;
+    if (spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, rings, visit_ground_unit, &search)) return true;
+    if (!include_air) return false;
+    bool aa1 = weapon_anti_air(world, primary), aa2 = weapon_anti_air(world, secondary);
+    if (!aa1 && !aa2) return false;
+    int r1 = aa1 ? weapon_range(world, primary) : 0, r2 = aa2 ? weapon_range(world, secondary) : 0;
+    search.range = r1 > r2 ? r1 : r2;
+    rings = (2 * search.range / TILE_PIXELS + 2) * 2;
+    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, rings, visit_air_unit, &search);
+}
+
+static bool visit_building(World *world, int x, int y, void *context)
+{
+    UnitSearch *search = context;
+    const MapCell *cell = map_cell(&world->map, x, y);
+    if (!(cell->flags & CELL_BUILDING)) return false;
+    int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
+    if (world->diplomacy[search->side][occupant] != 1) return false;
+    int owner;
+    GameObject *object = building_on_cell(world, x, y, &owner);
+    if (object == NULL || object->as.building.state == BUILDING_STATE_DYING) return false;
+    if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, search->range)) return false;
+    search->out->x = x * TILE_PIXELS + 16;
+    search->out->y = y * TILE_PIXELS + 16;
+    search->out->index = object->index;
+    search->out->side = (uint8_t)owner;
+    search->out->kind = OBJECT_BUILDING;
+    return true;
+}
+
+bool combat_find_enemy_building(World *world, int side, int x, int y, int range, int primary, int secondary,
+                                TargetSearch *out)
+{
+    out->index = NO_OBJECT;
+    if (primary == NO_WEAPON && range == 0) return false;
+    UnitSearch search = {side, x, y, range, false, false, out};
+    if (range == 0) {
+        int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+        search.range = r1 > r2 ? r1 : r2;
+    }
+    int rings = (2 * search.range / TILE_PIXELS + 2) * 2;
+    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, rings, visit_building, &search);
+}
+
+/* ---- firing ---- */
+
+static void fire(World *world, Side *side, int firer_index, int facing, int muzzle_radius_class, int muzzle_explosion,
+                 int x, int y, int primary, int secondary, int target_x, int target_y, uint16_t target_index,
+                 int target_side, ObjectKind target_kind, bool link_facing)
+{
+    const Templates *templates = templates_of(world);
+    if (muzzle_explosion != 0xff) {
+        int radius = (muzzle_radius_class * 32) & 511;
+        int32_t dx = world->trig.sine[facing & 31][radius];
+        int32_t dy = -world->trig.cosine[facing & 31][radius];
+        uint16_t flash = explosion_spawn(world, side->index, muzzle_explosion, (x << 16) + dx, (y << 16) + dy, 0, 0, 0, 0, 0);
+        if (flash != NO_OBJECT && link_facing) {
+            side_object(side, flash)->as.explosion.linked_facing = (uint8_t)facing;
+        }
+    }
+    int64_t ddx = target_x - x, ddy = target_y - y;
+    int bullet = combat_best_bullet(world, primary, secondary, ddx * ddx + ddy * ddy, target_side, target_index, target_kind);
+    if (bullet == NO_WEAPON) return;
+    int distance = (int)sqrt((double)(ddx * ddx + ddy * ddy));
+    int spread = (distance >> 5) << 2;
+    if (spread > 0) {
+        target_x += rng_next(&world->rng) % (2 * spread) - spread;
+        target_y += rng_next(&world->rng) % (2 * spread) - spread;
+    }
+    /* the fire sound (bullet +0x0c) plays at the tile in the audio milestone */
+    if (side->index == world->local_side) {
+        shroud_reveal_circle(&world->map, &world->data->circles, x / TILE_PIXELS, y / TILE_PIXELS, 2, &world->radar);
+    }
+    uint16_t bullet_target = target_kind == OBJECT_UNIT ? target_index : NO_OBJECT;
+    int bullet_target_side = target_kind == OBJECT_UNIT ? target_side : NO_SIDE;
+    bullet_spawn(world, side->index, bullet, 0, (uint16_t)firer_index, x, y, target_x, target_y, bullet_target, bullet_target_side);
+    (void)templates;
+}
+
+void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,
+                int target_side, ObjectKind target_kind)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = unit_template(world, unit);
+    if (template->primary_weapon == NO_WEAPON) return;
+    int x = unit->x >> 16, y = unit->y >> 16;
+    int wanted = facing_towards(x, y, target_x, target_y);
+    int current = template->has_turret ? unit->turret_facing : unit->facing;
+    if (current != wanted) {
+        if (template->has_turret) {
+            unit_turn_turret(world, unit, wanted);
+            if (unit->flags & UNIT_TURRET_LOCKED) {
+                unit->body_turn_countdown = 0;
+                unit_turn_body(world, unit, wanted);
+            }
+        } else {
+            unit_turn_body(world, unit, wanted);
+        }
+        return;
+    }
+    if (unit_is_hidden(unit)) {
+        unit->flags &= ~(uint32_t)UNIT_HIDDEN;      /* decloak to fire (0x487800) */
+        unit->cloak_timer = CLOAK_TRANSITION;
+        return;
+    }
+    fire(world, side, object->index, wanted, template->muzzle_distance, template->muzzle_explosion, x, y,
+         template->primary_weapon, template->secondary_weapon, target_x, target_y, target_index, target_side,
+         target_kind, true);
+    unit->flags |= UNIT_FIRED;
+    unit->reload_countdown = template->rate_of_fire;
+    unit->ticks_since_shot = 0;
+    if (template->infantry) unit_set_animation(world, unit, ANIMATION_FIRE);
+}
+
+void building_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,
+                    int target_side, ObjectKind target_kind)
+{
+    Building *building = &object->as.building;
+    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
+    if (template->primary_weapon == NO_WEAPON) return;
+    if (side->power_ratio < 100 && !template->fires_without_power) return;
+    int x = (building->x >> 16) + template->exit_x + template->width_px / 2;
+    int y = (building->y >> 16) - template->height_px + template->exit_y;
+    int wanted = facing_towards(x, y, target_x, target_y);
+    if (building->turret_facing != wanted) {
+        if (building->turret_turn_countdown > 0) {
+            building->turret_turn_countdown--;
+            return;
+        }
+        int diff = abs(building->turret_facing - wanted);
+        int next = diff < 16 ? (building->turret_facing > wanted ? building->turret_facing - 1 : building->turret_facing + 1)
+                             : (building->turret_facing > wanted ? building->turret_facing + 1 : building->turret_facing - 1);
+        building->turret_facing = (uint8_t)((next + 32) & 31);
+        building->turret_turn_countdown = template->turret_turn_delay;
+        return;
+    }
+    fire(world, side, object->index, wanted, 0, template->muzzle_explosion, x, y, template->primary_weapon,
+         template->secondary_weapon, target_x, target_y, target_index, target_side, target_kind, false);
+    building->reload_countdown = template->rate_of_fire;
+}
+
+bool unit_guard_fire(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = unit_template(world, unit);
+    if (unit->reload_countdown > 0) return true;
+    if (template->primary_weapon == NO_WEAPON && template->secondary_weapon == NO_WEAPON) return false;
+    if (unit->target_index != NO_OBJECT && unit->target_side != side->index) {
+        GameObject *target = object_of(world, unit->target_side, unit->target_index);
+        if (target != NULL && target->kind == OBJECT_UNIT) {
+            int tx = target->as.unit.x >> 16, ty = target->as.unit.y >> 16;
+            if (unit_can_attack_tile(world, object, tx / TILE_PIXELS, ty / TILE_PIXELS, (target->as.unit.flags & UNIT_AIR) != 0)) {
+                unit_shoot(world, side, object, tx, ty, unit->target_index, unit->target_side, OBJECT_UNIT);
+                return true;
+            }
+        } else if (target != NULL && target->kind == OBJECT_BUILDING
+                   && templates_of(world)->buildings[target->as.building.template_index].kind == BUILDING_KIND_TURRET) {
+            int tx = target->as.building.origin_x, ty = target->as.building.origin_y;
+            if (unit_can_attack_tile(world, object, tx, ty, false)) {
+                unit_shoot(world, side, object, tx * TILE_PIXELS + 16, ty * TILE_PIXELS + 16, unit->target_index,
+                           unit->target_side, OBJECT_BUILDING);
+                return true;
+            }
+        }
+    }
+    TargetSearch found;
+    int x = unit->x >> 16, y = unit->y >> 16;
+    if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true, &found)) {
+        unit->target_side = found.side;
+        unit->target_index = found.index;
+        GameObject *target = object_of(world, found.side, found.index);
+        if (target != NULL && unit_template(world, &target->as.unit)->special_kind == KIND_SANDWORM) {
+            for (int s = 0; s < SIDE_COUNT; s++) {
+                if (s != found.side && unit_on_tile(world, s, found.x / TILE_PIXELS, found.y / TILE_PIXELS) != NULL) return true;
+            }
+        }
+        unit_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_UNIT);
+        return true;
+    }
+    if (combat_find_enemy_building(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, &found)) {
+        unit->target_side = found.side;
+        unit->target_index = found.index;
+        unit_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_BUILDING);
+        return true;
+    }
+    return false;
+}
+
+/* ---- deaths ---- */
+
+void combat_neutral_becomes_hostile(World *world, int victim_side, int attacker_side)
+{
+    if (world->diplomacy[victim_side][attacker_side] == 2) {
+        world->diplomacy[victim_side][attacker_side] = 1;
+        world->diplomacy[attacker_side][victim_side] = 1;
+    }
+}
+
+void unit_kill(World *world, int side_index, uint16_t index, int killer_side, uint16_t killer_index, int animation)
+{
+    Side *side = &world->sides[side_index];
+    GameObject *object = side_object(side, index);
+    Unit *unit = &object->as.unit;
+    if (object->kind != OBJECT_UNIT || unit->state == UNIT_STATE_DYING) return;
+    const UnitTemplate *template = unit_template(world, unit);
+    unit->attacker_side = (uint8_t)killer_side;
+    unit->attacker_index = killer_index;
+    side->units_lost++;
+    side->units_lost_per_template[unit->template_index]++;
+    if (killer_side >= 0 && killer_side < SIDE_COUNT && killer_side != side_index) {
+        world->sides[killer_side].enemy_units_destroyed++;
+        combat_neutral_becomes_hostile(world, side_index, killer_side);
+    }
+    if (side_index == world->local_side) {
+        world_announce(world, side_index, MESSAGE_UNIT_LOST);
+    }
+    if ((unit->flags & (UNIT_CARRIED | UNIT_AIR)) == (UNIT_CARRIED | UNIT_AIR) && template->special_kind == KIND_CARRYALL
+        && unit->target_index != NO_OBJECT) {
+        unit_kill(world, side_index, unit->target_index, killer_side, killer_index, animation);   /* the cargo dies too */
+    }
+    if (template->death_explosion != 0xff) {
+        explosion_spawn(world, side_index, template->death_explosion, unit->x, unit->y, unit->altitude,
+                        (unit->flags & UNIT_AIR) ? EXPLOSION_MOVES : 0, 0, 0, 0);
+    }
+    if (template->infantry) {
+        unit_set_animation(world, unit, animation);
+    }
+    unit->flags |= UNIT_CONSUMED;
+    unit->selected = 0;
+    unit->state = UNIT_STATE_DYING;    /* forced, as 0x4863a0 */
+    unit->previous_state = 1;
+    unit->waypoint_count = 0;
+}
+
+/* ---- damage ---- */
+
+static void damage_building(World *world, int victim_side, GameObject *object, int32_t damage, int firer_side,
+                            uint16_t firer_index)
+{
+    Side *side = &world->sides[victim_side];
+    Building *building = &object->as.building;
+    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
+    if (building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION)) return;
+    if (firer_side != victim_side) {
+        building->flags |= BUILDING_AGE_RESET;
+        world_announce(world, victim_side, MESSAGE_UNDER_ATTACK);
+    }
+    if (damage >= building->hit_points && building->death_countdown == 0) {
+        if (template->kind != BUILDING_KIND_WALL) world_announce(world, victim_side, MESSAGE_BUILDING_LOST);
+        if (firer_side >= 0 && firer_side != victim_side) {
+            combat_neutral_becomes_hostile(world, victim_side, firer_side);
+            world->sides[firer_side].enemy_buildings_destroyed++;
+        }
+        building->attacker_side = (uint8_t)firer_side;
+        building->attacker_index = firer_index;
+        side->buildings_lost++;
+        building_destroy(world, victim_side, object->index, false);
+        return;
+    }
+    building->hit_points -= damage;
+    if (building->hit_points < 0) building->hit_points = 0;
+    if (building->hit_points < template->hit_points / 2 && (template->initial_flags & BUILDING_REAL)) {
+        building->smoke_timer = (uint8_t)((rng_next(&world->rng) & 0x7f) + 0x40);
+        building->smoke_emitters |= (uint32_t)rng_next(&world->rng);
+    }
+    building->attacker_side = (uint8_t)firer_side;
+    building->attacker_index = firer_index;
+}
+
+static void damage_unit(World *world, int victim_side, GameObject *object, int32_t damage, int warhead, int firer_side,
+                        uint16_t firer_index)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = unit_template(world, unit);
+    unit->flags |= UNIT_JUST_HIT;
+    unit->ticks_since_hit = 0;
+    if (damage >= unit->hit_points) {
+        if (victim_side == world->local_side && unit_template(world, unit)->special_kind == KIND_HARVESTER
+            && !(unit->flags & UNIT_SUPPRESS_HARVATTACK)) {
+            world_announce(world, victim_side, MESSAGE_HARVESTER_ATTACKED);
+        }
+        int animation = ANIMATION_DEATH_FIRST + world->data->armour.infantry_death[warhead];
+        unit_kill(world, victim_side, object->index, firer_side, firer_index, animation);
+        return;
+    }
+    unit->hit_points -= damage;
+    if (!template->infantry && unit->hit_points < template->hit_points / 2) {
+        unit->smoke_timer = (uint8_t)(rng_next(&world->rng) & 0x7f);
+    }
+    unit->attacker_side = (uint8_t)firer_side;
+    unit->attacker_index = firer_index;
+    if (firer_side >= 0 && firer_side != victim_side) combat_neutral_becomes_hostile(world, victim_side, firer_side);
+}
+
+void combat_damage_tiles(World *world, int x, int y, int bullet_type, int firer_side, uint16_t firer_index)
+{
+    const Templates *templates = templates_of(world);
+    if (bullet_type < 0 || bullet_type >= MAX_BULLET_TEMPLATES) return;    /* "Invalid bulletType" */
+    const BulletTemplate *bullet = &templates->bullets[bullet_type];
+    int warhead = bullet->warhead;
+    if (warhead >= 30) warhead = 0;
+    int radius = world->data->armour.radius[warhead];
+    const ArmourTable *armour = &world->data->armour;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        if (!side->active) continue;
+        uint16_t next;
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = next) {
+            GameObject *object = side_object(side, i);
+            next = object->next;
+            const Building *building = &object->as.building;
+            if (building->state == BUILDING_STATE_DYING) continue;
+            const BuildingTemplate *template = &templates->buildings[building->template_index];
+            int left = building->x >> 16, top = (building->y >> 16) - template->height_px;
+            int right = left + template->width_px, bottom = building->y >> 16;
+            if (x < left - radius || x > right + radius || y < top - radius || y > bottom + radius) continue;
+            int32_t damage = (int32_t)((double)bullet->damage * armour->percent[warhead][template->armour_class] / 100.0);
+            damage_building(world, s, object, damage, firer_side, firer_index);
+        }
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = next) {
+            GameObject *object = side_object(side, i);
+            next = object->next;
+            Unit *unit = &object->as.unit;
+            if (unit->state == UNIT_STATE_DYING || unit->state == UNIT_STATE_ENTER_BUILDING || unit->state == UNIT_STATE_MOVE_TO_TILE) continue;
+            if ((unit->flags & UNIT_AIR) && !bullet->anti_air) continue;
+            if (unit->flags & (UNIT_CARRIED | UNIT_DELIVERY_CARRIER)) continue;
+            if (abs((unit->x >> 16) - x) >= radius || abs((unit->y >> 16) - y) >= radius) continue;
+            const UnitTemplate *template = unit_template(world, unit);
+            int32_t damage = (int32_t)((double)bullet->damage * armour->percent[warhead][template->armour_class] / 100.0);
+            damage_unit(world, s, object, damage, warhead, firer_side, firer_index);
+        }
+    }
+    /* concrete damage (0x485ece) on the hit cell */
+    int tile_x = x / TILE_PIXELS, tile_y = y / TILE_PIXELS;
+    if (map_contains(&world->map, tile_x, tile_y)) {
+        MapCell *cell = map_cell(&world->map, tile_x, tile_y);
+        if ((cell->flags & CELL_CONCRETE) && !(cell->flags & CELL_BUILDING) && map_spice_level(cell) == 0) {
+            int wear = bullet->damage * armour->percent[warhead][1] / 1000;
+            int total = cell->concrete_damage + wear;
+            cell->concrete_damage = (uint8_t)(total > 255 ? 255 : total);
+            if (cell->concrete_damage > 16) {
+                cell->flags &= ~(uint32_t)(CELL_CONCRETE | CELL_BUILD_ON);
+                cell->tile = (uint16_t)(48 + (rng_next(&world->rng) & 3));
+            }
+        }
+    }
+}
+
+/* ---- cloaking ---- */
+
+bool unit_is_hidden(const Unit *unit)
+{
+    if (!(unit->flags & UNIT_CAN_CLOAK)) return false;
+    if (unit->flags & UNIT_HIDDEN) return true;
+    return unit->cloak_timer > 1;
+}
+
+/* 0x487990: a hostile unit or armed building within the 3 x 3 neighbourhood. */
+static bool enemy_nearby(World *world, int x, int y, int side)
+{
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int cx = x + dx, cy = y + dy;
+            if (!map_contains(&world->map, cx, cy)) continue;
+            const MapCell *cell = map_cell(&world->map, cx, cy);
+            int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
+            if (occupant == side) continue;
+            if (cell->flags & INFANTRY_SLOT_MASK) return true;
+            if (cell->flags & CELL_VEHICLE_OR_BUILDING) {
+                if (!(cell->flags & CELL_BUILDING)) return true;
+                int owner;
+                GameObject *building = building_on_cell(world, cx, cy, &owner);
+                if (building != NULL
+                    && templates_of(world)->buildings[building->as.building.template_index].primary_weapon != NO_WEAPON) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void unit_cloak_tick(World *world, int side, Unit *unit, int x, int y)
+{
+    if (!(unit->flags & UNIT_CAN_CLOAK) && unit->cloak_timer == 0) {
+        unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+        return;
+    }
+    if ((unit->flags & UNIT_HIDDEN) && side != world->local_side) unit->selected = 0;
+    if (unit->cloak_timer > 0) unit->cloak_timer--;
+    if (unit->cloak_timer > 0) return;
+    const UnitTemplate *template = unit_template(world, unit);
+    bool stay_visible = false;
+    if (unit->flags & UNIT_HIDDEN) {
+        bool fresh_hit = unit->ticks_since_hit < 5;
+        bool special_state = unit->state == STATE_SELF_DESTRUCT || unit->state == STATE_THUMPER;
+        if (fresh_hit || special_state || enemy_nearby(world, x, y, side)) {
+            unit->flags &= ~(uint32_t)UNIT_HIDDEN;      /* decloak 0x487800 */
+            unit->cloak_timer = CLOAK_TRANSITION;
+            stay_visible = true;
+        }
+    } else if (enemy_nearby(world, x, y, side)) {
+        stay_visible = true;
+    }
+    if (unit->hit_points < template->hit_points / 3 && (unit->flags & UNIT_HIDDEN)) {
+        unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+        unit->cloak_timer = CLOAK_TRANSITION;
+        return;
+    }
+    if (stay_visible || (unit->flags & UNIT_HIDDEN)) return;
+    if (unit->ticks_since_hit < 5 || unit->state == STATE_SELF_DESTRUCT || unit->state == STATE_THUMPER) return;
+    if (unit->ticks_since_shot <= (template->rate_of_fire >> 3) + 1) return;
+    if (unit->state == UNIT_STATE_WAIT_CARRYALL || unit->state == 19) return;
+    unit->flags |= UNIT_HIDDEN;        /* cloak 0x4877c0 */
+    unit->cloak_timer = CLOAK_TRANSITION;
+}
+
+/* ---- crushing ---- */
+
+void combat_crush_check(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const MapCell *cell = map_cell(&world->map, unit->tile_x, unit->tile_y);
+    if (!(cell->flags & CELL_VEHICLE_OR_BUILDING) || (cell->flags & CELL_BUILDING)) {
+        unit->flags &= ~(uint32_t)UNIT_UNDER_VEHICLE;
+        return;
+    }
+    unit->flags |= UNIT_UNDER_VEHICLE;
+    int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
+    if (occupant == side->index || world->diplomacy[side->index][occupant] == 0) return;
+    Side *other = &world->sides[occupant];
+    for (uint16_t i = side_first(other, OBJECT_UNIT); i != NO_OBJECT; i = side_object(other, i)->next) {
+        const Unit *vehicle = &side_object(other, i)->as.unit;
+        const UnitTemplate *template = unit_template(world, vehicle);
+        if (template->infantry || !template->crusher) continue;
+        if (!((vehicle->tile_x == unit->tile_x && vehicle->tile_y == unit->tile_y)
+              || (vehicle->next_tile_x == unit->tile_x && vehicle->next_tile_y == unit->tile_y))) continue;
+        if (abs((vehicle->x >> 16) - (unit->x >> 16)) >= 16 || abs((vehicle->y >> 16) - (unit->y >> 16)) >= 16) continue;
+        unit_kill(world, side->index, object->index, occupant, i, ANIMATION_DEATH_LAST);
+        /* S_CRUSHMAN plays here in the audio milestone */
+        return;
+    }
+}

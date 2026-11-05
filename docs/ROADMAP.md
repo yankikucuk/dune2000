@@ -22,7 +22,12 @@ platforms and passing tests.
    with carryall and frigate flights, MCV deploy, building sprites
    (spec 6.5–6.7, 7.3). Left for later: turret fire and damage (6),
    carryall requests for harvesters (6), repair pad states (6).
-6. **Combat**: weapons, bullets, explosions, damage (spec 8).
+6. **Combat** (done): weapon choice, range tests, spiral target search,
+   ShootTarget for units and turrets, DamageTiles with armour, deaths and
+   counters, homing missiles, sonic waves, wall detonation, crushing,
+   cloaking, hunt / attack / attack-tile states, engineer capture and
+   saboteur entry (spec 8, 7.1). Left for later: carryall requests,
+   repair pad, sandworm, Devastator, thumper, Death Hand, deviation.
 7. **Interface**: sidebar, orders and input mapping, page scripts and the
    widget engine, text and fonts (spec 7.2, 11).
 8. **Opponent**: activation, groups, `MonitorGroups`, base building (spec 9).

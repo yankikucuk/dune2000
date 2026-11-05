@@ -31,6 +31,7 @@ add_library(dune2000_core STATIC
   src/core/building.c
   src/core/production.c
   src/core/delivery.c
+  src/core/combat.c
   src/data/palette.c
   src/data/resource.c
   src/data/map_file.c

@@ -1,5 +1,6 @@
 #include "core/building.h"
 #include "core/bullet.h"
+#include "core/combat.h"
 #include "core/credits.h"
 #include "core/delivery.h"
 #include "core/explosion.h"
@@ -469,6 +470,50 @@ static void remove_building(World *world, Side *side, GameObject *object)
     production_recompute_buildable(world, side);
 }
 
+/* Guard (0x47ea70): fire at the target or find one with the spiral search. */
+static void building_guard(World *world, Side *side, GameObject *object)
+{
+    Building *building = &object->as.building;
+    const BuildingTemplate *template = template_of(world, building);
+    if (template->primary_weapon == 0xff || building->reload_countdown > 0) return;
+    int x = (building->x >> 16) + 16;
+    int y = (building->y >> 16) - template->height_px + 16;
+    if (building->target_index != NO_OBJECT && building->target_side != side->index) {
+        GameObject *target = side_object(&world->sides[building->target_side], building->target_index);
+        if (target->kind == OBJECT_UNIT) {
+            const Unit *unit = &target->as.unit;
+            if (building_can_attack_tile(world, object, unit->tile_x, unit->tile_y, (unit->flags & UNIT_AIR) != 0)) {
+                building_shoot(world, side, object, unit->x >> 16, unit->y >> 16, building->target_index, building->target_side, OBJECT_UNIT);
+            } else if (building->state != BUILDING_STATE_IDLE) {
+                building->target_index = NO_OBJECT;      /* "Building out of range" */
+                building->state = BUILDING_STATE_IDLE;
+            }
+            return;
+        }
+        if (target->kind == OBJECT_BUILDING && template_of(world, &target->as.building)->kind == BUILDING_KIND_TURRET) {
+            int tx = target->as.building.origin_x, ty = target->as.building.origin_y;
+            if (building_can_attack_tile(world, object, tx, ty, false)) {
+                building_shoot(world, side, object, tx * TILE_PIXELS + 16, ty * TILE_PIXELS + 16, building->target_index,
+                               building->target_side, OBJECT_BUILDING);
+            }
+            return;
+        }
+        return;
+    }
+    TargetSearch found;
+    if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true, &found)) {
+        building->target_side = found.side;
+        building->target_index = found.index;
+        building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_UNIT);
+        return;
+    }
+    if (combat_find_enemy_building(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, &found)) {
+        building->target_side = found.side;
+        building->target_index = found.index;
+        building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_BUILDING);
+    }
+}
+
 static void state_dying(World *world, Side *side, GameObject *object, bool *alive)
 {
     Building *building = &object->as.building;
@@ -491,7 +536,8 @@ static void state_dying(World *world, Side *side, GameObject *object, bool *aliv
         if (barrel != 0xff) {
             explosion_spawn(world, side->index, barrel, building->x, building->y, 0, 0, 0, 0, 0);
         }
-        /* the barrel bullet 0x6cec2e applies DamageTiles in the combat milestone */
+        int barrel_bullet = templates->special_ids[SPECIAL_ID_BARREL_BULLET];
+        if (barrel_bullet != 0xff) combat_damage_tiles(world, building->x >> 16, building->y >> 16, barrel_bullet, side->index, NO_OBJECT);
     }
     remove_building(world, side, object);
     *alive = false;
@@ -562,12 +608,37 @@ bool building_update(World *world, Side *side, GameObject *object)
         }
         if ((world->ticks & 3) == 0) building->smoke_timer--;
     }
+    if (building->target_index != NO_OBJECT) {
+        GameObject *target = building->target_side < SIDE_COUNT ? side_object(&world->sides[building->target_side], building->target_index) : NULL;
+        bool gone = target == NULL || target->kind == OBJECT_FREE
+                 || (target->kind == OBJECT_UNIT && (target->as.unit.state == UNIT_STATE_DYING || unit_is_hidden(&target->as.unit)))
+                 || (target->kind == OBJECT_BUILDING && target->as.building.state == BUILDING_STATE_DYING);
+        if (gone) {
+            building->target_index = NO_OBJECT;
+            if (building->state != BUILDING_STATE_DYING) building->state = BUILDING_STATE_IDLE;
+        }
+    }
     switch (building->state) {
     case BUILDING_STATE_DYING:
         state_dying(world, side, object, &alive);
         break;
+    case BUILDING_STATE_IDLE:
+        if (template->is_turret && ((world->ticks & 7) == (uint32_t)(object->index & 7) || building->target_index != NO_OBJECT)) {
+            building_guard(world, side, object);
+        }
+        break;
+    case BUILDING_STATE_ATTACK_UNIT:
+    case BUILDING_STATE_ATTACK_BUILDING:
+        building_guard(world, side, object);
+        break;
+    case BUILDING_STATE_ATTACK_TILE:
+        if (building_can_attack_tile(world, object, building->target_tile_x, building->target_tile_y, false)
+            && building->reload_countdown == 0) {
+            building_shoot(world, side, object, building->target_tile_x * TILE_PIXELS + 16,
+                           building->target_tile_y * TILE_PIXELS + 16, NO_OBJECT, NO_SIDE, OBJECT_FREE);
+        }
+        break;
     default:
-        /* guard and the attack states fire through the combat milestone */
         break;
     }
     return alive;

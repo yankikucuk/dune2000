@@ -4,6 +4,7 @@
 #include "core/delivery.h"
 #include "core/production.h"
 #include "core/bullet.h"
+#include "core/combat.h"
 #include "core/explosion.h"
 #include "core/movement.h"
 #include "core/shroud.h"
@@ -573,10 +574,11 @@ static void state_idle(World *world, Side *side, GameObject *object)
         unit_set_state(world, object, UNIT_STATE_TRAVEL);
         return;
     }
-    /* GuardFire on the phase tick belongs to the combat milestone */
+    if ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT) {
+        if (unit_guard_fire(world, side, object)) return;
+    }
     turret_sweep(world, unit);
     infantry_fidget(world, unit);
-    (void)side;
 }
 
 static void state_travel(World *world, Side *side, GameObject *object)
@@ -1036,15 +1038,283 @@ static void state_mcv_deploy(World *world, Side *side, GameObject *object)
     unit_set_state(world, object, UNIT_STATE_DYING);
 }
 
-/* Prologue of UpdateUnit (spec 7.1.2). */
-static void prologue(World *world, Unit *unit)
+static GameObject *target_of(World *world, const Unit *unit)
 {
+    return object_by_index(world, unit->target_side, unit->target_index);
+}
+
+static bool target_alive(World *world, const Unit *unit, ObjectKind kind)
+{
+    GameObject *target = target_of(world, unit);
+    if (target == NULL || target->kind != kind) return false;
+    if (kind == OBJECT_UNIT) return target->as.unit.state != UNIT_STATE_DYING;
+    return target->as.building.state != BUILDING_STATE_DYING;
+}
+
+static void go_to_destination_then_idle(World *world, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    unit->target_index = NO_OBJECT;
+    unit_set_state(world, object, UNIT_STATE_TRAVEL);
+    unit->previous_state = 1;
+}
+
+/* AttackUnit (0x47ede0): false when the target is gone. */
+static bool attack_unit(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->target_index == NO_OBJECT || !target_alive(world, unit, OBJECT_UNIT)) {
+        if (unit->steps_left > 0) {
+            move_unit(world, side, object, world->tick_random);
+            return true;
+        }
+        return false;
+    }
+    const Unit *target = &target_of(world, unit)->as.unit;
+    if (!map_contains(&world->map, target->next_tile_x, target->next_tile_y)) return false;
+    if (unit_can_attack_tile(world, object, target->tile_x, target->tile_y, (target->flags & UNIT_AIR) != 0)
+        && unit->steps_left == 0) {
+        if (unit->reload_countdown > 0) return true;
+        unit->destination_x = unit->tile_x;
+        unit->destination_y = unit->tile_y;
+        unit_shoot(world, side, object, target->x >> 16, target->y >> 16, unit->target_index, unit->target_side, OBJECT_UNIT);
+        return true;
+    }
+    unit->destination_x = target->next_tile_x;
+    unit->destination_y = target->next_tile_y;
+    move_unit(world, side, object, world->tick_random);
+    return true;
+}
+
+/* AttackBuilding (0x47eff0). */
+static bool attack_building(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->target_index == NO_OBJECT || !target_alive(world, unit, OBJECT_BUILDING)) {
+        if (unit->steps_left > 0) {
+            move_unit(world, side, object, world->tick_random);
+            return true;
+        }
+        return false;
+    }
+    GameObject *target = target_of(world, unit);
+    const Building *building = &target->as.building;
+    int kind = template_of(world, unit)->special_kind;
+    /* the nearest solid cell of the building (0x47f670 stand-in) */
+    const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+    int best_x = building->origin_x, best_y = building->origin_y, best = 0x7fffffff;
+    for (int row = 0; row < 4; row++) {
+        for (int column = 0; column < 4; column++) {
+            if (!((template->solid_mask >> (row * 4 + column)) & 1u)) continue;
+            int cx = building->origin_x + column, cy = building->origin_y + row;
+            int d = abs(cx - unit->tile_x) + abs(cy - unit->tile_y);
+            if (d < best) { best = d; best_x = cx; best_y = cy; }
+        }
+    }
+    if (kind == KIND_ENGINEER || kind == KIND_SABOTEUR) {
+        unit->destination_x = (uint8_t)best_x;
+        unit->destination_y = (uint8_t)best_y;
+        if (best <= 1 && unit->steps_left == 0) {
+            uint32_t needed = kind == KIND_ENGINEER ? BUILDING_CAPTURABLE : BUILDING_REAL;
+            if (!(building->flags & needed) || (building->flags & (BUILDING_BEING_ENTERED | BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW))) {
+                return true;
+            }
+            target->as.building.flags |= BUILDING_BEING_ENTERED;
+            unit_release_cells(world, object, side->index);
+            unit->flags |= UNIT_CONSUMED;
+            unit_set_state(world, object, UNIT_STATE_ENTER_BUILDING);
+            return true;
+        }
+        move_unit(world, side, object, world->tick_random);
+        return true;
+    }
+    if (unit_can_attack_tile(world, object, best_x, best_y, false) && unit->steps_left == 0) {
+        if (unit->reload_countdown > 0) return true;
+        unit->destination_x = unit->tile_x;
+        unit->destination_y = unit->tile_y;
+        unit_shoot(world, side, object, best_x * TILE_PIXELS + 16, best_y * TILE_PIXELS + 16, unit->target_index,
+                   unit->target_side, OBJECT_BUILDING);
+        return true;
+    }
+    unit->destination_x = (uint8_t)best_x;
+    unit->destination_y = (uint8_t)best_y;
+    move_unit(world, side, object, world->tick_random);
+    return true;
+}
+
+/* 0x47f2d0: shoot the destination tile when in range; false when standing on it. */
+static bool attack_tile(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->steps_left == 0 && unit_can_attack_tile(world, object, unit->destination_x, unit->destination_y, false)) {
+        if (unit->reload_countdown > 0) return true;
+        if (unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) return false;
+        unit_shoot(world, side, object, unit->destination_x * TILE_PIXELS + 16, unit->destination_y * TILE_PIXELS + 16,
+                   NO_OBJECT, NO_SIDE, OBJECT_FREE);
+        return true;
+    }
+    move_unit(world, side, object, world->tick_random);
+    return true;
+}
+
+static void state_hunt(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->target_index != NO_OBJECT) {
+        GameObject *target = target_of(world, unit);
+        if (target != NULL && target->kind == OBJECT_UNIT) {
+            const Unit *enemy = &target->as.unit;
+            bool far = abs(enemy->tile_x - unit->tile_x) > 6 || abs(enemy->tile_y - unit->tile_y) > 6;
+            if (far || template_of(world, enemy)->special_kind == KIND_SANDWORM || enemy->state == UNIT_STATE_DYING) {
+                unit->target_index = NO_OBJECT;
+            } else if ((enemy->flags & UNIT_AIR) || unit_is_hidden(enemy)) {
+                if (unit->reload_countdown == 0) {
+                    unit_shoot(world, side, object, enemy->x >> 16, enemy->y >> 16, unit->target_index, unit->target_side, OBJECT_UNIT);
+                }
+                return;
+            } else if (attack_unit(world, side, object)) {
+                return;
+            }
+        } else if (target != NULL && target->kind == OBJECT_BUILDING) {
+            if (attack_building(world, side, object)) return;
+            unit->target_index = NO_OBJECT;
+        } else {
+            unit->target_index = NO_OBJECT;
+        }
+    }
+    if (unit_guard_fire(world, side, object)) return;
+    TargetSearch found;
     const UnitTemplate *template = template_of(world, unit);
+    int cx = unit->saved_destination_x * TILE_PIXELS + 16, cy = unit->saved_destination_y * TILE_PIXELS + 16;
+    if (combat_find_enemy_unit(world, side->index, cx, cy, 0xc0, template->primary_weapon, template->secondary_weapon, false, &found)) {
+        unit->target_side = found.side;
+        unit->target_index = found.index;
+        return;
+    }
+    if (unit->tile_x != unit->saved_destination_x || unit->tile_y != unit->saved_destination_y) {
+        unit->destination_x = unit->saved_destination_x;
+        unit->destination_y = unit->saved_destination_y;
+        move_unit(world, side, object, world->tick_random);
+    }
+}
+
+static void state_attack_unit(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->steps_left > 0) {
+        move_unit(world, side, object, world->tick_random);
+        return;
+    }
+    if (!attack_unit(world, side, object)) go_to_destination_then_idle(world, object);
+}
+
+static void state_attack_building(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->steps_left > 0) {
+        move_unit(world, side, object, world->tick_random);
+        return;
+    }
+    if (!attack_building(world, side, object)) go_to_destination_then_idle(world, object);
+}
+
+static void state_attack_tile(World *world, Side *side, GameObject *object)
+{
+    if (!attack_tile(world, side, object)) unit_set_state(world, object, UNIT_STATE_IDLE);
+}
+
+static void state_attack_tile_on_route(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->steps_left > 0) {
+        move_unit(world, side, object, world->tick_random);
+        return;
+    }
+    const MapCell *cell = map_cell(&world->map, unit->destination_x, unit->destination_y);
+    int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
+    if ((cell->flags & 0x3f8u) && occupant != side->index) {
+        attack_tile(world, side, object);
+        return;
+    }
+    unit->destination_x = unit->saved_destination_x;
+    unit->destination_y = unit->saved_destination_y;
+    unit->route_mode = 0;
+    int saved = unit->previous_state;
+    unit->previous_state = 1;
+    unit_set_state(world, object, saved == 1 ? UNIT_STATE_IDLE : saved);
+}
+
+static void state_wait_carryall(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    unit->ticks_stationary = 0;
+    if ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT) {
+        unit_guard_fire(world, side, object);
+    }
+    /* the request table check (spec 7.1.1) comes with the carryall requests */
+}
+
+/* State 23: the engineer captures, the saboteur destroys (spec 7.1.2). */
+static void state_enter_building(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    GameObject *target = target_of(world, unit);
+    if (target != NULL && target->kind == OBJECT_BUILDING && target->as.building.state != BUILDING_STATE_DYING) {
+        int kind = template_of(world, unit)->special_kind;
+        int victim_side = unit->target_side;
+        if (kind == KIND_ENGINEER) {
+            world_announce(world, victim_side, MESSAGE_BUILDING_LOST);
+            building_capture(world, victim_side, side->index, unit->target_index);
+        } else {
+            building_destroy(world, victim_side, unit->target_index, false);
+        }
+        combat_neutral_becomes_hostile(world, victim_side, side->index);
+    }
+    side->units_lost++;
+    side->units_lost_per_template[unit->template_index]++;
+    unit->death_delay = 0;
+    unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;
+    unit->state = UNIT_STATE_DYING;
+}
+
+/* Prologue of UpdateUnit (spec 7.1.2). */
+static void prologue(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = template_of(world, unit);
+    if (template->infantry && !(unit->flags & UNIT_AIR)) {
+        combat_crush_check(world, side, object);
+        if (unit->state == UNIT_STATE_DYING) return;
+    }
     if ((unit->flags & UNIT_REGENERATES) && unit->hit_points < template->hit_points / 2 && (world->ticks & 3) == 0) {
         unit->hit_points++;
     }
     if (unit->reload_countdown > 0) {
         unit->reload_countdown--;
+    }
+    unit_cloak_tick(world, side->index, unit, unit->tile_x, unit->tile_y);
+    if (unit->attacker_index != NO_OBJECT) {
+        GameObject *attacker = object_by_index(world, unit->attacker_side, unit->attacker_index);
+        if (attacker == NULL || attacker->kind == OBJECT_FREE
+            || (attacker->kind == OBJECT_UNIT && attacker->as.unit.state == UNIT_STATE_DYING)
+            || (attacker->kind == OBJECT_BUILDING && attacker->as.building.state == BUILDING_STATE_DYING)) {
+            unit->attacker_index = NO_OBJECT;
+        }
+    }
+    if (unit->target_index != NO_OBJECT && template->special_kind != KIND_CARRYALL) {
+        GameObject *target = target_of(world, unit);
+        bool drop = target == NULL || target->kind == OBJECT_FREE
+                 || (target->kind == OBJECT_UNIT && target->as.unit.state == UNIT_STATE_DYING)
+                 || (target->kind == OBJECT_BUILDING && target->as.building.state == BUILDING_STATE_DYING)
+                 || world->diplomacy[side->index][unit->target_side] == 0;
+        if (drop) unit->target_index = NO_OBJECT;
+    }
+    if (!template->infantry && unit->smoke_timer > 0) {
+        unit->smoke_timer--;
+        if ((rng_next(&world->rng) & 7) == 0) {
+            int smoke = world->data->templates.special_ids[59];   /* 0x6cec53 */
+            if (smoke != 0xff) explosion_spawn(world, side->index, smoke, unit->x, unit->y, unit->altitude, 0, 0, 0, 0);
+        }
     }
     if ((world->ticks & 7) == 0) {
         if (unit->flags & UNIT_JUST_HIT) {
@@ -1075,8 +1345,15 @@ static void prologue(World *world, Unit *unit)
 bool unit_update(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
-    prologue(world, unit);
+    prologue(world, side, object);
     switch (unit->state) {
+    case UNIT_STATE_HUNT: state_hunt(world, side, object); break;
+    case UNIT_STATE_ATTACK_UNIT: state_attack_unit(world, side, object); break;
+    case UNIT_STATE_ATTACK_BUILDING: state_attack_building(world, side, object); break;
+    case UNIT_STATE_ATTACK_TILE: state_attack_tile(world, side, object); break;
+    case UNIT_STATE_ATTACK_TILE_ON_ROUTE: state_attack_tile_on_route(world, side, object); break;
+    case UNIT_STATE_WAIT_CARRYALL: state_wait_carryall(world, side, object); break;
+    case UNIT_STATE_ENTER_BUILDING: state_enter_building(world, side, object); break;
     case UNIT_STATE_IDLE: state_idle(world, side, object); break;
     case UNIT_STATE_TRAVEL: state_travel(world, side, object); break;
     case UNIT_STATE_MOVE_TO_TILE: state_move_to_tile(world, side, object); break;
@@ -1116,6 +1393,26 @@ bool unit_order_move(World *world, Side *side, GameObject *object, int x, int y)
     unit->next_tile_y = unit->tile_y;
     unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
     return unit_set_state(world, object, UNIT_STATE_TRAVEL);
+}
+
+bool unit_order_attack(World *world, Side *side, GameObject *object, int target_side, uint16_t target_index, ObjectKind kind)
+{
+    Unit *unit = &object->as.unit;
+    (void)side;
+    if (template_of(world, unit)->primary_weapon == 0xff) return false;
+    unit->target_side = (uint8_t)target_side;
+    unit->target_index = target_index;
+    return unit_set_state(world, object, kind == OBJECT_UNIT ? UNIT_STATE_ATTACK_UNIT : UNIT_STATE_ATTACK_BUILDING);
+}
+
+bool unit_order_guard(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    (void)side;
+    unit->saved_destination_x = unit->tile_x;
+    unit->saved_destination_y = unit->tile_y;
+    unit->target_index = NO_OBJECT;
+    return unit_set_state(world, object, UNIT_STATE_HUNT);
 }
 
 void units_reveal_shroud(World *world)

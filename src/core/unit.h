@@ -95,6 +95,11 @@ bool unit_fly_to_target(struct World *world, struct Side *side, GameObject *obje
 /* FindFreeNeighbour for a freshly dropped unit (0x486510 stand-in). */
 bool find_free_neighbour_of(struct World *world, const GameObject *object, int side, int *out_x, int *out_y);
 
+/* Orders 20 / 21 (attack a unit or building) and 24 (guard / hunt). */
+bool unit_order_attack(struct World *world, struct Side *side, GameObject *object, int target_side, uint16_t target_index,
+                       ObjectKind kind);
+bool unit_order_guard(struct World *world, struct Side *side, GameObject *object);
+
 /* Order 19 (move): walk to a tile. */
 bool unit_order_move(struct World *world, struct Side *side, GameObject *object, int x, int y);
 
