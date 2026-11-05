@@ -1,0 +1,244 @@
+/* The menu pages and the widget engine (spec 11.2, 11.3): pages are built
+   from the `.uil` scripts named by menus.uib, stacked in up to 20 slots,
+   drawn into the 8-bit frame buffer and driven by mouse and keyboard
+   events. Script commands act on a registry of named variables; the few
+   commands that reach outside the menus (start a mission, load or save,
+   quit, play music) are reported to the application as requests. */
+#ifndef DUNE2000_INTERFACE_MENU_H
+#define DUNE2000_INTERFACE_MENU_H
+
+#include "data/game_data.h"
+#include "data/ui_image.h"
+#include "data/ui_script.h"
+#include "interface/hud.h"
+#include "platform/sdl_platform.h"
+#include "render/framebuffer.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MENU_PAGE_SLOTS 20
+#define MENU_NAME_LENGTH 64
+#define MENU_STRING_LENGTH 200
+#define MENU_LIST_ENTRIES 128
+#define MENU_LIST_ENTRY_LENGTH 96
+#define MENU_VARIABLES 64
+#define MENU_STRINGS 24
+#define MENU_PAGE_IMAGES 80
+#define MENU_REQUESTS 16
+
+/* Widget type codes of CUIObject +0x00. */
+typedef enum MenuWidgetType {
+    WIDGET_BUTTON = 0, WIDGET_TOGGLE = 1, WIDGET_GROUPBOX = 2, WIDGET_LISTBOX = 3, WIDGET_CHECKBOX = 4,
+    WIDGET_MULTISTATE = 5, WIDGET_EDITBOX = 6, WIDGET_TEXTBOX = 7, WIDGET_VALUEBAR = 8, WIDGET_ANIMATION = 9,
+    WIDGET_MOVIE = 10
+} MenuWidgetType;
+
+/* Anim* constants (enum table 0x4d3a80). */
+typedef enum MenuAnimationMode {
+    ANIM_STOPPED = 0, ANIM_LOOP_FORWARD_CYCLE, ANIM_LOOP_BACKWARD_CYCLE, ANIM_LOOP_TOGGLE_CYCLE,
+    ANIM_LOOP_FORWARD_ONCE, ANIM_LOOP_BACKWARD_ONCE, ANIM_LOOP_TOGGLE_ONCE, ANIM_STEP_FORWARD_CYCLE,
+    ANIM_STEP_BACKWARD_CYCLE, ANIM_STEP_TOGGLE_CYCLE, ANIM_STEP_FORWARD_TO_END, ANIM_STEP_BACKWARD_TO_START
+} MenuAnimationMode;
+
+/* GameState* and GameType* constants. */
+enum { GAME_STATE_INTRO = 0, GAME_STATE_BRIEFING = 1, GAME_STATE_MAIN_LOOP = 2, GAME_STATE_LOAD = 3,
+       GAME_STATE_SAVE = 4, GAME_STATE_QUIT = 5 };
+enum { GAME_TYPE_CAMPAIGN = 0, GAME_TYPE_SKIRMISH = 1, GAME_TYPE_NETWORK = 2, GAME_TYPE_SERIAL = 3,
+       GAME_TYPE_MODEM = 4, GAME_TYPE_INTERNET = 5 };
+
+typedef enum MenuTextAlign { TEXT_CENTRE = 0, TEXT_LEFT = 1, TEXT_RIGHT = 2 } MenuTextAlign;
+
+/* One stored command record (+0x1c, 188 bytes each in the original). */
+typedef struct MenuCommand {
+    int id;                      /* MenuCommandId */
+    char arguments[3][MENU_NAME_LENGTH];
+} MenuCommand;
+
+/* A colour as named in colours.uib, converted to a palette index; -1 draws nothing. */
+typedef int MenuColour;
+#define COLOUR_NONE (-1)
+
+typedef struct MenuWidget {
+    MenuWidgetType type;
+    char name[MENU_NAME_LENGTH];
+    int x, y, width, height;
+    bool disabled;
+    bool redraw_each_time, grab_background;
+    MenuCommand commands[UI_SCRIPT_MAX_COMMANDS];
+    int command_count;
+
+    /* buttons, text boxes, check boxes, value bars share these colour slots */
+    MenuColour colour[8];
+    int text_id;                 /* text.uib row, -1 none */
+    char text[MENU_STRING_LENGTH];   /* edit box contents or a string shown instead of text_id */
+    bool has_text_override;
+    const UiImage *image[10];    /* buttons: 0 up, 1 down; list boxes: region, bar, top up/down, bottom up/down */
+    int image_count;
+
+    /* state */
+    bool pressed, hover, checked, focused, enter_actions, no_highlight, stay_selected;
+    bool toggle_state;
+    int state, state_count;      /* multistate */
+    MenuTextAlign align;
+    bool underline, cropped, multi_select, empty_slot;
+    int minimum, maximum, step, value;     /* value bars */
+    bool shows_number;
+    int edit_flags, max_characters;        /* edit boxes: NoSpaces 1, NoNumbers 2, NoLetters 4, NoOtherChars 8 */
+
+    /* list boxes */
+    char (*entries)[MENU_LIST_ENTRY_LENGTH];
+    MenuColour *entry_colours;
+    int entry_count;
+    int selected;                /* 1-based, 0 none */
+    int top;                     /* first visible row */
+
+    /* animations: frames side by side in image[0] */
+    int frame_count, frame, fps;
+    MenuAnimationMode mode;
+    int direction;
+    unsigned frame_time_ms;
+    bool finished;               /* movies: their commands run once */
+} MenuWidget;
+
+typedef struct MenuPage {
+    char name[MENU_NAME_LENGTH];        /* registry key, e.g. MAINMENU */
+    UiImage background;
+    bool has_background;
+    MenuWidget *widgets;
+    int widget_count;
+    int left, top, right, bottom;       /* union rectangle of the widgets (+0x40) */
+    UiImage images[MENU_PAGE_IMAGES];
+    char image_names[MENU_PAGE_IMAGES][MENU_NAME_LENGTH];
+    int image_count;
+    unsigned opened_ms;
+} MenuPage;
+
+typedef struct MenuVariable {
+    char name[40];
+    int32_t value;
+} MenuVariable;
+
+typedef struct MenuString {
+    char name[40];
+    char value[MENU_STRING_LENGTH];
+} MenuString;
+
+/* What the menus ask the application to do. */
+typedef enum MenuRequestType {
+    MENU_REQUEST_NONE = 0,
+    MENU_REQUEST_QUIT,                 /* gGameState = GameStateQuit or the last page closed */
+    MENU_REQUEST_START_MISSION,        /* gGameState = GameStateMainLoop: text = mission stem ("a1v1") or map name */
+    MENU_REQUEST_LOAD_SLOT,            /* value = save slot */
+    MENU_REQUEST_SAVE_SLOT,            /* value = slot (0 new), text = description */
+    MENU_REQUEST_DELETE_SLOT,
+    MENU_REQUEST_RESTART,              /* gRestartGame */
+    MENU_REQUEST_ABORT,                /* leave the running game */
+    MENU_REQUEST_RESUME,               /* the in-game menu closed */
+    MENU_REQUEST_MUSIC,                /* text = stem */
+    MENU_REQUEST_SAMPLE,               /* text = samples.uib key */
+    MENU_REQUEST_LANGUAGE
+} MenuRequestType;
+
+typedef struct MenuRequest {
+    MenuRequestType type;
+    char text[MENU_NAME_LENGTH];
+    int value;
+} MenuRequest;
+
+typedef enum MenuNavigation {
+    NAV_NONE = 0, NAV_QUIT, NAV_BACK_AND_JUMP, NAV_BACK, NAV_GO_BACK, NAV_GO_BACK_AND_JUMP, NAV_JUMP,
+    NAV_QUIT_AND_JUMP, NAV_REMOVE, NAV_BACK_TO, NAV_BACK_TO_AND_JUMP
+} MenuNavigation;
+
+/* Saved-game slot description provider (11.7): the application owns the files. */
+typedef struct MenuSaveSlot {
+    bool used;
+    bool full;                   /* a full save (white) or a campaign restart point */
+    char description[64];
+} MenuSaveSlot;
+#define MENU_SAVE_SLOTS 10
+
+typedef struct MenuSystem {
+    const GameData *data;
+    char data_directory[1024];
+    PaletteMatcher matcher;
+    const HudAssets *hud;
+    MenuPage *pages[MENU_PAGE_SLOTS];
+    int page_count;
+    MenuVariable variables[MENU_VARIABLES];
+    int variable_count;
+    MenuString strings[MENU_STRINGS];
+    int string_count;
+    MenuNavigation pending;
+    char pending_target[MENU_NAME_LENGTH], pending_target2[MENU_NAME_LENGTH];
+    int pending_count;
+    MenuRequest requests[MENU_REQUESTS];
+    int request_count;
+    unsigned now_ms;
+    int mouse_x, mouse_y;
+    bool over_game;              /* pages opened above a running game (the in-game menu) */
+    MenuSaveSlot save_slots[MENU_SAVE_SLOTS];
+    char player_name[MENU_STRING_LENGTH];
+    char chosen_stem[16];        /* the globe's pick */
+    char map_stems[MENU_LIST_ENTRIES][16];   /* GetMapList rows -> map file stems */
+    bool last_mission_lost;
+    bool cd_check_passed;
+    struct ScoreScreen *score;   /* the score page state (score.h), NULL when none */
+    struct GlobeScreen *globe;
+} MenuSystem;
+
+/* ---- life cycle ---- */
+
+bool menu_init(MenuSystem *menu, const GameData *data, const char *data_directory, const HudAssets *hud);
+void menu_free(MenuSystem *menu);
+
+/* Open a page by registry name on top of the stack (0x45b650). False when the script is missing. */
+bool menu_open(MenuSystem *menu, const char *name);
+/* Close the top page (0x45b2a0). */
+void menu_close_top(MenuSystem *menu);
+void menu_close_all(MenuSystem *menu);
+MenuPage *menu_top(MenuSystem *menu);
+MenuPage *menu_find_page(MenuSystem *menu, const char *name);
+MenuWidget *menu_find_widget(MenuPage *page, const char *name);
+bool menu_is_open(const MenuSystem *menu, const char *name);
+
+/* Feed one frame of input, advance animations, run the deferred navigation. */
+void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms);
+/* Draw every page from the bottom up (0x424630). `over_game` pages leave the background alone. */
+void menu_draw(MenuSystem *menu, Framebuffer *buffer);
+
+/* Requests raised since the last call; returns the count and clears the queue. */
+int menu_take_requests(MenuSystem *menu, MenuRequest *out, int capacity);
+
+/* ---- variables ---- */
+
+int32_t menu_get_int(MenuSystem *menu, const char *name);
+void menu_set_int(MenuSystem *menu, const char *name, int32_t value);
+const char *menu_get_string(MenuSystem *menu, const char *name);
+void menu_set_string(MenuSystem *menu, const char *name, const char *value);
+/* A GameState* / Anim* / GameType* / TRUE / FALSE constant, or a number; false when unknown. */
+bool menu_constant(const char *token, int32_t *out);
+
+/* ---- helpers shared by the screens ---- */
+
+/* colours.uib name -> palette index; COLOUR_NONE for Transparent / None / unknown. */
+MenuColour menu_colour(MenuSystem *menu, const char *name);
+/* text.uib row by key (case-insensitive), -1 when missing. */
+int menu_text_id(const MenuSystem *menu, const char *key);
+const char *menu_text(const MenuSystem *menu, int id);
+/* An image of the page cache, loaded on first use; NULL for NONE or a missing file. */
+const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *name);
+/* Put a string into a text box (SetStringInTextBox / EnterText with a variable). */
+void menu_widget_set_text(MenuWidget *widget, const char *text);
+void menu_list_clear(MenuWidget *list);
+void menu_list_add(MenuWidget *list, const char *text, MenuColour colour);
+void menu_request(MenuSystem *menu, MenuRequestType type, const char *text, int value);
+/* Queue a navigation (0x45b940); processed by menu_update. */
+void menu_navigate(MenuSystem *menu, MenuNavigation kind, const char *target, const char *target2, int count);
+/* Run the stored commands of a widget (CUIObject::Execute 0x46ac70). */
+void menu_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_end);
+void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
+                           const char *text, MenuColour colour, MenuTextAlign align, bool underline, MenuColour underline_colour);
+
+#endif

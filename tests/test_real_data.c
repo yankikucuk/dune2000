@@ -1,6 +1,9 @@
 /* Loads an installed copy named by DUNE2000_DATA and checks the shipped values
    that the specification quotes. Skipped (exit 77) without the variable. */
 #include "data/game_data.h"
+#include "data/ui_image.h"
+#include "data/ui_script.h"
+#include "interface/menu.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -31,6 +34,50 @@ int main(void)
     EXPECT(data->text.count == 1255 && data->samples.count == 327 && data->menus.count == 274);
     EXPECT(uib_find_key(&data->samples, "S_LMG") == 0);
     EXPECT(strcmp(data->campaign[1].stem1, "a1v1") == 0 && data->campaign[1].region1 == 7);
+
+    /* the menu pages: scripts, images and the registry */
+    PaletteMatcher matcher;
+    palette_matcher_init(&matcher, &data->palette);
+    UiImage title;
+    EXPECT(ui_image_load(directory, "title", &matcher, &title) && title.width == 640 && title.height == 400);
+    ui_image_free(&title);
+    UiImage box;
+    EXPECT(ui_image_load(directory, "box4", &matcher, &box) && box.width == 240 && box.height == 130);
+    ui_image_free(&box);
+    UiImage region;
+    EXPECT(ui_image_load(directory, "Regions/A1", &matcher, &region) && region.width == 96);
+    EXPECT(region.pixels[0] == 0);     /* magenta corner is transparent */
+    ui_image_free(&region);
+    palette_matcher_free(&matcher);
+    UiScript script;
+    EXPECT(ui_script_load(directory, "MainMenu.uid", &script));
+    int buttons = 0;
+    for (int i = 0; i < script.count; i++) buttons += script.blocks[i].keyword == UI_KEYWORD_BUTTON;
+    EXPECT(script.count == 14 && buttons == 8);    /* three headerless buttons are skipped like the original */
+    ui_script_free(&script);
+    static Font font;
+    static HudAssets hud;
+    hud.font = &font;
+    hud.font_colour = &font;
+    font.line_height = 10;
+    MenuSystem *menu = calloc(1, sizeof *menu);
+    EXPECT(menu_init(menu, data, directory, &hud));
+    static const char *const PAGES[] = {"MAINMENU", "DIFFICULTY", "HOUSESELECTION", "GLOBE", "SCORE_SINGLE", "OPTIONS",
+                                        "LOAD", "SAVE", "INGAME", "LOADMISSION", "CREDITS", "PRECAP", "RECAP", "SKIRMISH"};
+    for (size_t i = 0; i < sizeof PAGES / sizeof PAGES[0]; i++) {
+        EXPECT(menu_open(menu, PAGES[i]));
+        /* credits.uil only names its background: the page is built in code (CreateCredits 0x425380) */
+        EXPECT(menu_top(menu)->widget_count > 0 || strcmp(PAGES[i], "CREDITS") == 0);
+        menu_close_top(menu);
+    }
+    EXPECT(menu_open(menu, "MAINMENU") && menu_top(menu)->has_background);
+    MenuWidget *campaign = menu_find_widget(menu_top(menu), "startCampaignGame");
+    EXPECT(campaign != NULL && campaign->command_count == 4 && campaign->image[0] != NULL && campaign->image[0]->width == 140);
+    EXPECT(strcmp(menu_text(menu, campaign->text_id), "Start New Game") == 0);
+    MenuWidget *logo = menu_find_widget(menu_top(menu), "duneLogo");
+    EXPECT(logo != NULL && logo->frame_count == 72);
+    menu_free(menu);
+    free(menu);
     printf("real data ok: %zu sprites, %zu texts\n", data->sprites.count, data->text.count);
     game_data_free(data);
     free(data);

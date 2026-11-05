@@ -62,4 +62,15 @@ platforms and passing tests.
     the Death Hand flight and burst, ornithopter strikes and saboteur /
     fremen launches through order 48. Left: the opponent's
     DoSpecialWeapons and airlift protection.
-12. Network play (deferred).
+12. **Menus and the widget engine** (done): the binary `.uil` parser,
+    the eleven widget types, the command table with the original ids,
+    the variable registry, deferred navigation with the page stack,
+    mouse / keyboard / text events, UI_GFX images in 8-bit (ADR 0004),
+    the main menu → difficulty → house → globe → briefing → game →
+    score flow, the in-game menu (ESC) with load / save / delete /
+    restart / abort, the options page driving speed and volumes, the
+    skirmish page, the score page with the 11.6 formulas and `hs.dat`
+    high scores, the globe with the 27 region outlines. Left: a VQA
+    movie player for the `MOVIE` widget, the jukebox, the credits
+    scroller, the opponent's DoSpecialWeapons / airlift.
+13. Network play (deferred).

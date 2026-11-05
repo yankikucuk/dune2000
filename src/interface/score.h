@@ -1,0 +1,82 @@
+/* The score screen and the high score table (spec 11.6): the statistics
+   of the finished mission are gathered by the application into eight
+   records, the page counts the pairs up with S_SCORETICK, and a campaign
+   result is inserted into GameSave/hs.dat. */
+#ifndef DUNE2000_INTERFACE_SCORE_H
+#define DUNE2000_INTERFACE_SCORE_H
+
+#include "interface/menu.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* One 60-byte record of 0x7906d0. */
+typedef struct ScoreRecord {
+    bool active;
+    uint8_t house;
+    uint8_t relation;            /* diplomacy with the player: 0 allied / self, else enemy */
+    int32_t units_lost, buildings_lost, spice_harvested, units_destroyed, buildings_destroyed;
+} ScoreRecord;
+
+typedef struct ScoreStats {
+    ScoreRecord records[8];
+    int local_side;
+    int house;                   /* 0 Atreides, 1 Harkonnen, 2 Ordos */
+    int mission_number;          /* the completed mission, 1..9 */
+    float multiplier;            /* campaign record +0x30 */
+    bool lost;
+    bool campaign;               /* only campaign games save a high score */
+} ScoreStats;
+
+#define HIGH_SCORE_SLOTS 5
+#define HIGH_SCORE_NAME 200
+
+typedef struct HighScore {
+    uint8_t used;
+    int32_t rank;                /* 0..11 */
+    char name[HIGH_SCORE_NAME];
+    int32_t house;               /* 3 = other */
+    uint8_t mission;
+    int32_t score;
+} HighScore;
+
+typedef struct HighScoreTable {
+    HighScore slots[HIGH_SCORE_SLOTS];
+    int new_slot;                /* the row just inserted, -1 none */
+} HighScoreTable;
+
+/* The live state of an open SCORE page. */
+typedef struct ScoreScreen {
+    ScoreStats stats;
+    int our_target[3], their_target[3];     /* units, buildings, spice */
+    int our_shown[3], their_shown[3];
+    int phase;                   /* 0 units, 1 buildings, 2 spice, 3 done */
+    unsigned pause_until_ms;
+    unsigned last_tick_ms;
+    int our_score, their_score;
+    int rank;
+    HighScoreTable table;
+    bool saved;
+    const UiImage *house_picture;
+    const UiImage *our_bar[3], *their_bar[3];
+} ScoreScreen;
+
+/* Remember the statistics for the next SCORE page (CreateScore 0x425930 gathers them at open). */
+void score_prepare(MenuSystem *menu, const ScoreStats *stats);
+void score_open(MenuSystem *menu, MenuPage *page);
+void score_close(MenuSystem *menu);
+void score_update(MenuSystem *menu, MenuPage *page, const InputState *input);
+void score_draw(MenuSystem *menu, MenuPage *page, Framebuffer *buffer);
+
+/* The formulas of 11.6, exposed for the tests. */
+void score_targets(const ScoreStats *stats, int our[3], int their[3]);
+void score_totals(const ScoreStats *stats, const int our[3], const int their[3], int *our_score, int *their_score);
+int score_rank(int score);
+
+/* GameSave/hs.dat: 5 records of 220 bytes. */
+bool high_scores_load(const char *path, HighScoreTable *table);
+bool high_scores_save(const char *path, const HighScoreTable *table);
+/* Insert before the first unused or lower-scored record (0x427da0); returns the row or -1. */
+int high_scores_insert(HighScoreTable *table, const char *name, int house, int mission, int score, int rank);
+
+#endif

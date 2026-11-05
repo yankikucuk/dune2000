@@ -17,12 +17,16 @@
 #include "data/ui_resource.h"
 #include "interface/hud.h"
 #include "interface/interface.h"
+#include "interface/menu.h"
+#include "interface/score.h"
 #include "platform/sdl_platform.h"
 #include "render/framebuffer.h"
 #include "render/map_view.h"
 #include "render/shade.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +34,7 @@
 #define SELF_TEST_TICKS 500
 #define INITIAL_REVEAL_RADIUS 7
 #define LAST_MISSION 9
+#define SAVE_DIRECTORY "GameSave"
 
 typedef struct Options {
     const char *data_directory;
@@ -43,7 +48,9 @@ typedef struct Options {
     int mission_number;               /* 1..9 */
     const char *save_path;            /* F5 writes it, F8 reads it */
     const char *dump_path;
+    const char *dump_page;            /* with --dump: draw this menu page instead of the map */
     bool self_test;
+    bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
 } Options;
 
 static void print_usage(void)
@@ -52,12 +59,14 @@ static void print_usage(void)
             "usage: dune2000 --data <Data directory> [--map 2PLAY1 | --map path/to/file.MAP]\n"
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
-            "                [--save file.sav] [--self-test] [--dump frame.ppm]\n");
+            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU]]\n"
+            "       dune2000 --data <Data directory> [--missions <MISSIONS directory>]   (the menus)\n");
 }
 
 static bool parse_options(int argc, char **argv, Options *options)
 {
     memset(options, 0, sizeof *options);
+    bool map_given = false, mission_given = false;
     options->map_name = "2PLAY1";
     options->tileset = "BLOXBASE";
     options->attributes = "TILEATR2";
@@ -68,6 +77,7 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->data_directory = argv[++i];
         } else if (strcmp(argv[i], "--map") == 0 && has_value) {
             options->map_name = argv[++i];
+            map_given = true;
         } else if (strcmp(argv[i], "--tileset") == 0 && has_value) {
             options->tileset = argv[++i];
             options->tileset_given = true;
@@ -76,6 +86,7 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->attributes_given = true;
         } else if (strcmp(argv[i], "--mission") == 0 && has_value) {
             options->mission_path = argv[++i];
+            mission_given = true;
         } else if (strcmp(argv[i], "--missions") == 0 && has_value) {
             options->missions_directory = argv[++i];
         } else if (strcmp(argv[i], "--campaign") == 0 && has_value) {
@@ -86,6 +97,8 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->save_path = argv[++i];
         } else if (strcmp(argv[i], "--dump") == 0 && has_value) {
             options->dump_path = argv[++i];
+        } else if (strcmp(argv[i], "--dump-page") == 0 && has_value) {
+            options->dump_page = argv[++i];
         } else if (strcmp(argv[i], "--self-test") == 0) {
             options->self_test = true;
         } else {
@@ -94,6 +107,8 @@ static bool parse_options(int argc, char **argv, Options *options)
     }
     if (options->campaign_house != 0 && options->missions_directory == NULL) return false;
     if (options->campaign_house != 0 && strchr("AHO", options->campaign_house) == NULL) return false;
+    options->menu_mode = !map_given && !mission_given && options->campaign_house == 0 && !options->self_test &&
+                         (options->dump_path == NULL || options->dump_page != NULL);
     return options->data_directory != NULL;
 }
 
@@ -113,8 +128,12 @@ typedef struct Session {
     HudAssets hud;
     Interface interface;
     Audio audio;
+    MenuSystem menu;
+    bool in_game;              /* a world is running (the menus may sit above it) */
+    GameClock clock;
     char house;                /* campaign house letter or 0 for skirmish */
     int mission_number;
+    char stem[16];             /* campaign mission stem, e.g. A1V2 */
     char mission_path[1024], map_path[1024];
 } Session;
 
@@ -123,11 +142,10 @@ static int house_index(char house)
     return house == 'H' ? 1 : house == 'O' ? 2 : 0;
 }
 
-/* Resolve a campaign mission: "<MISSIONS>/_<STEM>.MIS" (or without the underscore) and "<MISSIONS>/<STEM>.MAP". */
-static bool campaign_paths(const Options *options, char house, int number, Session *session)
+/* Resolve a campaign mission by stem: "<MISSIONS>/_<STEM>.MIS" (or without the underscore) and "<MISSIONS>/<STEM>.MAP". */
+static bool campaign_paths_for_stem(const Options *options, const char *stem, Session *session)
 {
-    char stem[16];
-    snprintf(stem, sizeof stem, "%c%dV1", house, number);
+    if (options->missions_directory == NULL) return false;
     snprintf(session->mission_path, sizeof session->mission_path, "%s/_%s.MIS", options->missions_directory, stem);
     FILE *probe = fopen(session->mission_path, "rb");
     if (probe == NULL) {
@@ -137,7 +155,15 @@ static bool campaign_paths(const Options *options, char house, int number, Sessi
     if (probe == NULL) return false;
     fclose(probe);
     snprintf(session->map_path, sizeof session->map_path, "%s/%s.MAP", options->missions_directory, stem);
+    snprintf(session->stem, sizeof session->stem, "%s", stem);
     return true;
+}
+
+static bool campaign_paths(const Options *options, char house, int number, Session *session)
+{
+    char stem[16];
+    snprintf(stem, sizeof stem, "%c%dV1", house, number);
+    return campaign_paths_for_stem(options, stem, session);
 }
 
 static bool load_map(const Options *options, const Session *session, Map *map)
@@ -287,13 +313,16 @@ static bool load_session(Session *session)
             session->font_colour.palette_red[entry] >> 2, session->font_colour.palette_green[entry] >> 2,
             session->font_colour.palette_blue[entry] >> 2, 0, 240);
     }
-    if (!start_mission(session)) return false;
-    audio_init(&session->audio, &session->data, options->data_directory, session->world.sides[0].house);
+    if (!options->menu_mode && !start_mission(session)) return false;
+    audio_init(&session->audio, &session->data, options->data_directory, options->menu_mode ? 0 : session->world.sides[0].house);
+    if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
+    session->in_game = !options->menu_mode;
     return true;
 }
 
 static void free_session(Session *session)
 {
+    menu_free(&session->menu);
     resource_free(&session->tileset);
     ui_resource_free(&session->ui);
     file_bytes_free(&session->background);
@@ -336,7 +365,19 @@ static bool write_ppm(const char *path, const Framebuffer *buffer, const Palette
 static int run_dump(Session *session, const char *path)
 {
     Framebuffer *frame = calloc(1, sizeof *frame);
-    draw_frame(frame, session, false);
+    const char *page = session->options->dump_page;
+    if (page != NULL) {
+        /* the page above the main menu, after two seconds of animation */
+        MenuSystem *menu = &session->menu;
+        menu_open(menu, "MAINMENU");
+        if (strcmp(page, "MAINMENU") != 0 && !menu_open(menu, page)) return 1;
+        InputState input = {0};
+        for (unsigned t = 0; t < 2000; t += 16) menu_update(menu, &input, t);
+        framebuffer_clear(frame, 0);
+        menu_draw(menu, frame);
+    } else {
+        draw_frame(frame, session, false);
+    }
     bool written = write_ppm(path, frame, &session->data.palette);
     free(frame);
     return written ? 0 : 1;
@@ -365,12 +406,248 @@ static int run_self_test(Session *session)
     return 0;
 }
 
-/* After a finished mission: a campaign win advances, a loss replays; skirmish replays. */
-static bool next_mission(Session *session)
+/* ---- saved-game slots of the menus (11.7): GameSave/S<n>.SAV campaign, P<n>.SAV skirmish ---- */
+
+static void slot_path(const Session *session, int slot, char *out, size_t out_size)
 {
-    if (session->house && session->world.won && session->mission_number < LAST_MISSION) session->mission_number++;
-    if (session->house && !campaign_paths(session->options, session->house, session->mission_number, session)) return false;
-    return start_mission(session);
+    bool skirmish = menu_get_int((MenuSystem *)&session->menu, "gGameType") == GAME_TYPE_SKIRMISH;
+    snprintf(out, out_size, "%s/%c%d.SAV", SAVE_DIRECTORY, skirmish ? 'P' : 'S', slot);
+}
+
+static void refresh_save_slots(Session *session)
+{
+    for (int i = 0; i < MENU_SAVE_SLOTS; i++) {
+        char path[256];
+        slot_path(session, i, path, sizeof path);
+        SaveHeader header;
+        MenuSaveSlot *slot = &session->menu.save_slots[i];
+        slot->used = save_game_read_header(path, &header);
+        slot->full = true;
+        if (slot->used) snprintf(slot->description, sizeof slot->description, "%s", header.description);
+    }
+}
+
+static void ensure_save_directory(void)
+{
+#ifdef _WIN32
+    _mkdir(SAVE_DIRECTORY);
+#else
+    if (mkdir(SAVE_DIRECTORY, 0755) != 0 && errno != EEXIST) {
+        fprintf(stderr, "GameSave directory does not exist - Creating it now.\n");
+    }
+#endif
+}
+
+/* Slot 0 is always the newest: the chosen slot is dropped, the older files move up by one, S0 is written. */
+static void save_to_slot(Session *session, int chosen, const char *description)
+{
+    ensure_save_directory();
+    char from[256], to[256];
+    if (chosen > 0) {
+        slot_path(session, chosen, from, sizeof from);
+        remove(from);
+    }
+    int highest = chosen > 0 ? chosen : MENU_SAVE_SLOTS - 1;
+    for (int i = highest - 1; i >= 0; i--) {
+        slot_path(session, i, from, sizeof from);
+        slot_path(session, i + 1, to, sizeof to);
+        rename(from, to);
+    }
+    SaveHeader header;
+    memset(&header, 0, sizeof header);
+    header.scroll_x = session->interface.view.scroll_x;
+    header.scroll_y = session->interface.view.scroll_y;
+    snprintf(header.description, sizeof header.description, "%s", description);
+    snprintf(header.mission_stem, sizeof header.mission_stem, "%s", session->stem);
+    header.house = (uint8_t)session->house;
+    header.mission_number = (uint8_t)session->mission_number;
+    slot_path(session, 0, to, sizeof to);
+    save_game_write(to, &session->world, &header);
+    refresh_save_slots(session);
+}
+
+static void delete_slot(Session *session, int chosen)
+{
+    char from[256], to[256];
+    slot_path(session, chosen, from, sizeof from);
+    remove(from);
+    for (int i = chosen + 1; i < MENU_SAVE_SLOTS; i++) {
+        slot_path(session, i, from, sizeof from);
+        slot_path(session, i - 1, to, sizeof to);
+        rename(from, to);
+    }
+    refresh_save_slots(session);
+}
+
+static bool load_from_slot(Session *session, int slot)
+{
+    char path[256];
+    slot_path(session, slot, path, sizeof path);
+    SaveHeader header;
+    if (!save_game_read_header(path, &header)) return false;
+    session->house = (char)header.house;
+    session->mission_number = header.mission_number;
+    if (session->house) {
+        if (!campaign_paths_for_stem(session->options, header.mission_stem, session)) return false;
+    } else {
+        session->mission_path[0] = session->map_path[0] = 0;
+    }
+    if (!start_mission(session)) return false;     /* the tileset and tables of the mission */
+    if (!save_game_read(path, &session->world, &header)) return false;
+    session->world.data = &session->data;
+    interface_init(&session->interface, &session->world, session->world.local_side);
+    session->interface.view.scroll_x = header.scroll_x;
+    session->interface.view.scroll_y = header.scroll_y;
+    return true;
+}
+
+/* ---- the mission flow driven by the menus ---- */
+
+static void enter_game(Session *session)
+{
+    session->in_game = true;
+    menu_close_all(&session->menu);
+    session->menu.over_game = false;
+    game_clock_init(&session->clock);
+    session->audio.local_house = session->world.sides[session->world.local_side].house;
+    audio_play_music(&session->audio, mission_music(session));
+}
+
+/* MENU_REQUEST_START_MISSION: a campaign stem ("a1v2"), a skirmish map name, or the globe's choice. */
+static bool start_from_menu(Session *session, const MenuRequest *request)
+{
+    MenuSystem *menu = &session->menu;
+    if (request->value == 1 || menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH) {
+        session->house = 0;
+        session->mission_path[0] = session->map_path[0] = 0;
+        session->stem[0] = 0;
+        Options *options = (Options *)session->options;
+        options->map_name = request->text[0] ? strdup(request->text) : "2PLAY1";
+    } else {
+        char stem[16];
+        if (request->text[0]) {
+            snprintf(stem, sizeof stem, "%s", request->text);
+        } else {
+            snprintf(stem, sizeof stem, "%c%dV1", "AHO"[menu_get_int(menu, "gSideId") % 3], menu_get_int(menu, "gMissionNumber"));
+        }
+        for (char *p = stem; *p; p++) *p = (char)toupper((unsigned char)*p);
+        session->house = stem[0];
+        session->mission_number = stem[1] - '0';
+        menu_set_int(menu, "gSideId", house_index(session->house));
+        menu_set_int(menu, "gMissionNumber", session->mission_number);
+        if (!campaign_paths_for_stem(session->options, stem, session)) {
+            fprintf(stderr, "no mission %s (pass --missions <MISSIONS directory>)\n", stem);
+            return false;
+        }
+    }
+    if (!start_mission(session)) return false;
+    enter_game(session);
+    return true;
+}
+
+/* The mission ended and the player pressed Enter: gather the statistics and open the score page. */
+static void finish_mission(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    const World *world = &session->world;
+    ScoreStats stats;
+    memset(&stats, 0, sizeof stats);
+    stats.local_side = world->local_side;
+    stats.house = world->sides[world->local_side].house % 3;
+    stats.mission_number = session->mission_number;
+    stats.lost = world->lost;
+    stats.campaign = session->house != 0;
+    stats.multiplier = session->house ? session->data.campaign[house_index(session->house) * 10 + session->mission_number].score_multiplier : 1.0f;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const Side *side = &world->sides[s];
+        ScoreRecord *record = &stats.records[s];
+        record->active = side->active;
+        record->house = side->house;
+        record->relation = world->diplomacy[world->local_side][s];
+        record->units_lost = side->units_lost;
+        record->buildings_lost = side->buildings_lost;
+        record->spice_harvested = side->spice_harvested;
+        record->units_destroyed = side->enemy_units_destroyed;
+        record->buildings_destroyed = side->enemy_buildings_destroyed;
+    }
+    score_prepare(menu, &stats);
+    session->in_game = false;
+    menu->last_mission_lost = world->lost;
+    if (session->house && world->won) menu_set_int(menu, "gMissionNumber", session->mission_number + 1);
+    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+    menu_close_all(menu);
+    menu->over_game = false;
+    menu_open(menu, "MAINMENU");
+    menu_open(menu, session->house ? "SCORE_SINGLE" : "SCORE");
+}
+
+/* Apply the option variables the menus drive (11.3). */
+static void apply_options(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    session->audio.sfx_volume = menu_get_int(menu, "gSFXVolume");
+    session->audio.music_volume = menu_get_int(menu, "gCDVolume");
+    int speed = menu_get_int(menu, "gLimitedModelPct");
+    if (speed > 0 && speed != session->clock.speed_percent) {
+        session->clock.speed_percent = speed;
+        game_clock_rebuild_schedule(&session->clock);
+    }
+}
+
+static bool handle_requests(Session *session, bool *quit)
+{
+    MenuSystem *menu = &session->menu;
+    MenuRequest requests[MENU_REQUESTS];
+    int count = menu_take_requests(menu, requests, MENU_REQUESTS);
+    for (int i = 0; i < count; i++) {
+        const MenuRequest *request = &requests[i];
+        switch (request->type) {
+        case MENU_REQUEST_QUIT:
+            *quit = true;
+            break;
+        case MENU_REQUEST_START_MISSION:
+            if (!start_from_menu(session, request)) {
+                menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+                if (menu->page_count == 0) menu_open(menu, "MAINMENU");
+            }
+            break;
+        case MENU_REQUEST_LOAD_SLOT:
+            if (load_from_slot(session, request->value)) {
+                enter_game(session);
+                audio_queue_voice(&session->audio, audio_sound_id(&session->audio, "GAMELOADED"), true, 0, 0);
+            } else {
+                menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+            }
+            break;
+        case MENU_REQUEST_SAVE_SLOT:
+            if (session->in_game) save_to_slot(session, request->value, request->text);
+            break;
+        case MENU_REQUEST_DELETE_SLOT:
+            delete_slot(session, request->value);
+            break;
+        case MENU_REQUEST_RESTART:
+            if (session->in_game && start_mission(session)) enter_game(session);
+            break;
+        case MENU_REQUEST_ABORT:
+            session->in_game = false;
+            menu->over_game = false;
+            if (menu->page_count == 0) menu_open(menu, "MAINMENU");
+            break;
+        case MENU_REQUEST_RESUME:
+            break;
+        case MENU_REQUEST_MUSIC:
+            audio_play_music(&session->audio, request->text);
+            break;
+        case MENU_REQUEST_SAMPLE: {
+            int sound = audio_sound_id(&session->audio, request->text);
+            if (sound >= 0) audio_play_sample(&session->audio, sound, 0x40, 100, 0, 5, 0);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return true;
 }
 
 static int run_game(Session *session)
@@ -381,54 +658,85 @@ static int run_game(Session *session)
     Framebuffer *buffer = calloc(1, sizeof *buffer);
     bool sound = platform_audio_open(platform);
     int16_t *mix = calloc(AUDIO_RATE * 2, sizeof *mix);
-    audio_play_music(&session->audio, mission_music(session));
-    GameClock clock;
-    game_clock_init(&clock);
+    MenuSystem *menu = &session->menu;
+    game_clock_init(&session->clock);
+    if (session->in_game) audio_play_music(&session->audio, mission_music(session));
+    else menu_open(menu, "MAINMENU");
+    refresh_save_slots(session);
     InputState input = {0};
     unsigned second_start = platform_ticks_ms();
     int frames_this_second = 0;
+    bool quit = false;
 
-    while (!input.quit && !session->interface.quit_requested) {
+    while (!input.quit && !quit) {
         platform_poll(platform, &input);
-        interface_update(&session->interface, &session->world, &input, &session->ui);
-        if (options->save_path != NULL && input.pressed[KEY_F5]) {
-            SaveHeader header;
-            memset(&header, 0, sizeof header);
-            header.scroll_x = session->interface.view.scroll_x;
-            header.scroll_y = session->interface.view.scroll_y;
-            snprintf(header.description, sizeof header.description, "quick save");
-            header.house = (uint8_t)session->house;
-            header.mission_number = (uint8_t)session->mission_number;
-            save_game_write(options->save_path, &session->world, &header);
-        }
-        if (options->save_path != NULL && input.pressed[KEY_F8]) {
-            SaveHeader header;
-            if (save_game_read(options->save_path, &session->world, &header)) {
-                interface_init(&session->interface, &session->world, session->world.local_side);
-                session->interface.view.scroll_x = header.scroll_x;
-                session->interface.view.scroll_y = header.scroll_y;
+        unsigned now = platform_ticks_ms();
+        bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;
+        if (menus_open) {
+            menu_update(menu, &input, now);
+            apply_options(session);
+            handle_requests(session, &quit);
+            /* the arrow cursor follows the mouse over the pages */
+            session->interface.hover_x = input.mouse_x;
+            session->interface.hover_y = input.mouse_y;
+            session->interface.cursor_id = 0;
+            session->interface.cursor_frame = 0;
+        } else if (session->in_game) {
+            interface_update(&session->interface, &session->world, &input, &session->ui);
+            if (options->save_path != NULL && input.pressed[KEY_F5]) {
+                SaveHeader header;
+                memset(&header, 0, sizeof header);
+                header.scroll_x = session->interface.view.scroll_x;
+                header.scroll_y = session->interface.view.scroll_y;
+                snprintf(header.description, sizeof header.description, "quick save");
+                snprintf(header.mission_stem, sizeof header.mission_stem, "%s", session->stem);
+                header.house = (uint8_t)session->house;
+                header.mission_number = (uint8_t)session->mission_number;
+                save_game_write(options->save_path, &session->world, &header);
             }
+            if (options->save_path != NULL && input.pressed[KEY_F8]) {
+                SaveHeader header;
+                if (save_game_read(options->save_path, &session->world, &header)) {
+                    session->world.data = &session->data;
+                    interface_init(&session->interface, &session->world, session->world.local_side);
+                    session->interface.view.scroll_x = header.scroll_x;
+                    session->interface.view.scroll_y = header.scroll_y;
+                }
+            }
+            if (session->interface.quit_requested) {
+                /* ESC opens the in-game menu above the paused game (11.4) */
+                session->interface.quit_requested = false;
+                refresh_save_slots(session);
+                menu->over_game = true;
+                menu_open(menu, "INGAME");
+            } else if (session->interface.continue_requested) {
+                session->interface.continue_requested = false;
+                finish_mission(session);
+            } else if (game_clock_should_tick(&session->clock)) {
+                world_tick(&session->world);
+                session->clock.game_ticks = session->world.ticks;
+            }
+        } else {
+            quit = true;    /* nothing to show */
         }
-        if (session->interface.continue_requested) {
-            if (!next_mission(session)) break;
-            game_clock_init(&clock);
-            audio_play_music(&session->audio, mission_music(session));
-            continue;
+        if (session->in_game) {
+            draw_frame(buffer, session, !menus_open);
+            for (int i = 0; i < session->interface.new_message_count; i++) {
+                audio_announce(&session->audio, session->interface.new_messages[i]);
+            }
+            if (session->interface.response_count > 0) {
+                audio_unit_response(&session->audio, &session->world, session->interface.selection.units,
+                                    session->interface.selection.unit_count, session->interface.response_confirm);
+            }
+            audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y);
+        } else {
+            framebuffer_clear(buffer, 0);
         }
-        if (game_clock_should_tick(&clock)) {
-            world_tick(&session->world);
-            clock.game_ticks = session->world.ticks;
+        if (menus_open) {
+            menu_draw(menu, buffer);
+            hud_draw_cursor(buffer, &session->interface, &session->data);
         }
-        draw_frame(buffer, session, true);
         platform_present(platform, buffer, &session->data.palette);
-        for (int i = 0; i < session->interface.new_message_count; i++) {
-            audio_announce(&session->audio, session->interface.new_messages[i]);
-        }
-        if (session->interface.response_count > 0) {
-            audio_unit_response(&session->audio, &session->world, session->interface.selection.units,
-                                session->interface.selection.unit_count, session->interface.response_confirm);
-        }
-        audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y);
         if (sound) {
             int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
             if (wanted > 0) {
@@ -437,9 +745,8 @@ static int run_game(Session *session)
             }
         }
         frames_this_second++;
-        unsigned now = platform_ticks_ms();
         if (now - second_start >= 1000) {
-            game_clock_second_elapsed(&clock, frames_this_second);
+            game_clock_second_elapsed(&session->clock, frames_this_second);
             frames_this_second = 0;
             second_start = now;
         }
@@ -462,8 +769,10 @@ int main(int argc, char **argv)
     session->options = &options;
     if (!load_session(session)) return 1;
     const World *world = &session->world;
-    printf("map %s: %d x %d, tileset %zu entries%s\n", session->map_path[0] ? session->map_path : options.map_name,
-           world->map.width, world->map.height, session->tileset.count, session->house ? " (campaign)" : "");
+    if (!options.menu_mode) {
+        printf("map %s: %d x %d, tileset %zu entries%s\n", session->map_path[0] ? session->map_path : options.map_name,
+               world->map.width, world->map.height, session->tileset.count, session->house ? " (campaign)" : "");
+    }
     int result;
     if (options.dump_path != NULL) {
         result = run_dump(session, options.dump_path);

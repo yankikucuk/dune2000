@@ -17,7 +17,7 @@ plain C.
 | `src/data/` | readers for the original data files (`PALETTE.BIN`, `.R8/.R16`, `.MAP`, `TILEATR*.BIN`, …) |
 | `src/render/` | software renderer: frame buffer, blits, map view, display list |
 | `src/audio/` | the sample manager, voice queues and mixer; reads `GAMESFX` and `SOUND.RS` |
-| `src/interface/` | the in-game interface: selection, input mapping to orders, sidebar and HUD drawing |
+| `src/interface/` | the in-game interface (selection, orders, sidebar, HUD) and the menu engine (`menu.c` pages and widgets, `menu_commands.c` script commands, `score.c`, `globe.c`) |
 | `src/platform/` | SDL3 layer (window, input, audio, presenting the frame buffer) |
 | `src/main.c` | entry point and the frame loop |
 | `tests/` | self-contained C tests (CTest) with synthetic fixtures |
@@ -37,7 +37,22 @@ ctest --preset default
 
 ## Running
 
-The game reads the original `Data` directory of an installed copy:
+The game reads the original `Data` directory of an installed copy. With
+only `--data` (and `--missions` for the campaign files) it starts at the
+main menu like the original; the pages are built from the shipped
+`UI_data` scripts (ADR 0004):
+
+```
+./build/dune2000 --data /path/to/Data --missions /path/to/CD/MISSIONS
+```
+
+In the menus: Escape runs the page's cancel button, Enter the default
+one, a click outside a dialog closes it. In the game Escape opens the
+in-game menu (load, save, delete, settings, abort, briefing, resume);
+saved games go to `GameSave/` under the working directory and the high
+scores to `GameSave/hs.dat`.
+
+The map and mission options skip the menus and start a world directly:
 
 ```
 ./build/dune2000 --data /path/to/Data --map 2PLAY1 --tileset BLOXBASE --attributes TILEATR2
@@ -63,7 +78,8 @@ scroll, Escape quits. `--self-test` loads the map and every fixed
 table (`Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`, `BUILEXP`,
 `TECHPOS`, `COLOURS`, `FONT`, `CIRCLES`, `DATA.R8`, `MOUSE.R8`, the `.uib`
 tables) and exits;
-`--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid).
+`--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid);
+`--dump-page MAINMENU` draws a menu page instead of the map.
 Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
 an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).
 

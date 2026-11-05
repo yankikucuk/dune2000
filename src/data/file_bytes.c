@@ -1,6 +1,12 @@
 #include "data/file_bytes.h"
 
 #include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <strings.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,4 +58,34 @@ void file_path_join(char *out, size_t out_size, const char *directory, const cha
     bool needs_separator = directory_length > 0 && directory[directory_length - 1] != '/' &&
                            directory[directory_length - 1] != '\\';
     snprintf(out, out_size, "%s%s%s", directory, needs_separator ? "/" : "", name);
+}
+
+bool file_find_nocase(const char *directory, const char *name, char *out, size_t out_size)
+{
+    /* the exact name first: cheap and the common case */
+    file_path_join(out, out_size, directory, name);
+    FILE *probe = fopen(out, "rb");
+    if (probe != NULL) {
+        fclose(probe);
+        return true;
+    }
+#ifdef _WIN32
+    /* Windows file systems are case-insensitive already */
+    (void)name;
+    return false;
+#else
+    DIR *stream = opendir(directory);
+    if (stream == NULL) return false;
+    struct dirent *entry;
+    bool found = false;
+    while ((entry = readdir(stream)) != NULL) {
+        if (strcasecmp(entry->d_name, name) == 0) {
+            file_path_join(out, out_size, directory, entry->d_name);
+            found = true;
+            break;
+        }
+    }
+    closedir(stream);
+    return found;
+#endif
 }

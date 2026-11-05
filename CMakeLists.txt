@@ -58,6 +58,12 @@ add_library(dune2000_core STATIC
   src/render/shade.c
   src/interface/interface.c
   src/interface/hud.c
+  src/interface/menu.c
+  src/interface/menu_commands.c
+  src/interface/score.c
+  src/interface/globe.c
+  src/data/ui_image.c
+  src/data/ui_script.c
 )
 target_link_libraries(dune2000_core PUBLIC $<$<PLATFORM_ID:Linux>:m>)
 target_include_directories(dune2000_core PUBLIC src)

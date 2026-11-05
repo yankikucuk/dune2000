@@ -1,7 +1,9 @@
 #include "platform/sdl_platform.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct Platform {
     SDL_Window *window;
@@ -92,6 +94,9 @@ static GameKey key_of(SDL_Scancode scancode)
     case SDL_SCANCODE_7: return KEY_DIGIT_7;
     case SDL_SCANCODE_8: return KEY_DIGIT_8;
     case SDL_SCANCODE_9: return KEY_DIGIT_9;
+    case SDL_SCANCODE_BACKSPACE: return KEY_BACKSPACE;
+    case SDL_SCANCODE_TAB: return KEY_TAB;
+    case SDL_SCANCODE_DELETE: return KEY_DELETE;
     default: return KEY_NONE;
     }
 }
@@ -102,12 +107,16 @@ void platform_poll(Platform *platform, InputState *input)
     for (int i = 0; i < KEY_COUNT; i++) input->pressed[i] = false;
     input->left_pressed = input->left_released = false;
     input->right_pressed = input->right_released = false;
+    input->text[0] = 0;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) {
             input->quit = true;
         } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
             GameKey key = key_of(event.key.scancode);
             if (key != KEY_NONE) input->pressed[key] = true;
+        } else if (event.type == SDL_EVENT_TEXT_INPUT) {
+            size_t length = strlen(input->text);
+            snprintf(input->text + length, sizeof input->text - length, "%s", event.text.text);
         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
             bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
             if (event.button.button == SDL_BUTTON_LEFT) {

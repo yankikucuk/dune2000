@@ -20,4 +20,9 @@ void file_bytes_free(FileBytes *file);
 /* Join a directory and a file name with the platform separator into out (NUL terminated). */
 void file_path_join(char *out, size_t out_size, const char *directory, const char *name);
 
+/* Find a file in a directory ignoring the case of its name (the shipped
+   Data tree mixes cases and the original ran on a case-insensitive file
+   system). Writes the full path into out; false when nothing matches. */
+bool file_find_nocase(const char *directory, const char *name, char *out, size_t out_size);
+
 #endif
