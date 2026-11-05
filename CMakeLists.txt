@@ -31,6 +31,7 @@ add_library(dune2000_core STATIC
   src/core/building.c
   src/core/production.c
   src/core/delivery.c
+  src/core/transport.c
   src/core/combat.c
   src/core/orders.c
   src/core/opponent.c

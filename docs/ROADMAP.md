@@ -55,4 +55,11 @@ platforms and passing tests.
     port's format (F5 / F8 with `--save`). Left: the briefing and score
     pages, the globe, menus and the widget engine (11.2, 11.3, 11.6),
     high scores.
-11. Network play (deferred).
+11. **Special units** (done): the carryall request table with lifts for
+    far harvesters and repair runs, the sandworm (hunt, target, sleep,
+    thumper attraction, worm signs), the Devastator self-destruct, the
+    thumper, the Deviator side transfer and return, the repair pad states,
+    the Death Hand flight and burst, ornithopter strikes and saboteur /
+    fremen launches through order 48. Left: the opponent's
+    DoSpecialWeapons and airlift protection.
+12. Network play (deferred).

@@ -782,6 +782,18 @@ static void claim_cell(World *world, Unit *unit, const UnitTemplate *template, i
     (void)unit;
 }
 
+void unit_claim_cells(World *world, GameObject *object, int side)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = template_of(world, unit);
+    if ((unit->flags & UNIT_AIR) || !map_contains(&world->map, unit->tile_x, unit->tile_y)) return;
+    if (template->infantry) {
+        unsigned mask = free_infantry_slot_mask(cell_at(world, unit->tile_x, unit->tile_y)->flags);
+        unit->slot_current = unit->slot_next = (uint8_t)(mask ? slot_of_mask(mask) : 0);
+    }
+    claim_cell(world, unit, template, side, unit->tile_x, unit->tile_y, unit->slot_current);
+}
+
 void unit_release_cells(World *world, GameObject *object, int side)
 {
     Unit *unit = &object->as.unit;

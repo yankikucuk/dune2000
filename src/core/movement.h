@@ -68,6 +68,9 @@ bool move_unit_simple(struct World *world, struct Side *side, GameObject *object
 /* GetSpeed (0x487610) with the damage scaling of MoveUnit (spec 10.3). */
 int32_t unit_step_speed(const struct World *world, const Unit *unit, bool scale_for_damage);
 
+/* Claim the current tile for a unit set down by a carryall or transferred. */
+void unit_claim_cells(struct World *world, GameObject *object, int side);
+
 /* Release the cell occupancy bits of a unit (death, side transfer). */
 void unit_release_cells(struct World *world, GameObject *object, int side);
 

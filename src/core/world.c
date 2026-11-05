@@ -6,6 +6,7 @@
 #include "core/unit.h"
 #include "core/building.h"
 #include "core/delivery.h"
+#include "core/transport.h"
 
 #include <string.h>
 
@@ -325,7 +326,7 @@ void world_tick(World *world)
     }
     Side *phase_side = &world->sides[world->ticks & 7];
     if (phase_side->active) {
-        /* carryall requests (0x4560a0) come with the harvester pick-up code */
+        transport_manage_requests(world, phase_side);
         production_starport_tick(world, phase_side);
         delivery_tick(world, phase_side);
     }

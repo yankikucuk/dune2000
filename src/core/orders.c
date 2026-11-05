@@ -1,5 +1,6 @@
 #include "core/orders.h"
 #include "core/building.h"
+#include "core/delivery.h"
 #include "core/combat.h"
 #include "core/movement.h"
 #include "core/production.h"
@@ -261,10 +262,67 @@ void order_execute(World *world, const Order *order)
     case ORDER_STARPORT_CANCEL: production_starport_cancel(world, side); break;
     case ORDER_UPGRADE_PICK: production_pick_upgrade(world, side, order->list[0]); break;
     case ORDER_UPGRADE_CANCEL: production_cancel_upgrade(world, side); break;
-    case ORDER_SPECIAL_WEAPON:
-        /* Death Hand, ornithopter strike, saboteur and fremen launches come
-           with the special units milestone */
+    case ORDER_SPECIAL_WEAPON: {
+        int kind = order->list[0];
+        const Templates *templates = &world->data->templates;
+        int slot = -1;
+        for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
+            int type = side->unit_queue[q].type;
+            if (type >= 0 && templates->units[type].special_kind == kind && side->unit_queue[q].progress >= PROGRESS_COMPLETE) slot = q;
+        }
+        if (slot < 0) break;
+        int template_index = side->unit_queue[slot].type;
+        memset(&side->unit_queue[slot], 0, sizeof side->unit_queue[slot]);
+        side->unit_queue[slot].type = -1;
+        if (kind == KIND_DEATH_HAND) {
+            uint16_t palace = NO_OBJECT;
+            for (int k = BUILDING_KIND_PALACE_A; k <= BUILDING_KIND_PALACE_C && palace == NO_OBJECT; k++) {
+                int primary = building_primary_slot(k);
+                if (primary >= 0) palace = side->primary[primary];
+            }
+            int x = order->building_x, y = order->building_y;
+            int accuracy = world->data->vars.death_hand_accuracy;
+            if (accuracy > 0) {
+                x += rng_next(&world->rng) % (2 * accuracy) - accuracy;
+                y += rng_next(&world->rng) % (2 * accuracy) - accuracy;
+            }
+            int sx = palace != NO_OBJECT ? side_object(side, palace)->as.building.origin_x : x;
+            int sy = palace != NO_OBJECT ? side_object(side, palace)->as.building.origin_y : y;
+            uint16_t missile = unit_spawn(world, order->side, template_index, sx, sy, sx, sy, 0, 0);
+            if (missile != NO_OBJECT) {
+                Unit *unit = &side_object(side, missile)->as.unit;
+                unit->destination_x = (uint8_t)(x < 0 ? 0 : x >= world->map.width ? world->map.width - 1 : x);
+                unit->destination_y = (uint8_t)(y < 0 ? 0 : y >= world->map.height ? world->map.height - 1 : y);
+                unit->flags &= ~(uint32_t)UNIT_TURRET_LOCKED;
+                unit->state = UNIT_STATE_TRAVEL;
+            }
+        } else if (kind == KIND_ORNITHOPTER) {
+            for (int i = 0; i < 3; i++) {
+                int ex = order->building_x, ey = order->building_y;
+                int facing = delivery_map_edge(world, &ex, &ey, i * 2);
+                uint16_t bird = unit_spawn(world, order->side, template_index, ex, ey, ex, ey, 0, 0);
+                if (bird == NO_OBJECT) continue;
+                Unit *unit = &side_object(side, bird)->as.unit;
+                unit->x = ex << 21;
+                unit->y = ey << 21;
+                unit->facing = unit->turret_facing = (uint8_t)facing;
+                unit->destination_x = order->building_x;
+                unit->destination_y = order->building_y;
+                unit->cargo = 12;
+                unit->flags |= UNIT_STRIKE | UNIT_DELIVERY_FLIGHT;
+                unit_set_state(world, side_object(side, bird), UNIT_STATE_TRAVEL);
+            }
+        } else {
+            uint16_t unit;
+            production_factory_for(world, side, template_index, true, &unit);
+            if (unit != NO_OBJECT && kind == KIND_FREMEN) {
+                for (int i = 1; i < world->data->vars.number_of_fremen; i++) {
+                    production_factory_for(world, side, template_index, true, &unit);
+                }
+            }
+        }
         break;
+    }
     case ORDER_PLAYER_LEFT:
         side->active = false;
         break;

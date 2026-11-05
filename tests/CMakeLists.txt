@@ -47,6 +47,10 @@ add_executable(test_campaign test_campaign.c)
 target_link_libraries(test_campaign PRIVATE dune2000_core)
 add_test(NAME campaign COMMAND test_campaign)
 
+add_executable(test_special test_special.c)
+target_link_libraries(test_special PRIVATE dune2000_core)
+add_test(NAME special COMMAND test_special)
+
 # Integration test against an installed copy; skipped (exit 77) when
 # DUNE2000_DATA is not set.
 add_executable(test_real_data test_real_data.c)

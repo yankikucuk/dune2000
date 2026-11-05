@@ -16,6 +16,7 @@
 #define DELIVERY_UNITS 40
 #define STARPORT_OFFERS 8
 #define PRIMARY_KIND_COUNT 20
+#define CARRYALL_REQUEST_SLOTS 32
 #define TYPE_COUNT 100
 
 typedef struct ObjectList {
@@ -45,6 +46,18 @@ typedef struct Delivery {
     uint8_t kind;                    /* 1 carryall drop, 2 frigate */
     uint8_t action;
 } Delivery;
+
+/* A carryall request (spec 7.1.1, 20-byte records at +0x2660c). */
+typedef struct CarryallRequest {
+    uint8_t pickup_x, pickup_y;
+    uint8_t drop_x, drop_y;
+    uint8_t kind;
+    uint8_t status;              /* 0 free, 1 pending, 2 assigned, 3 cancelled */
+    uint16_t unit;               /* the waiting unit */
+    uint16_t carrier;
+    int32_t age;
+    int32_t saved_state;         /* the waiting unit's state to restore */
+} CarryallRequest;
 
 typedef struct Side {
     GameObject pool[SIDE_POOL_SIZE];
@@ -88,6 +101,8 @@ typedef struct Side {
     uint16_t last_unit_added;     /* +0x260b0 */
     uint16_t primary[PRIMARY_KIND_COUNT]; /* +0x26098.. primary building per kind, NO_OBJECT */
     Delivery deliveries[DELIVERY_SLOTS];  /* +0x262ec */
+    CarryallRequest requests[CARRYALL_REQUEST_SLOTS];   /* +0x2660c */
+    uint8_t request_count;                /* +0x2688c: grows with the carryalls, at most 32 */
     uint8_t starport_offers[STARPORT_OFFERS];   /* +0x262a8 unit templates */
     uint8_t starport_upgrades[STARPORT_OFFERS]; /* +0x262c8 */
     int32_t starport_stock[MAX_UNIT_TEMPLATES]; /* +0x24358 */

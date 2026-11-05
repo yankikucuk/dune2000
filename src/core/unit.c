@@ -3,6 +3,7 @@
 #include "core/credits.h"
 #include "core/delivery.h"
 #include "core/production.h"
+#include "core/transport.h"
 #include "core/bullet.h"
 #include "core/combat.h"
 #include "core/explosion.h"
@@ -57,6 +58,9 @@ static const UnitTemplate *template_of(const World *world, const Unit *unit)
 {
     return &world->data->templates.units[unit->template_index];
 }
+
+static void maybe_request_lift(World *world, Side *side, GameObject *object);
+static bool death_hand_flight(World *world, Side *side, GameObject *object);
 
 static bool is_air_kind(int kind)
 {
@@ -356,8 +360,12 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
         break;
     case KIND_CARRYALL:
         side->live_carryalls++;
+        if (side->request_count < CARRYALL_REQUEST_SLOTS) side->request_count++;
         unit->flags |= UNIT_AIR;
         unit->altitude = AIR_ALTITUDE;
+        break;
+    case KIND_SANDWORM:
+        unit->flags |= UNIT_NOT_DRAWN;
         break;
     case KIND_FRIGATE:
     case KIND_ORNITHOPTER:
@@ -565,7 +573,9 @@ static void state_idle(World *world, Side *side, GameObject *object)
         unit_set_state(world, object, UNIT_STATE_HARVEST);
         return;
     }
-    if ((unit->flags & UNIT_AIR) && (unit->flags & UNIT_DELIVERY_FLIGHT)) {
+    if (template->special_kind == KIND_CARRYALL || template->special_kind == KIND_FRIGATE) {
+        if (transport_carryall_idle(world, side, object)) return;
+    } else if ((unit->flags & UNIT_AIR) && (unit->flags & UNIT_DELIVERY_FLIGHT)) {
         unit->flags |= UNIT_LEAVING;
         int exit_x = unit->tile_x, exit_y = unit->tile_y;
         delivery_map_edge(world, &exit_x, &exit_y, 0);
@@ -584,6 +594,14 @@ static void state_idle(World *world, Side *side, GameObject *object)
 static void state_travel(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
+    if (unit->flags & UNIT_DEATH_HAND_FLIGHT) {
+        if (!death_hand_flight(world, side, object)) {
+            unit->flags |= UNIT_CONSUMED;
+            unit->death_delay = 0;
+            unit->state = UNIT_STATE_DYING;
+        }
+        return;
+    }
     if (unit->flags & UNIT_AIR) {
         if (!unit_fly_to_target(world, side, object, false)) {
             if ((unit->flags & UNIT_DELIVERY_FLIGHT) && !(unit->flags & UNIT_LEAVING)) {
@@ -658,8 +676,9 @@ static void state_harvester_drive(World *world, Side *side, GameObject *object)
 {
     if (!move_unit(world, side, object, world->tick_random)) {
         unit_set_state(world, object, UNIT_STATE_HARVEST);
+        return;
     }
-    /* the carryall request above HarvesterDriveDistance comes with deliveries */
+    maybe_request_lift(world, side, object);
 }
 
 static void state_harvest(World *world, Side *side, GameObject *object)
@@ -738,6 +757,7 @@ static void state_return_to_refinery(World *world, Side *side, GameObject *objec
     }
     unit_scatter_on_tile(world, side, object, dock_x, dock_y);
     move_unit(world, side, object, world->tick_random);
+    maybe_request_lift(world, side, object);
 }
 
 static void state_enter_refinery(World *world, Side *side, GameObject *object)
@@ -960,14 +980,17 @@ bool find_free_neighbour_of(World *world, const GameObject *object, int side, in
 /* State 21: a delivery carrier unloads over its drop tile. */
 static void state_carryall_job(World *world, Side *side, GameObject *object)
 {
+    transport_carryall_job(world, side, object);
+}
+
+/* The carryall request of states 11 and 13 (0x482a04). */
+static void maybe_request_lift(World *world, Side *side, GameObject *object)
+{
     Unit *unit = &object->as.unit;
-    if (!delivery_unload(world, side, object)) {
-        unit->flags |= UNIT_LEAVING;
-        int exit_x = unit->tile_x, exit_y = unit->tile_y;
-        delivery_map_edge(world, &exit_x, &exit_y, 0);
-        unit->destination_x = (uint8_t)exit_x;
-        unit->destination_y = (uint8_t)exit_y;
-        unit_set_state(world, object, UNIT_STATE_TRAVEL);
+    if (unit->steps_left > 0) return;
+    int64_t dx = unit->destination_x - unit->tile_x, dy = unit->destination_y - unit->tile_y;
+    if (dx * dx + dy * dy > world->data->vars.harvester_drive_distance) {
+        transport_request(world, side, object, unit->state);
     }
 }
 
@@ -1246,12 +1269,303 @@ static void state_attack_tile_on_route(World *world, Side *side, GameObject *obj
 
 static void state_wait_carryall(World *world, Side *side, GameObject *object)
 {
-    Unit *unit = &object->as.unit;
-    unit->ticks_stationary = 0;
-    if ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT) {
-        unit_guard_fire(world, side, object);
+    transport_wait_for_lift(world, side, object);
+}
+
+/* States 24 .. 26: the repair pad (spec 7.1.2). */
+static GameObject *find_repair_pad(World *world, Side *side, const Unit *unit, uint16_t *index)
+{
+    if (unit->repair_pad_index != NO_OBJECT && unit->repair_pad_index < SIDE_POOL_SIZE) {
+        GameObject *pad = side_object(side, unit->repair_pad_index);
+        if (pad->kind == OBJECT_BUILDING && world->data->templates.buildings[pad->as.building.template_index].kind == BUILDING_KIND_REPAIR_PAD) {
+            *index = unit->repair_pad_index;
+            return pad;
+        }
     }
-    /* the request table check (spec 7.1.1) comes with the carryall requests */
+    int64_t best = INT64_MAX;
+    GameObject *found = NULL;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        GameObject *object = side_object(side, i);
+        if (world->data->templates.buildings[object->as.building.template_index].kind != BUILDING_KIND_REPAIR_PAD) continue;
+        int64_t dx = object->as.building.origin_x - unit->tile_x, dy = object->as.building.origin_y - unit->tile_y;
+        if (dx * dx + dy * dy < best) {
+            best = dx * dx + dy * dy;
+            found = object;
+            *index = i;
+        }
+    }
+    return found;
+}
+
+static void state_go_to_repair(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    uint16_t index = NO_OBJECT;
+    GameObject *pad = find_repair_pad(world, side, unit, &index);
+    if (pad == NULL) {
+        unit_set_state(world, object, UNIT_STATE_IDLE);
+        return;
+    }
+    unit->repair_pad_index = index;
+    int dock_x, dock_y;
+    building_dock(world, &pad->as.building, &dock_x, &dock_y);
+    unit->destination_x = (uint8_t)dock_x;
+    unit->destination_y = (uint8_t)dock_y;
+    if (at_dock(unit, dock_x, dock_y) && unit->steps_left == 0) {
+        world_announce(world, side->index, MESSAGE_REPAIR_UNIT);
+        if (credits_total(side) <= 0) world_announce(world, side->index, MESSAGE_LOW_MONEY);
+        unit_set_state(world, object, UNIT_STATE_REPAIRING);
+        return;
+    }
+    unit_scatter_on_tile(world, side, object, dock_x, dock_y);
+    move_unit(world, side, object, world->tick_random);
+    int64_t dx = dock_x - unit->tile_x, dy = dock_y - unit->tile_y;
+    if (unit->steps_left == 0 && dx * dx + dy * dy > world->data->vars.repair_drive_distance) {
+        transport_request(world, side, object, unit->state);
+    }
+}
+
+static void state_repairing(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = template_of(world, unit);
+    GameObject *pad = unit->repair_pad_index != NO_OBJECT ? side_object(side, unit->repair_pad_index) : NULL;
+    if (pad == NULL || pad->kind != OBJECT_BUILDING || pad->as.building.owner_side != side->index) {
+        unit_set_state(world, object, UNIT_STATE_LEAVE_PAD);
+        return;
+    }
+    if (unit->hit_points >= template->hit_points) {
+        unit->previous_state = 2;
+        world_announce(world, side->index, MESSAGE_UNIT_REPAIRED);
+        unit_set_state(world, object, UNIT_STATE_LEAVE_PAD);
+        return;
+    }
+    int32_t value = world->data->vars.unit_repair_value;
+    int32_t cost = production_unit_cost(world, side, unit->template_index) * value / (template->hit_points > 0 ? template->hit_points : 1) / 2;
+    if (cost < 1) cost = 1;
+    if (!credits_take(side, cost)) {
+        if (!side->low_money_announced) {
+            world_announce(world, side->index, MESSAGE_LOW_MONEY);
+            side->low_money_announced = true;
+        }
+        return;
+    }
+    pad->as.building.flags |= BUILDING_ONE_SHOT_ACTIVITY;
+    unit->hit_points += value;
+    if (unit->hit_points > template->hit_points) unit->hit_points = template->hit_points;
+}
+
+/* States 27 .. 29: the sandworm (spec 7.1.2). */
+static bool thumper_active_at(World *world, int x, int y)
+{
+    const MapCell *cell = map_cell(&world->map, x, y);
+    if (!(cell->flags & CELL_SAND)) return false;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            const Unit *unit = &side_object(side, i)->as.unit;
+            if (unit->tile_x == x && unit->tile_y == y && unit->state == UNIT_STATE_THUMPER) return true;
+        }
+    }
+    return false;
+}
+
+static bool worm_find_target(World *world, const Unit *worm, int *out_x, int *out_y)
+{
+    const Templates *templates = &world->data->templates;
+    int64_t best = INT64_MAX;
+    bool found = false;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            const Unit *unit = &side_object(side, i)->as.unit;
+            const UnitTemplate *template = &templates->units[unit->template_index];
+            if (unit->state == UNIT_STATE_DYING || (unit->flags & (UNIT_AIR | UNIT_CARRIED)) || template->special_kind == KIND_SANDWORM) continue;
+            if (!map_contains(&world->map, unit->tile_x, unit->tile_y)) continue;
+            bool thumper = unit->state == UNIT_STATE_THUMPER && thumper_active_at(world, unit->tile_x, unit->tile_y);
+            bool vehicle_on_sand = !template->infantry && (map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_SAND);
+            if (!thumper && !vehicle_on_sand) continue;
+            int64_t dx = unit->tile_x - worm->tile_x, dy = unit->tile_y - worm->tile_y;
+            int64_t distance = thumper ? -1 : dx * dx + dy * dy;
+            if (distance < best) {
+                best = distance;
+                *out_x = unit->tile_x;
+                *out_y = unit->tile_y;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+static void state_worm_hunt(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = template_of(world, unit);
+    if (unit->hit_points < template->hit_points / 2) {
+        unit->countdown = world->data->vars.sandworm_shot_sleep;
+        unit_set_state(world, object, UNIT_STATE_WORM_SLEEP);
+        return;
+    }
+    if (!move_unit(world, side, object, world->tick_random)) {
+        /* arrived: eat a non-infantry unit on the tile */
+        for (int s = 0; s < SIDE_COUNT; s++) {
+            Side *victim_side = &world->sides[s];
+            for (uint16_t i = side_first(victim_side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(victim_side, i)->next) {
+                Unit *victim = &side_object(victim_side, i)->as.unit;
+                if (i == object->index && s == side->index) continue;
+                const UnitTemplate *victim_template = template_of(world, victim);
+                if (victim->tile_x != unit->tile_x || victim->tile_y != unit->tile_y || victim_template->infantry
+                    || (victim->flags & UNIT_AIR) || victim->state == UNIT_STATE_DYING) continue;
+                victim->flags |= UNIT_NOT_DRAWN;
+                unit_kill(world, s, i, side->index, object->index, ANIMATION_DEATH_LAST);
+                if (template->death_explosion != 0xff) {
+                    explosion_spawn(world, side->index, template->death_explosion, unit->x, unit->y, 0, 0, 0, 0, 0);
+                    explosion_spawn(world, side->index, template->death_explosion + 1, unit->x, unit->y, 0, 0, 0, 0, 0);
+                }
+                unit->cargo++;
+                break;
+            }
+        }
+        unit->countdown = 50;
+        unit_set_state(world, object, UNIT_STATE_WORM_TARGET);
+        return;
+    }
+    if (unit->route_blocked) {
+        int x, y;
+        if (worm_find_target(world, unit, &x, &y)) {
+            unit->destination_x = (uint8_t)x;
+            unit->destination_y = (uint8_t)y;
+        }
+    }
+    if ((rng_next(&world->rng) % 80) == 0) {
+        int sign = world->data->templates.special_ids[73 + rng_next(&world->rng) % 6];   /* EX_WORMSN1..6 */
+        if (sign != 0xff) explosion_spawn(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
+        world_voice(world, world->local_side, 88, true, 2000, 0);   /* S_WORMSIGN */
+    }
+}
+
+static void state_worm_target(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->countdown > 0) {
+        unit->countdown--;
+        return;
+    }
+    (void)side;
+    int x, y;
+    if (unit->cargo >= world->data->vars.sandworm_appetite) {
+        unit->countdown = world->data->vars.sandworm_fed_sleep;
+        unit_set_state(world, object, UNIT_STATE_WORM_SLEEP);
+        return;
+    }
+    if (!worm_find_target(world, unit, &x, &y)) {
+        x = rng_next(&world->rng) % world->map.width;
+        y = rng_next(&world->rng) % world->map.height;
+    }
+    unit->destination_x = (uint8_t)x;
+    unit->destination_y = (uint8_t)y;
+    unit->next_tile_x = unit->tile_x;
+    unit->next_tile_y = unit->tile_y;
+    unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+    unit_set_state(world, object, UNIT_STATE_WORM_HUNT);
+}
+
+static void state_worm_sleep(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    (void)side;
+    unit->flags |= UNIT_HIDDEN;
+    if (++unit->turret_turn_countdown < 101) return;
+    unit->turret_turn_countdown = 0;
+    if (unit->countdown > 0) {
+        unit->countdown--;
+        return;
+    }
+    unit->hit_points = template_of(world, unit)->hit_points;
+    unit->cargo = 0;
+    unit->destination_x = (uint8_t)(rng_next(&world->rng) % world->map.width);
+    unit->destination_y = (uint8_t)(rng_next(&world->rng) % world->map.height);
+    unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+    unit_set_state(world, object, UNIT_STATE_WORM_HUNT);
+}
+
+/* State 31: the Devastator self-destruct. */
+static void state_self_destruct(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const Templates *templates = &world->data->templates;
+    if ((rng_next(&world->rng) % 3) == 0) {
+        int spark = templates->special_ids[81 + rng_next(&world->rng) % 3];   /* EX_DEVSPARK1..3 */
+        if (spark != 0xff) explosion_spawn(world, side->index, spark, unit->x, unit->y, 0, 0, 0, 0, 0);
+    }
+    if (unit->cargo > 0) {
+        unit->cargo--;
+        return;
+    }
+    int death = templates->special_ids[84];    /* EX_DEVDEATH */
+    if (death != 0xff) explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
+    int bullet = templates->special_ids[51];   /* the Devastator bullet 0x6cec4b */
+    unit->flags |= UNIT_CONSUMED;
+    unit->death_delay = 0;
+    unit->state = UNIT_STATE_DYING;
+    if (bullet != 0xff) combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, bullet, side->index, object->index);
+}
+
+/* State 32: the thumper. */
+static void state_thumper(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit_turn_body(world, unit, 8)) return;
+    unit_set_animation(world, unit, ANIMATION_THUMPER);
+    if (unit->animation_id != ANIMATION_THUMPER) unit->animation_id = ANIMATION_THUMPER;
+    if (++unit->countdown < 3) return;
+    unit->countdown = 0;
+    unit->animation_frame++;
+    if (unit->animation_frame > ANIMATION_RANGE[ANIMATION_THUMPER][1]) {
+        unit->animation_frame = (uint8_t)ANIMATION_RANGE[ANIMATION_THUMPER][0];
+        if (++unit->cargo >= 60) unit->cargo = 0;
+        int puff = world->data->templates.special_ids[79];   /* EX_THPUFF */
+        if (puff != 0xff) explosion_spawn(world, side->index, puff, unit->x, unit->y, 0, 0, 0, 0, 0);
+        world_sound_at(world, 12, unit->tile_x, unit->tile_y);   /* S_THUMPER */
+    }
+}
+
+/* Death Hand flight (0x47cff0): north off the map, back in above the
+   target column, then a burst of 40 bullets of the primary weapon. */
+static bool death_hand_flight(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = template_of(world, unit);
+    int32_t speed = template->speed;
+    if (!(unit->flags & UNIT_TURRET_LOCKED)) {
+        /* climbing north until off the map (bit 15 marks the apex) */
+        unit->facing = 0;
+        unit->y -= speed;
+        unit->altitude += 1 << 16;
+        if ((unit->y >> 16) < -64) {
+            unit->flags |= UNIT_TURRET_LOCKED;
+            unit->x = ((int32_t)unit->destination_x * TILE_PIXELS + 16) << 16;
+            unit->y = -(64 << 16);
+            unit->facing = 16;
+        }
+        return true;
+    }
+    unit->y += speed;
+    if (unit->altitude > 0) unit->altitude -= 1 << 16;
+    int32_t target_y = ((int32_t)unit->destination_y * TILE_PIXELS + 16) << 16;
+    unit->tile_x = unit->next_tile_x = unit->destination_x;
+    unit->tile_y = unit->next_tile_y = (uint8_t)(((unit->y >> 16) >> 5) < 0 ? 0 : ((unit->y >> 16) >> 5));
+    if (unit->y < target_y) return true;
+    if (template->primary_weapon != 0xff) {
+        int x = unit->x >> 16, y = unit->y >> 16;
+        for (int i = 0; i < 40; i++) {
+            int tx = x + rng_next(&world->rng) % 160 - 80;
+            int ty = y + rng_next(&world->rng) % 160 - 80;
+            bullet_spawn(world, side->index, template->primary_weapon, rng_next(&world->rng) & 15, object->index, x, y, tx, ty, NO_OBJECT, NO_SIDE);
+        }
+    }
+    return false;
 }
 
 /* State 23: the engineer captures, the saboteur destroys (spec 7.1.2). */
@@ -1308,6 +1622,14 @@ static void prologue(World *world, Side *side, GameObject *object)
                  || (target->kind == OBJECT_BUILDING && target->as.building.state == BUILDING_STATE_DYING)
                  || world->diplomacy[side->index][unit->target_side] == 0;
         if (drop) unit->target_index = NO_OBJECT;
+    }
+    if ((unit->flags & UNIT_DEVIATED) && (world->ticks & 7) == 0) {
+        if (unit->deviation_timer > 0) unit->deviation_timer--;
+        if (unit->deviation_timer == 0 && !(map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_BUILDING)) {
+            unit->flags &= ~(uint32_t)UNIT_DEVIATED;
+            unit_transfer_side(world, side->index, object->index, unit->original_side, false);
+            return;
+        }
     }
     if (!template->infantry && unit->smoke_timer > 0) {
         unit->smoke_timer--;
@@ -1369,15 +1691,69 @@ bool unit_update(World *world, Side *side, GameObject *object)
     case UNIT_STATE_CARRYALL_JOB: state_carryall_job(world, side, object); break;
     case UNIT_STATE_LEAVE_PAD: state_leave_pad(world, side, object); break;
     case UNIT_STATE_MCV_DEPLOY: state_mcv_deploy(world, side, object); break;
+    case UNIT_STATE_GO_TO_REPAIR: state_go_to_repair(world, side, object); break;
+    case UNIT_STATE_REPAIRING: state_repairing(world, side, object); break;
+    case UNIT_STATE_WORM_HUNT: state_worm_hunt(world, side, object); break;
+    case UNIT_STATE_WORM_TARGET: state_worm_target(world, side, object); break;
+    case UNIT_STATE_WORM_SLEEP: state_worm_sleep(world, side, object); break;
+    case UNIT_STATE_SELF_DESTRUCT: state_self_destruct(world, side, object); break;
+    case UNIT_STATE_THUMPER: state_thumper(world, side, object); break;
+    case 19: break;    /* being carried: the carrier moves the record */
     default:
-        /* hunt, attack, carryall, repair, sandworm, deploy and special states
-           are implemented by the combat, building and opponent milestones;
-           until then the unit stands guard */
         turret_sweep(world, unit);
         infantry_fidget(world, unit);
         break;
     }
+    /* the common tail (0x4838b8): a loaded carryall carries its cargo along */
+    if ((unit->flags & UNIT_CARRIED) && (unit->flags & UNIT_AIR) && !(unit->flags & UNIT_DELIVERY_FLIGHT)
+        && template_of(world, unit)->special_kind == KIND_CARRYALL && unit->target_index != NO_OBJECT) {
+        GameObject *cargo = side_object(side, unit->target_index);
+        if (cargo->kind == OBJECT_UNIT && (cargo->as.unit.flags & UNIT_CARRIED)) {
+            Unit *load = &cargo->as.unit;
+            load->x = unit->x;
+            load->y = unit->y;
+            load->tile_x = load->next_tile_x = unit->tile_x;
+            load->tile_y = load->next_tile_y = unit->tile_y;
+            load->facing = unit->facing;
+            load->altitude = unit->altitude - (10 << 16);
+        }
+    }
     return true;
+}
+
+uint16_t unit_transfer_side(World *world, int side_index, uint16_t index, int new_side, bool keep_state)
+{
+    Side *side = &world->sides[side_index];
+    GameObject *old = side_object(side, index);
+    Unit *unit = &old->as.unit;
+    const UnitTemplate *template = template_of(world, unit);
+    if (template->infantry) {
+        unit_kill(world, side_index, index, new_side, NO_OBJECT, ANIMATION_DEATH_LAST);
+        return NO_OBJECT;
+    }
+    unit_release_cells(world, old, side_index);
+    uint16_t copy = unit_spawn(world, new_side, unit->template_index, unit->tile_x, unit->tile_y, unit->tile_x, unit->tile_y, 0, 0);
+    if (copy == NO_OBJECT) return NO_OBJECT;
+    Unit *fresh = &side_object(&world->sides[new_side], copy)->as.unit;
+    fresh->hit_points = unit->hit_points;
+    fresh->x = unit->x;
+    fresh->y = unit->y;
+    fresh->facing = unit->facing;
+    fresh->turret_facing = unit->turret_facing;
+    fresh->cargo = unit->cargo;
+    fresh->flags |= UNIT_SUPPRESS_HARVATTACK;
+    fresh->target_index = NO_OBJECT;
+    fresh->group = 0xff;
+    if (!keep_state) {
+        fresh->state = UNIT_STATE_TRAVEL;
+        fresh->previous_state = 1;
+    } else {
+        fresh->state = unit->state;
+    }
+    unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;
+    unit->death_delay = 0;
+    unit->state = UNIT_STATE_DYING;
+    return copy;
 }
 
 bool unit_order_move(World *world, Side *side, GameObject *object, int x, int y)

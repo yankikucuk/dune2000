@@ -507,7 +507,22 @@ static void damage_unit(World *world, int victim_side, GameObject *object, int32
         unit_kill(world, victim_side, object->index, firer_side, firer_index, animation);
         return;
     }
+    if (firer_side >= 0 && firer_side < SIDE_COUNT && firer_index != NO_OBJECT && firer_side != victim_side) {
+        const GameObject *firer = side_object(&world->sides[firer_side], firer_index);
+        if (firer->kind == OBJECT_UNIT && unit_template(world, &firer->as.unit)->special_kind == KIND_DEVIATOR && !template->infantry) {
+            /* the Deviator: the unit changes side for 240 ticks (spec 6.4) */
+            uint16_t copy = unit_transfer_side(world, victim_side, object->index, firer_side, false);
+            if (copy != NO_OBJECT) {
+                Unit *deviated = &side_object(&world->sides[firer_side], copy)->as.unit;
+                deviated->flags |= UNIT_DEVIATED;
+                deviated->original_side = (uint8_t)victim_side;
+                deviated->deviation_timer = 240;
+            }
+            return;
+        }
+    }
     unit->hit_points -= damage;
+    if (unit->flags & UNIT_DEVIATED) unit->deviation_timer = unit->deviation_timer > 30 ? (uint8_t)(unit->deviation_timer - 30) : 0;
     if (!template->infantry && unit->hit_points < template->hit_points / 2) {
         unit->smoke_timer = (uint8_t)(rng_next(&world->rng) & 0x7f);
     }

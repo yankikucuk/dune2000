@@ -1,0 +1,300 @@
+/* Special units: carryall lifts, the sandworm, thumper, Devastator, Deviator,
+   the repair pad and the Death Hand (spec 7.1.1, 7.1.2, 7.2.2). */
+#include "core/building.h"
+#include "core/combat.h"
+#include "core/credits.h"
+#include "core/orders.h"
+#include "core/shroud.h"
+#include "core/transport.h"
+#include "core/unit.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { TANK = 0, HARVESTER = 1, CARRYALL = 2, WORM = 3, DEVASTATOR = 4, THUMPER = 5, DEVIATOR = 6, MISSILE = 7 };
+enum { REFINERY = 0, PAD = 1, PALACE = 2 };
+enum { GUN = 0, DEV_BULLET = 1, DEVIATOR_BULLET = 2, WARHEAD_BULLET = 3 };
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 8;
+    for (int i = 0; i < 8; i++) {
+        UnitTemplate *u = &t->units[i];
+        u->house_mask = 0xff;
+        u->type_id = (uint8_t)i;
+        u->hit_points = 300;
+        u->speed = 4 << 16;
+        u->primary_weapon = 0xff;
+        u->secondary_weapon = 0xff;
+        u->cost = 400;
+        u->factory_type = -1;
+        u->second_dependency = -1;
+        u->turret_element = -1;
+        u->sight_range = 2;
+        u->rate_of_fire = 8;
+        u->death_explosion = 0xff;
+        u->muzzle_explosion = 0xff;
+        u->armour_class = 1;
+    }
+    t->units[TANK].primary_weapon = GUN;
+    t->units[HARVESTER].special_kind = KIND_HARVESTER;
+    t->units[CARRYALL].special_kind = KIND_CARRYALL;
+    t->units[CARRYALL].speed = 8 << 16;
+    t->units[WORM].special_kind = KIND_SANDWORM;
+    t->units[WORM].hit_points = 1000;
+    t->units[DEVASTATOR].special_kind = KIND_DEVASTATOR;
+    t->units[THUMPER].special_kind = KIND_THUMPER;
+    t->units[THUMPER].infantry = 1;
+    t->units[DEVIATOR].special_kind = KIND_DEVIATOR;
+    t->units[DEVIATOR].primary_weapon = DEVIATOR_BULLET;
+    t->units[MISSILE].special_kind = KIND_DEATH_HAND;
+    t->units[MISSILE].primary_weapon = WARHEAD_BULLET;
+    t->units[MISSILE].speed = 16 << 16;
+    t->bullet_count = 4;
+    for (int b = 0; b < 4; b++) {
+        t->bullets[b].speed = 8 << 16;
+        t->bullets[b].damage = 60;
+        t->bullets[b].range = 4 * 32;
+        t->bullets[b].hit_explosion = -1;
+        t->bullet_facing_frames[b] = 1;
+    }
+    t->bullets[DEV_BULLET].damage = 500;
+    t->bullets[DEVIATOR_BULLET].damage = 1;
+    t->bullets[WARHEAD_BULLET].damage = 200;
+    t->building_count = 3;
+    for (int i = 0; i < 3; i++) {
+        BuildingTemplate *b = &t->buildings[i];
+        memset(b, 0, sizeof *b);
+        b->hit_points = 1000; b->house_mask = 0xff; b->footprint = 0x0333; b->solid_mask = 0x0333; b->height_px = 96; b->width_px = 96;
+        b->prerequisite1 = -1; b->prerequisite2 = -1; b->death_explosion = 0xff; b->exit_x = 1; b->exit_y = 3; b->sight_range = 2;
+        b->type_id = (uint8_t)i; b->initial_flags = BUILDING_REAL;
+        for (int level = 0; level < 4; level++) { b->cost[level] = 1000; b->build_step[level] = 1000; }
+    }
+    t->buildings[REFINERY].kind = BUILDING_KIND_REFINERY;
+    t->buildings[PAD].kind = BUILDING_KIND_REPAIR_PAD;
+    t->buildings[PAD].footprint = 0x0777; t->buildings[PAD].solid_mask = 0x0777;
+    t->buildings[PAD].exit_x = 1; t->buildings[PAD].exit_y = 1;
+    t->buildings[PALACE].kind = BUILDING_KIND_PALACE_A;
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    t->special_ids[51] = DEV_BULLET;
+    for (int w = 0; w < 30; w++) {
+        for (int c = 0; c < 12; c++) data->armour.percent[w][c] = 100;
+        data->armour.radius[w] = 48;
+    }
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    data->vars.harvester_drive_distance = 16;
+    data->vars.repair_drive_distance = 400;
+    data->vars.unit_repair_value = 50;
+    data->vars.sandworm_appetite = 3;
+    data->vars.sandworm_initial_sleep = 0;
+    data->vars.sandworm_fed_sleep = 2;
+    data->vars.sandworm_shot_sleep = 2;
+    data->vars.devastator_explode_delay = 5;
+    data->vars.death_hand_accuracy = 0;
+    data->vars.number_of_fremen = 1;
+    data->vars.harvest_load_spice_delay = 2;
+    data->vars.harvest_unload_delay = 1;
+    data->vars.harvest_blob_value = 100;
+    int offset = 0;
+    for (int r = 0; r < 8; r++) {
+        data->circles.offset[r] = offset;
+        int d = 2 * r + 1;
+        for (int row = 0; row < d; row++)
+            for (int col = 0; col < d; col++) {
+                int dx = col - r, dy = row - r;
+                data->circles.pixels[offset + row * d + col] = (dx * dx + dy * dy <= r * r) ? 0 : 0xff;
+            }
+        offset += d * d;
+    }
+    return data;
+}
+
+static World *make_world(GameData *data, int size)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 21);
+    world->map.width = size;
+    world->map.height = size;
+    for (int i = 0; i < size * size; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+        world->map.cells[i].shroud = SHROUD_INITIAL;
+    }
+    for (int s = 0; s < SIDE_COUNT; s++) world->sides[s].starting_cash = 5000;
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    return world;
+}
+
+static void run(World *world, int ticks)
+{
+    for (int i = 0; i < ticks; i++) world_tick(world);
+}
+
+static void test_carryall_lift(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 48);
+    Side *side = &world->sides[0];
+    uint16_t refinery = building_spawn(world, 0, REFINERY, 4, 4, true, true, true);
+    map_cell(&world->map, 40, 40)->flags |= 4u << CELL_SPICE_SHIFT;
+    uint16_t carryall = unit_spawn(world, 0, CARRYALL, 20, 20, 20, 20, 0, 0);
+    uint16_t harvester = unit_spawn(world, 0, HARVESTER, 5, 7, 5, 7, 0, 0);
+    Unit *unit = &side_object(side, harvester)->as.unit;
+    Unit *carrier = &side_object(side, carryall)->as.unit;
+    EXPECT(side->request_count == 1 && unit->refinery_index == refinery);
+    int ticks = 0;
+    bool lifted = false;
+    while (ticks < 1500) {
+        world_tick(world);
+        ticks++;
+        if (unit->flags & UNIT_CARRIED) lifted = true;
+        if (lifted && !(unit->flags & UNIT_CARRIED)) break;
+    }
+    EXPECT(lifted && ticks < 1500);
+    EXPECT(abs(unit->tile_x - 40) <= 2 && abs(unit->tile_y - 40) <= 2);      /* set down near the spice */
+    EXPECT(!(carrier->flags & UNIT_CARRIED) && (unit->flags & UNIT_CARRIED) == 0);
+    EXPECT(map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_VEHICLE_OR_BUILDING);
+    run(world, 200);
+    EXPECT(unit->cargo > 0 || unit->state == UNIT_STATE_HARVEST || unit->state == UNIT_STATE_HARVESTER_DRIVE || unit->state == UNIT_STATE_WAIT_CARRYALL || unit->state == 19);
+    free(world);
+    free(data);
+}
+
+static void test_sandworm_and_thumper(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    uint16_t worm = unit_spawn(world, 7, WORM, 2, 2, 2, 2, 0, 0);
+    uint16_t tank = unit_spawn(world, 0, TANK, 20, 20, 20, 20, 0, 0);
+    Unit *worm_unit = &side_object(&world->sides[7], worm)->as.unit;
+    EXPECT(worm_unit->state == UNIT_STATE_WORM_SLEEP && (worm_unit->flags & UNIT_NOT_DRAWN));
+    int ticks = 0;
+    while (ticks < 4000 && world->sides[0].lists[OBJECT_UNIT].count > 0) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(world->sides[0].lists[OBJECT_UNIT].count == 0 && ticks < 4000);    /* the vehicle on sand was eaten */
+    EXPECT(worm_unit->cargo == 1 && world->sides[0].units_lost == 1);
+    (void)tank;
+    /* a thumper on sand attracts the worm ahead of a vehicle */
+    uint16_t thumper = unit_spawn(world, 0, THUMPER, 28, 4, 28, 4, 0, 0);
+    uint16_t far_tank = unit_spawn(world, 0, TANK, 4, 28, 4, 28, 0, 0);
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SPECIAL_ACTION;
+    order.count = 1;
+    order.list[0] = (int16_t)thumper;
+    order_execute(world, &order);
+    EXPECT(side_object(&world->sides[0], thumper)->as.unit.state == UNIT_STATE_THUMPER);
+    run(world, 200);
+    EXPECT(worm_unit->destination_x == 28 && worm_unit->destination_y == 4);
+    (void)far_tank;
+    free(world);
+    free(data);
+}
+
+static void test_devastator_deviator_repair(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t devastator = unit_spawn(world, 0, DEVASTATOR, 10, 10, 10, 10, 0, 0);
+    uint16_t victim = unit_spawn(world, 1, TANK, 11, 10, 11, 10, 0, 0);
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SPECIAL_ACTION;
+    order.count = 1;
+    order.list[0] = (int16_t)devastator;
+    order_execute(world, &order);
+    EXPECT(side_object(side, devastator)->as.unit.state == UNIT_STATE_SELF_DESTRUCT);
+    run(world, 30);
+    EXPECT(side->lists[OBJECT_UNIT].count == 0 && world->sides[1].units_lost == 1);
+    (void)victim;
+    /* the Deviator turns an enemy tank for 240 ticks */
+    uint16_t deviator = unit_spawn(world, 0, DEVIATOR, 5, 5, 5, 5, 0, 0);
+    uint16_t enemy = unit_spawn(world, 1, TANK, 7, 5, 7, 5, 0, 0);
+    data->templates.units[TANK].primary_weapon = 0xff;      /* keep the target quiet */
+    unit_order_attack(world, side, side_object(side, deviator), 1, enemy, OBJECT_UNIT);
+    int ticks = 0;
+    while (ticks < 400 && side->lists[OBJECT_UNIT].count < 2) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(side->lists[OBJECT_UNIT].count == 2 && world->sides[1].lists[OBJECT_UNIT].count == 0);
+    Unit *turned = NULL;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        if (side_object(side, i)->as.unit.template_index == TANK) turned = &side_object(side, i)->as.unit;
+    }
+    EXPECT(turned != NULL && (turned->flags & UNIT_DEVIATED) && turned->original_side == 1);
+    side_object(side, deviator)->as.unit.target_index = NO_OBJECT;
+    unit_order_move(world, side, side_object(side, deviator), 2, 2);
+    run(world, 240 * 8 + 40);
+    EXPECT(world->sides[1].lists[OBJECT_UNIT].count == 1);      /* it went home */
+    /* the repair pad: a damaged tank drives on, pays and is repaired */
+    building_spawn(world, 1, PAD, 20, 20, true, false, true);
+    uint16_t damaged = unit_spawn(world, 1, TANK, 24, 24, 24, 24, 0, 0);
+    Unit *tank = &side_object(&world->sides[1], damaged)->as.unit;
+    tank->hit_points = 100;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_REPAIR_UNIT;
+    order.side = 1;
+    order.count = 1;
+    order.list[0] = (int16_t)damaged;
+    order.target_index = NO_OBJECT;
+    order_execute(world, &order);
+    EXPECT(tank->state == UNIT_STATE_GO_TO_REPAIR);
+    int32_t before = credits_total(&world->sides[1]);
+    ticks = 0;
+    while (ticks < 1500 && tank->hit_points < 300) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(tank->hit_points == 300 && credits_total(&world->sides[1]) < before && ticks < 1500);
+    run(world, 100);
+    EXPECT(tank->state != UNIT_STATE_REPAIRING);
+    free(world);
+    free(data);
+}
+
+static void test_death_hand(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, PALACE, 2, 2, true, false, true);
+    uint16_t target = unit_spawn(world, 1, TANK, 20, 20, 20, 20, 0, 0);
+    side->unit_queue[0].type = MISSILE;
+    side->unit_queue[0].progress = PROGRESS_COMPLETE;
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SPECIAL_WEAPON;
+    order.count = 1;
+    order.list[0] = KIND_DEATH_HAND;
+    order.building_x = 20;
+    order.building_y = 20;
+    order_execute(world, &order);
+    EXPECT(side->unit_queue[0].type == -1 && side->lists[OBJECT_UNIT].count == 1);
+    Unit *victim = &side_object(&world->sides[1], target)->as.unit;
+    int ticks = 0;
+    while (ticks < 2000 && victim->hit_points == 300 && victim->state != UNIT_STATE_DYING) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT((victim->hit_points < 300 || victim->state == UNIT_STATE_DYING) && ticks < 2000);
+    run(world, 100);
+    EXPECT(side->lists[OBJECT_UNIT].count == 0);    /* the missile is gone */
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_carryall_lift();
+    test_sandworm_and_thumper();
+    test_devastator_deviator_repair();
+    test_death_hand();
+    return 0;
+}
