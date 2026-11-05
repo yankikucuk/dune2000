@@ -21,6 +21,12 @@ add_library(dune2000_core STATIC
   src/data/resource.c
   src/data/map_file.c
   src/data/file_bytes.c
+  src/data/templates.c
+  src/data/game_tables.c
+  src/data/mission_file.c
+  src/data/uib.c
+  src/data/sprites.c
+  src/data/game_data.c
   src/render/framebuffer.c
   src/render/map_view.c
 )

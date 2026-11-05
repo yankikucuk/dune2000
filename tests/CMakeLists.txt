@@ -10,3 +10,14 @@ add_test(NAME map_file COMMAND test_map_file)
 add_executable(test_game_clock test_game_clock.c)
 target_link_libraries(test_game_clock PRIVATE dune2000_core)
 add_test(NAME game_clock COMMAND test_game_clock)
+
+add_executable(test_tables test_tables.c)
+target_link_libraries(test_tables PRIVATE dune2000_core)
+add_test(NAME tables COMMAND test_tables)
+
+# Integration test against an installed copy; skipped (exit 77) when
+# DUNE2000_DATA is not set.
+add_executable(test_real_data test_real_data.c)
+target_link_libraries(test_real_data PRIVATE dune2000_core)
+add_test(NAME real_data COMMAND test_real_data)
+set_tests_properties(real_data PROPERTIES SKIP_RETURN_CODE 77)

@@ -41,10 +41,24 @@ The game reads the original `Data` directory of an installed copy:
 ./build/dune2000 --data /path/to/Data --map 2PLAY1 --tileset BLOXBASE --attributes TILEATR2
 ```
 
-Arrow keys scroll, Escape quits. `--self-test` loads the data and exits;
+Arrow keys scroll, Escape quits. `--self-test` loads the map and every fixed
+table (`Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`, `BUILEXP`,
+`TECHPOS`, `COLOURS`, `FONT`, `CIRCLES`, `DATA.R8`, `MOUSE.R8`, the `.uib`
+tables) and exits;
 `--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid).
 Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
 an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).
+
+## Testing
+
+`ctest --preset default` runs the unit tests, which use small synthetic
+fixtures and need no game files. The `real_data` test additionally loads an
+installed copy when `DUNE2000_DATA` points at its `Data` directory and is
+skipped otherwise:
+
+```
+DUNE2000_DATA=/path/to/Data ctest --preset default
+```
 
 ## Conventions
 

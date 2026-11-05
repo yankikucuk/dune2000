@@ -5,7 +5,7 @@ platforms and passing tests.
 
 1. **Map view** (done in the scaffold): palette, `.R8` tileset, `.MAP` and
    tile attributes, software tile pass, SDL3 presentation, scrolling.
-2. **Data layer**: `Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`,
+2. **Data layer** (done): `Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`,
    `BUILEXP`, `.MIS`, `campaign.uib`, `DATA.R8` sprite tables (spec 2, 3, 4.3).
 3. **World**: sides and the record pool, map specials, shroud and radar,
    the tick loop and clock (spec 6).

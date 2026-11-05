@@ -4,6 +4,7 @@
 #include "core/game_clock.h"
 #include "core/map.h"
 #include "data/file_bytes.h"
+#include "data/game_data.h"
 #include "data/map_file.h"
 #include "data/palette.h"
 #include "data/resource.h"
@@ -140,9 +141,23 @@ int main(int argc, char **argv)
         return written ? 0 : 1;
     }
     if (options.self_test) {
+        /* Load every fixed table the way a mission start does (spec 3.1). */
+        GameData *data = calloc(1, sizeof *data);
+        char error[512];
+        bool loaded = game_data_load(data, options.data_directory, error, sizeof error);
+        if (loaded) {
+            printf("tables: %d units, %d buildings, %d bullets, %d explosions, %zu sprites, %zu texts\n",
+                   data->templates.unit_count, data->templates.building_count,
+                   data->templates.bullet_count, data->templates.explosion_count,
+                   data->sprites.count, data->text.count);
+            game_data_free(data);
+        } else {
+            fprintf(stderr, "%s\n", error);
+        }
+        free(data);
         resource_free(&world->tileset);
         free(world);
-        return 0;
+        return loaded ? 0 : 1;
     }
 
     Platform *platform = platform_create("Dune 2000", 2);
