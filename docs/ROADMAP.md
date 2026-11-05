@@ -42,7 +42,12 @@ platforms and passing tests.
    upgrades, carryall orders and starport purchases (spec 9). Left:
    DoSpecialWeapons, DoProtection airlifts, DoRepairUnits (need the
    special units and the repair pad).
-9. **Audio**: effects, voices, music (spec 5).
+9. **Audio** (done): the .AUD decoder, SOUND.RS, the six-channel sample
+   manager with the steal policies, positional effects, the two voice
+   queues with intervals and uniqueness, house voices for the messages,
+   unit responses, music looping from `music/<stem>.aud` when present,
+   SDL3 audio output; the core raises sound events only (spec 5). Music
+   track rotation per house is left for the campaign flow.
 10. **Campaign flow**: missions, events, briefings, globe, score, saves
     (spec 3, 6.9, 6.11, 11.6, 11.7).
 11. Network play (deferred).

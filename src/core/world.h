@@ -8,6 +8,7 @@
 #include "core/radar.h"
 #include "core/rng.h"
 #include "core/side.h"
+#include "core/sound.h"
 #include "core/specials.h"
 #include "core/trig.h"
 #include "data/game_data.h"
@@ -66,11 +67,16 @@ typedef struct World {
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
     bool worms_option;                /* 0x6b2378 */
     Opponent opponents[SIDE_COUNT];
+    SoundEvents sounds;
     OrderQueue orders;
     int order_latency;                /* 0x4ddca0 */
     GameMessage messages[32];         /* pending announcements of the local side (ring) */
     int message_head, message_count;
 } World;
+
+/* Record an effect at a tile (0x458460) or a voice for a side. */
+void world_sound_at(World *world, int sound, int x, int y);
+void world_voice(World *world, int side, int sound, bool unique, int interval, int priority);
 
 /* Queue a message for the local side (voices of the audio milestone). */
 void world_announce(World *world, int side, GameMessage message);

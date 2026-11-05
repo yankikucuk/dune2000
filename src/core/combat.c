@@ -291,7 +291,7 @@ static void fire(World *world, Side *side, int firer_index, int facing, int muzz
         target_x += rng_next(&world->rng) % (2 * spread) - spread;
         target_y += rng_next(&world->rng) % (2 * spread) - spread;
     }
-    /* the fire sound (bullet +0x0c) plays at the tile in the audio milestone */
+    world_sound_at(world, templates->bullets[bullet].fire_sound, x / TILE_PIXELS, y / TILE_PIXELS);
     if (side->index == world->local_side) {
         shroud_reveal_circle(&world->map, &world->data->circles, x / TILE_PIXELS, y / TILE_PIXELS, 2, &world->radar);
     }
@@ -661,7 +661,7 @@ void combat_crush_check(World *world, Side *side, GameObject *object)
               || (vehicle->next_tile_x == unit->tile_x && vehicle->next_tile_y == unit->tile_y))) continue;
         if (abs((vehicle->x >> 16) - (unit->x >> 16)) >= 16 || abs((vehicle->y >> 16) - (unit->y >> 16)) >= 16) continue;
         unit_kill(world, side->index, object->index, occupant, i, ANIMATION_DEATH_LAST);
-        /* S_CRUSHMAN plays here in the audio milestone */
+        world_sound_at(world, 40, unit->tile_x, unit->tile_y);    /* S_CRUSHMAN */
         return;
     }
 }

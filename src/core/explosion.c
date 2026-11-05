@@ -29,6 +29,7 @@ uint16_t explosion_spawn(World *world, int side_index, int type, int32_t x, int3
         explosion->velocity_x = velocity_x;
         explosion->velocity_y = velocity_y;
     }
+    world_sound_at(world, world->data->templates.explosions[type].sound, (x >> 16) / TILE_PIXELS, (y >> 16) / TILE_PIXELS);
     return index;
 }
 

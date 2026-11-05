@@ -334,6 +334,7 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
             if (concrete < solid) building->flags |= BUILDING_PARTIAL_CONCRETE;
         }
     }
+    if (!preplaced) world_sound_at(world, 41, x, y);    /* S_BUILDUP */
     if (!preplaced && templates->building_buildup_frames[template->buildup_set] > 0) {
         building->flags |= BUILDING_BUILD_UP_ANIMATION;
         building->build_up_counter = 0;

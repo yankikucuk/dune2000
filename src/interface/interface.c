@@ -161,6 +161,8 @@ static void queue_selection_order(Interface *interface, World *world, int type, 
                                   int target_side, uint16_t target_index)
 {
     if (interface->selection.unit_count == 0) return;
+    interface->response_count = 1;
+    interface->response_confirm = true;
     Order order;
     memset(&order, 0, sizeof order);
     order.type = (uint8_t)type;
@@ -450,6 +452,8 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         if (!input->shift) clear_selection(interface, world);
         interface->selection.building = NO_OBJECT;
         select_unit(interface, world, index, input->shift);
+        interface->response_count = 1;
+        interface->response_confirm = false;
         return;
     }
     if (kind == OBJECT_UNIT) {
@@ -685,6 +689,7 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
 {
     interface->frame++;
+    interface->response_count = 0;
     if ((interface->frame % 3) == 0) interface->cursor_frame = (interface->cursor_frame + 1) & 7;
     prune_selection(interface, world);
     int x = input->mouse_x, y = input->mouse_y;
@@ -748,7 +753,9 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     choose_cursor(interface, world, input);
     /* the message log for the HUD */
     GameMessage message;
+    interface->new_message_count = 0;
     while ((message = world_next_message(world)) != MESSAGE_NONE) {
+        if (interface->new_message_count < 16) interface->new_messages[interface->new_message_count++] = message;
         for (int i = 3; i > 0; i--) {
             interface->message_log[i] = interface->message_log[i - 1];
             interface->message_age[i] = interface->message_age[i - 1];

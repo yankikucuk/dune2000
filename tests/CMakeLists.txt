@@ -39,6 +39,10 @@ add_executable(test_opponent test_opponent.c)
 target_link_libraries(test_opponent PRIVATE dune2000_core)
 add_test(NAME opponent COMMAND test_opponent)
 
+add_executable(test_audio test_audio.c)
+target_link_libraries(test_audio PRIVATE dune2000_core)
+add_test(NAME audio COMMAND test_audio)
+
 # Integration test against an installed copy; skipped (exit 77) when
 # DUNE2000_DATA is not set.
 add_executable(test_real_data test_real_data.c)

@@ -105,7 +105,7 @@ void specials_spread_spice(World *world, int x, int y, int radius)
         bullet_spawn(world, side, world->data->templates.special_ids[SPECIAL_ID_SPICE_BULLET], delay, NO_OBJECT,
                      x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, pixel_x, pixel_y, NO_OBJECT, NO_SIDE);
     }
-    /* S_SPICEMOUND is played at (x, y) by the audio milestone. */
+    world_sound_at(world, 50, x, y);    /* S_SPICEMOUND */
 }
 
 static bool cell_is_free(const World *world, int x, int y)

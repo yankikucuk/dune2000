@@ -46,6 +46,10 @@ add_library(dune2000_core STATIC
   src/data/game_data.c
   src/data/ui_resource.c
   src/data/font.c
+  src/data/aud.c
+  src/data/sound_rs.c
+  src/core/sound.c
+  src/audio/audio.c
   src/render/framebuffer.c
   src/render/map_view.c
   src/render/shade.c

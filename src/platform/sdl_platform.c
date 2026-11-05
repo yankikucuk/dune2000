@@ -6,6 +6,7 @@
 struct Platform {
     SDL_Window *window;
     SDL_Renderer *renderer;
+    SDL_AudioStream *audio;
     SDL_Texture *texture;
 };
 
@@ -41,6 +42,7 @@ Platform *platform_create(const char *title, int scale)
 
 void platform_destroy(Platform *platform)
 {
+    if (platform->audio != NULL) SDL_DestroyAudioStream(platform->audio);
     if (platform == NULL) {
         return;
     }
@@ -160,4 +162,25 @@ void platform_present(Platform *platform, const Framebuffer *buffer, const Palet
 unsigned platform_ticks_ms(void)
 {
     return (unsigned)SDL_GetTicks();
+}
+
+bool platform_audio_open(Platform *platform)
+{
+    SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 22050};
+    platform->audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (platform->audio == NULL) return false;
+    SDL_ResumeAudioStreamDevice(platform->audio);
+    return true;
+}
+
+int platform_audio_queued_frames(Platform *platform)
+{
+    if (platform->audio == NULL) return 0;
+    return SDL_GetAudioStreamQueued(platform->audio) / 4;
+}
+
+void platform_audio_push(Platform *platform, const int16_t *stereo_frames, int frames)
+{
+    if (platform->audio == NULL) return;
+    SDL_PutAudioStreamData(platform->audio, stereo_frames, frames * 4);
 }

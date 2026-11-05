@@ -72,6 +72,10 @@ typedef struct Interface {
     bool placement_valid;
     int hover_x, hover_y;
     bool quit_requested;
+    GameMessage new_messages[16];           /* announcements drained this frame, for the audio layer */
+    int new_message_count;
+    int response_count;                     /* unit responses requested this frame */
+    bool response_confirm;                  /* confirmation (order) rather than selection */
 } Interface;
 
 void interface_init(Interface *interface, const World *world, int local_side);

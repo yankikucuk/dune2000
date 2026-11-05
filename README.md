@@ -16,6 +16,7 @@ plain C.
 | `src/core/` | deterministic simulation: game clock, map cells, sides and the object pool, units and movement, specials, bullets, explosions, shroud, radar, credits |
 | `src/data/` | readers for the original data files (`PALETTE.BIN`, `.R8/.R16`, `.MAP`, `TILEATR*.BIN`, …) |
 | `src/render/` | software renderer: frame buffer, blits, map view, display list |
+| `src/audio/` | the sample manager, voice queues and mixer; reads `GAMESFX` and `SOUND.RS` |
 | `src/interface/` | the in-game interface: selection, input mapping to orders, sidebar and HUD drawing |
 | `src/platform/` | SDL3 layer (window, input, audio, presenting the frame buffer) |
 | `src/main.c` | entry point and the frame loop |

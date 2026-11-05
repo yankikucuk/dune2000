@@ -47,6 +47,20 @@ void world_activate_opponent(World *world, int side)
     opponent_activate(world, &world->opponents[side]);
 }
 
+void world_sound_at(World *world, int sound, int x, int y)
+{
+    if (sound < 0) return;
+    SoundEvent event = {SOUND_EFFECT_AT_TILE, (int16_t)sound, (uint8_t)x, (uint8_t)y, 0, 0, 0, 0};
+    sound_events_push(&world->sounds, &event);
+}
+
+void world_voice(World *world, int side, int sound, bool unique, int interval, int priority)
+{
+    if (sound < 0 || side != world->local_side) return;
+    SoundEvent event = {SOUND_VOICE, (int16_t)sound, 0, 0, (uint8_t)unique, (uint8_t)priority, (int16_t)interval, (uint8_t)side};
+    sound_events_push(&world->sounds, &event);
+}
+
 void world_announce(World *world, int side, GameMessage message)
 {
     if (side != world->local_side) return;
@@ -280,7 +294,7 @@ void world_tick(World *world)
         if (!side->active) continue;
         if ((world->ticks & 7) == (uint32_t)s) production_repairs(world, side);
         production_update_power(world, side);
-        credits_update_drip(side);
+        if (credits_update_drip(side) && s == world->local_side) world_voice(world, s, 43, false, 15, 0);   /* S_MONEYTICK */
         credits_update_capacity(side, &world->data->templates);
     }
     units_reveal_shroud(world);

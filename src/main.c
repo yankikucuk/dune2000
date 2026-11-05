@@ -11,6 +11,7 @@
 #include "data/mission_file.h"
 #include "data/font.h"
 #include "data/ui_resource.h"
+#include "audio/audio.h"
 #include "interface/hud.h"
 #include "interface/interface.h"
 #include "platform/sdl_platform.h"
@@ -90,6 +91,7 @@ typedef struct Session {
     Font font, font_colour;
     HudAssets hud;
     Interface interface;
+    Audio audio;
 } Session;
 
 static bool load_map(const Options *options, Map *map)
@@ -191,6 +193,7 @@ static bool load_session(const Options *options, Session *session)
         }
     }
     interface_init(&session->interface, &session->world, 0);
+    audio_init(&session->audio, &session->data, options->data_directory, session->world.sides[0].house);
     return true;
 }
 
@@ -201,6 +204,7 @@ static void free_session(Session *session)
     file_bytes_free(&session->background);
     font_free(&session->font);
     font_free(&session->font_colour);
+    audio_free(&session->audio);
     game_data_free(&session->data);
 }
 
@@ -283,6 +287,9 @@ static int run_game(Session *session)
         return 1;
     }
     Framebuffer *buffer = calloc(1, sizeof *buffer);
+    bool sound = platform_audio_open(platform);
+    int16_t *mix = calloc(AUDIO_RATE * 2, sizeof *mix);
+    audio_play_music(&session->audio, "arakatak");
     GameClock clock;
     game_clock_init(&clock);
     InputState input = {0};
@@ -298,6 +305,21 @@ static int run_game(Session *session)
         }
         draw_frame(buffer, session, true);
         platform_present(platform, buffer, &session->data.palette);
+        for (int i = 0; i < session->interface.new_message_count; i++) {
+            audio_announce(&session->audio, session->interface.new_messages[i]);
+        }
+        if (session->interface.response_count > 0) {
+            audio_unit_response(&session->audio, &session->world, session->interface.selection.units,
+                                session->interface.selection.unit_count, session->interface.response_confirm);
+        }
+        audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y);
+        if (sound) {
+            int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
+            if (wanted > 0) {
+                audio_mix(&session->audio, mix, wanted);
+                platform_audio_push(platform, mix, wanted);
+            }
+        }
 
         frames_this_second++;
         unsigned now = platform_ticks_ms();
@@ -307,6 +329,7 @@ static int run_game(Session *session)
             second_start = now;
         }
     }
+    free(mix);
     free(buffer);
     platform_destroy(platform);
     return 0;

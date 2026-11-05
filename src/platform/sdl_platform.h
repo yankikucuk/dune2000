@@ -6,6 +6,7 @@
 #include "render/framebuffer.h"
 
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef struct Platform Platform;
 
@@ -37,6 +38,13 @@ void platform_poll(Platform *platform, InputState *input);
 
 /* Convert the frame buffer through the palette and present it. */
 void platform_present(Platform *platform, const Framebuffer *buffer, const Palette *palette);
+
+/* Open the 22,050 Hz stereo 16-bit output; false when no device exists (the game stays silent). */
+bool platform_audio_open(Platform *platform);
+
+/* Frames of audio still queued; the caller keeps about a tenth of a second buffered. */
+int platform_audio_queued_frames(Platform *platform);
+void platform_audio_push(Platform *platform, const int16_t *stereo_frames, int frames);
 
 /* Milliseconds since start. */
 unsigned platform_ticks_ms(void);
