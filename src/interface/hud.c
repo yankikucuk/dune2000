@@ -69,6 +69,28 @@ void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, i
     }
 }
 
+/* The pulsing green of "Ready" and its frame: the blink counter 0x50b7c8
+   runs 0..40, (R, G, B) = (c + 20, c + 210, c + 20). */
+static uint8_t ready_green(const HudAssets *assets, const Interface *interface)
+{
+    int counter = (int)(interface->frame % 41);
+    return palette_nearest_in_range(assets->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240);
+}
+
+/* The frame around a finished icon (0x415260 from 0x40ea3d / 0x40ee00): a
+   one-pixel outline in the Ready green over the rectangle (x, y) ..
+   (x + width - 1, y + height - 1), its right and bottom lines one pixel
+   inside like every 0x415260 box. */
+static void draw_ready_frame(Framebuffer *buffer, const HudAssets *assets, const Interface *interface, int x, int y)
+{
+    uint8_t green = ready_green(assets, interface);
+    int right = x + ICON_WIDTH - 1, bottom = y + ICON_HEIGHT - 1;
+    framebuffer_vline(buffer, &SCREEN_CLIP, x, y, bottom - y, green);
+    framebuffer_hline(buffer, &SCREEN_CLIP, x, bottom - 1, right - x, green);
+    framebuffer_vline(buffer, &SCREEN_CLIP, right - 1, y, bottom - y, green);
+    framebuffer_hline(buffer, &SCREEN_CLIP, x, y, right - x, green);
+}
+
 /* "Ready" / "Hold" over a sidebar icon (BlitUIIcons 0x40e670): the colour font
    centred in the 60-pixel icon width, 16 pixels down (GL_DrawStringCentered
    0x4161d0). Its palette handle is rewritten every frame from the blink counter
@@ -78,10 +100,9 @@ static void draw_icon_label(Framebuffer *buffer, const HudAssets *assets, const 
                             int x, int y, const char *text)
 {
     const Font *font = assets->font_colour;
-    int counter = (int)(interface->frame % 41);
     uint8_t remap[256] = {0};
     remap[1] = palette_nearest_in_range(assets->palette, 0, 0, 0, 1, 240);
-    uint8_t green = palette_nearest_in_range(assets->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240);
+    uint8_t green = ready_green(assets, interface);
     for (int i = 2; i < 16; i++) remap[i] = green;
     int width = font_string_width(font, assets->font_map, text);
     int left = x + (ICON_WIDTH - width) / 2;
@@ -362,6 +383,7 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
                 draw_icon_label(buffer, assets, interface, BUILDING_COLUMN_X, y, "Hold");
             } else if (side->building_build.progress >= PROGRESS_COMPLETE) {
                 draw_icon_label(buffer, assets, interface, BUILDING_COLUMN_X, y, "Ready");
+                draw_ready_frame(buffer, assets, interface, BUILDING_COLUMN_X, y);
             }
         } else if (side->building_build.type >= 0) {
             /* another building is in production: the greyscale copy (0x40ea62) */
@@ -389,6 +411,7 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
             if (record->on_hold) draw_icon_label(buffer, assets, interface, UNIT_COLUMN_X, y, "Hold");
             else if (record->progress >= PROGRESS_COMPLETE) {
                 draw_icon_label(buffer, assets, interface, UNIT_COLUMN_X, y, "Ready");
+                draw_ready_frame(buffer, assets, interface, UNIT_COLUMN_X, y);
             }
         } else {
             draw_icon(buffer, data, assets, icon, UNIT_COLUMN_X, y, false);
