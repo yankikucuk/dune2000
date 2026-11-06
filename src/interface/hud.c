@@ -425,7 +425,13 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
                 draw_ready_frame(buffer, assets, interface, UNIT_COLUMN_X, y);
             }
         } else {
-            draw_icon(buffer, data, assets, icon, UNIT_COLUMN_X, y, false);
+            /* 0x40ec7f: while its factory trains another unit the icon is the
+               greyscale copy (0x41a810), and so is a palace item that is not
+               charging; the others stay in colour */
+            int kind = data->templates.units[template_index].special_kind;
+            bool palace_item = kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND || kind == KIND_SABOTEUR || kind == KIND_FREMEN;
+            bool greyed = palace_item || !production_can_build_unit(world, side, template_index);
+            draw_icon(buffer, data, assets, icon, UNIT_COLUMN_X, y, greyed);
         }
     }
 }
