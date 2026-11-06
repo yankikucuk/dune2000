@@ -308,12 +308,14 @@ void order_execute(World *world, const Order *order)
                 unit->destination_x = (uint8_t)(x < 0 ? 0 : x >= world->map.width ? world->map.width - 1 : x);
                 unit->destination_y = (uint8_t)(y < 0 ? 0 : y >= world->map.height ? world->map.height - 1 : y);
                 unit->flags &= ~(uint32_t)UNIT_TURRET_LOCKED;
+                unit->flags |= UNIT_NOT_DRAWN;    /* hidden for 20 ticks (0x486be4) */
+                unit->cargo = 20;
                 unit->state = UNIT_STATE_TRAVEL;
             }
         } else if (kind == KIND_ORNITHOPTER) {
             for (int i = 0; i < 3; i++) {
                 int ex = order->building_x, ey = order->building_y;
-                int facing = delivery_map_edge(world, &ex, &ey, i * 2);
+                int facing = delivery_map_edge(world, &ex, &ey, i * 3);    /* 3 tiles apart (0x486a62) */
                 uint16_t bird = unit_spawn(world, order->side, template_index, ex, ey, ex, ey, 0, 0);
                 if (bird == NO_OBJECT) continue;
                 Unit *unit = &side_object(side, bird)->as.unit;

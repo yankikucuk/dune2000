@@ -118,7 +118,7 @@ static void land(World *world, Side *side, Bullet *bullet)
     if (bullet->type == templates->special_ids[SPECIAL_ID_SPICE_BULLET]) {
         seed_spice(world, bullet->target_x / TILE_PIXELS, bullet->target_y / TILE_PIXELS);
     }
-    combat_damage_tiles(world, bullet->target_x, bullet->target_y, bullet->type, side->index, bullet->firer_index);
+    combat_damage_tiles(world, bullet->target_x, bullet->target_y, bullet->height, bullet->type, side->index, bullet->firer_index);
     int hit = templates->bullets[bullet->type].hit_explosion;
     if (hit >= 0) {
         explosion_spawn_audible(world, side->index, hit, (int32_t)bullet->target_x << 16, (int32_t)bullet->target_y << 16,
@@ -219,7 +219,7 @@ bool bullet_tick(World *world, Side *side, GameObject *object)
         explosion_spawn(world, side->index, template->trail_explosion, bullet->x, bullet->y, bullet->height, 0, 0, 0, 0);
     }
     if ((bullet->flags & BULLET_SOUND) && bullet->steps * 2 < ((int64_t)template->range << 16) / (bullet->speed > 0 ? bullet->speed : 1)) {
-        combat_damage_tiles(world, bullet->x >> 16, bullet->y >> 16, bullet->type, side->index, bullet->firer_index);
+        combat_damage_tiles(world, bullet->x >> 16, bullet->y >> 16, bullet->height, bullet->type, side->index, bullet->firer_index);
     }
     if (bullet->flags & BULLET_HOMING) {
         return homing_tick(world, side, bullet);

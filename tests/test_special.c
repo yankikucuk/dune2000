@@ -53,7 +53,7 @@ static GameData *make_data(void)
     t->units[DEVIATOR].primary_weapon = DEVIATOR_BULLET;
     t->units[MISSILE].special_kind = KIND_DEATH_HAND;
     t->units[MISSILE].primary_weapon = WARHEAD_BULLET;
-    t->units[MISSILE].speed = 16 << 16;
+    t->units[MISSILE].speed = 491520;    /* 7.5 px, the retail DEATH_HAND (the trig tables stop at 16 px) */
     t->bullet_count = 4;
     for (int b = 0; b < 4; b++) {
         t->bullets[b].speed = 8 << 16;
@@ -66,6 +66,8 @@ static GameData *make_data(void)
     t->bullets[DEVIATOR_BULLET].damage = 1;
     t->bullets[DEVIATOR_BULLET].flags = BULLET_DEVIATES;    /* bullet flag 0x40, as the shipped DEVIATOR gas */
     t->bullets[WARHEAD_BULLET].damage = 200;
+    t->bullets[WARHEAD_BULLET].flags = 0x180;          /* dropped, as the shipped DHBOMB */
+    t->bullets[WARHEAD_BULLET].speed = 6 << 16;
     t->building_count = 3;
     for (int i = 0; i < 3; i++) {
         BuildingTemplate *b = &t->buildings[i];
@@ -282,14 +284,18 @@ static void test_death_hand(void)
     order.building_y = 20;
     order_execute(world, &order);
     EXPECT(side->unit_queue[0].type == -1 && side->lists[OBJECT_UNIT].count == 1);
-    Unit *victim = &side_object(&world->sides[1], target)->as.unit;
+    (void)target;
+    const Unit *missile = &side_object(side, side_first(side, OBJECT_UNIT))->as.unit;
+    EXPECT((missile->flags & UNIT_NOT_DRAWN) && missile->cargo == 20);    /* hidden at launch (0x486be4) */
     int ticks = 0;
-    while (ticks < 2000 && victim->hit_points == 300 && victim->state != UNIT_STATE_DYING) {
+    while (ticks < 2000 && side->lists[OBJECT_BULLET].count == 0) {
         world_tick(world);
         ticks++;
     }
-    EXPECT((victim->hit_points < 300 || victim->state == UNIT_STATE_DYING) && ticks < 2000);
+    /* the burst over the target tile's top-left corner: 40 bombs at once (0x47d1c1) */
+    EXPECT(side->lists[OBJECT_BULLET].count == 40 && ticks < 2000);
     run(world, 100);
+    EXPECT(side->lists[OBJECT_BULLET].count == 0);  /* every bomb has landed */
     EXPECT(side->lists[OBJECT_UNIT].count == 0);    /* the missile is gone */
     free(world);
     free(data);

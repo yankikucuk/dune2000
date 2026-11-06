@@ -647,7 +647,7 @@ static void state_dying(World *world, Side *side, GameObject *object, bool *aliv
     if (!(building->flags & (BUILDING_SOLD | BUILDING_SILENT_REMOVAL))
         && template->type_id == templates->special_ids[SPECIAL_ID_BARREL_TYPE]) {
         int barrel_bullet = templates->special_ids[SPECIAL_ID_BARREL_BULLET];
-        if (barrel_bullet != 0xff) combat_damage_tiles(world, building->x >> 16, building->y >> 16, barrel_bullet, side->index, NO_OBJECT);
+        if (barrel_bullet != 0xff) combat_damage_tiles(world, building->x >> 16, building->y >> 16, 0, barrel_bullet, side->index, NO_OBJECT);
     }
     remove_building(world, side, object);
     *alive = false;

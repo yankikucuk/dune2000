@@ -533,7 +533,7 @@ void unit_kill(World *world, int side_index, uint16_t index, int killer_side, ui
         /* Sardaukar and saboteurs damage their tile as they die (SARDDEATH) */
         int blast = templates_of(world)->special_ids[SPECIAL_ID_SARDAUKAR_DEATH];
         if (blast != 0xff) {
-            combat_damage_tiles(world, unit->tile_x * TILE_PIXELS, unit->tile_y * TILE_PIXELS, blast, killer_side, NO_OBJECT);
+            combat_damage_tiles(world, unit->tile_x * TILE_PIXELS, unit->tile_y * TILE_PIXELS, 0, blast, killer_side, NO_OBJECT);
         }
     }
     unit->flags |= UNIT_CONSUMED;
@@ -635,8 +635,9 @@ static void damage_unit(World *world, int victim_side, GameObject *object, int32
     }
 }
 
-void combat_damage_tiles(World *world, int x, int y, int bullet_type, int firer_side, uint16_t firer_index)
+void combat_damage_tiles(World *world, int x, int y, int32_t height, int bullet_type, int firer_side, uint16_t firer_index)
 {
+    bool air_burst = (uint32_t)height > (6u << 16);    /* 0x48553a */
     const Templates *templates = templates_of(world);
     if (bullet_type < 0 || bullet_type >= MAX_BULLET_TEMPLATES) return;    /* "Invalid bulletType" */
     const BulletTemplate *bullet = &templates->bullets[bullet_type];
@@ -648,7 +649,7 @@ void combat_damage_tiles(World *world, int x, int y, int bullet_type, int firer_
         Side *side = &world->sides[s];
         if (!side->active) continue;
         uint16_t next;
-        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = next) {
+        for (uint16_t i = air_burst ? NO_OBJECT : side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = next) {
             GameObject *object = side_object(side, i);
             next = object->next;
             const Building *building = &object->as.building;
@@ -665,7 +666,7 @@ void combat_damage_tiles(World *world, int x, int y, int bullet_type, int firer_
             next = object->next;
             Unit *unit = &object->as.unit;
             if (unit->state == UNIT_STATE_DYING || unit->state == UNIT_STATE_ENTER_BUILDING || unit->state == UNIT_STATE_MOVE_TO_TILE) continue;
-            if ((unit->flags & UNIT_AIR) && !bullet->anti_air) continue;
+            if (((unit->flags & UNIT_AIR) != 0) != air_burst) continue;    /* 0x485a38: aircraft only by air bursts */
             if (unit->flags & (UNIT_CARRIED | UNIT_DELIVERY_CARRIER)) continue;
             if (abs((unit->x >> 16) - x) >= radius || abs((unit->y >> 16) - y) >= radius) continue;
             const UnitTemplate *template = unit_template(world, unit);

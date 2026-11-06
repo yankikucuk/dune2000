@@ -15,6 +15,8 @@
 #include <string.h>
 
 #define AIR_ALTITUDE (60 << 16)
+#define SPECIAL_ID_DEATH_HAND_TRAIL 61         /* 0x6cec55: the missile's smoke trail */
+#define SPECIAL_ID_DEATH_HAND_BURST 62         /* 0x6cec56: the second burst explosion */
 #define INFANTRY_DEATH_DELAY 50
 #define VEHICLE_DEATH_DELAY 10
 #define REFINERY_KIND 4
@@ -1130,16 +1132,17 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
         int distance = dx * dx + dy * dy;
         if (!(unit->flags & UNIT_STRIKE) && (unit->flags & (UNIT_CARRIED | UNIT_HEADING_TO_PICKUP | UNIT_DELIVERY_FLIGHT))
             && distance <= 16) {
-            speed = speed > 0x10000 ? (int32_t)((double)speed * 0.75) : 0x10000;    /* decelerate (0x4d40b8) */
+            speed = speed > 0x10000 ? (int32_t)((double)speed * 0.95) : 0x10000;    /* decelerate by 0.95 a tick (0x4d40b8) */
         } else {
             speed = template->speed;
         }
-        if (kind == KIND_ORNITHOPTER && distance < 32) {
-            /* 0x47d5ec: over the target (< 16) it bombs every eighth tick and
-               stops steering; from 16 to 31 it keeps steering until the bombs
-               are gone */
-            if (distance < 16) {
-                if ((world->ticks & 7) == 0 && unit->cargo > 0 && template->primary_weapon != 0xff) {
+        if (kind == KIND_ORNITHOPTER) {
+            /* 0x47d5ec: within 32 (squared tiles) it stops steering and flies
+               straight over the target, dropping a bomb every eighth tick
+               below 16; with the bombs gone it stops steering anywhere and
+               leaves along its heading (0x47d641) */
+            if (distance < 32) {
+                if (distance < 16 && (world->ticks & 7) == 0 && unit->cargo > 0 && template->primary_weapon != 0xff) {
                     bullet_spawn(world, side->index, template->primary_weapon, 0, object->index, unit->x >> 16, unit->y >> 16,
                                  unit->x >> 16, unit->y >> 16, NO_OBJECT, NO_SIDE);
                     unit->cargo--;
@@ -1744,7 +1747,7 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
     int death = templates->special_ids[84];    /* EX_DEVDEATH */
     if (death != 0xff) explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
     int bullet = templates->special_ids[51];   /* the Devastator bullet 0x6cec4b */
-    if (bullet != 0xff) combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, bullet, side->index, object->index);
+    if (bullet != 0xff) combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, 6, bullet, side->index, object->index);    /* raw 6: a ground blast */
     if (unit->state != UNIT_STATE_DYING) unit_kill(world, side->index, object->index, side->index, object->index, 0);
 }
 
@@ -1786,34 +1789,53 @@ static void state_thumper(World *world, Side *side, GameObject *object)
    target column, then a burst of 40 bullets of the primary weapon. */
 static bool death_hand_flight(World *world, Side *side, GameObject *object)
 {
+    /* FlyDeathHand (0x47cff0): hidden for the launch delay, then a smoke
+       trail along a straight flight at a fixed height: north off the map,
+       turned south above the target column once more than two tiles past
+       the top edge, and the burst over the target tile's top-left corner */
     Unit *unit = &object->as.unit;
+    const Templates *templates = &world->data->templates;
     const UnitTemplate *template = template_of(world, unit);
-    int32_t speed = template->speed;
-    if (!(unit->flags & UNIT_TURRET_LOCKED)) {
-        /* climbing north until off the map (bit 15 marks the apex) */
-        unit->facing = 0;
-        unit->y -= speed;
-        unit->altitude += 1 << 16;
-        if ((unit->y >> 16) < -64) {
-            unit->flags |= UNIT_TURRET_LOCKED;
-            unit->x = ((int32_t)unit->destination_x * TILE_PIXELS + 16) << 16;
-            unit->y = -(64 << 16);
-            unit->facing = 16;
-        }
+    if (unit->flags & UNIT_NOT_DRAWN) {
+        if (unit->cargo == 0) unit->flags &= ~(uint32_t)UNIT_NOT_DRAWN;
+        else unit->cargo--;
         return true;
     }
-    unit->y += speed;
-    if (unit->altitude > 0) unit->altitude -= 1 << 16;
-    int32_t target_y = ((int32_t)unit->destination_y * TILE_PIXELS + 16) << 16;
-    unit->tile_x = unit->next_tile_x = unit->destination_x;
-    unit->tile_y = unit->next_tile_y = (uint8_t)(((unit->y >> 16) >> 5) < 0 ? 0 : ((unit->y >> 16) >> 5));
-    if (unit->y < target_y) return true;
+    int smoke = templates->special_ids[SPECIAL_ID_DEATH_HAND_TRAIL];
+    if (smoke != 0xff) explosion_spawn(world, side->index, smoke, unit->x, unit->y, unit->altitude, 0, 0, 0, 0);
+    int radius = (unit->step >> 11) & (TRIG_RADIUS_COUNT - 1);
+    int32_t step_x = world->trig.sine[unit->facing & 31][radius];
+    int32_t step_y = world->trig.cosine[unit->facing & 31][radius];
+    unit->x += step_x;
+    unit->y -= step_y;
+    if (unit->facing == 0) {
+        if ((unit->y >> 16) / TILE_PIXELS >= -2) return true;
+        unit->facing = 16;
+        unit->x = (int32_t)unit->destination_x << 21;
+        return true;
+    }
+    if (unit->y < ((int32_t)unit->destination_y << 21)) return true;
+    if (unit->flags & UNIT_TURRET_LOCKED) return true;
+    unit->flags |= UNIT_TURRET_LOCKED;    /* bit 15: the burst happened */
+    int burst[2] = {(int8_t)template->death_explosion, templates->special_ids[SPECIAL_ID_DEATH_HAND_BURST]};
+    for (int i = 0; i < 2; i++) {
+        if (burst[i] < 0 || burst[i] == 0xff) continue;
+        explosion_spawn(world, side->index, burst[i], unit->x, unit->y, unit->altitude, EXPLOSION_MOVES, 0, step_x, -step_y);
+    }
     if (template->primary_weapon != 0xff) {
+        /* 40 bombs, each along one of 32 directions with a 0..7 tick delay
+           and a random first fall speed below one pixel a tick */
         int x = unit->x >> 16, y = unit->y >> 16;
         for (int i = 0; i < 40; i++) {
-            int tx = x + rng_next(&world->rng) % 160 - 80;
-            int ty = y + rng_next(&world->rng) % 160 - 80;
-            bullet_spawn(world, side->index, template->primary_weapon, rng_next(&world->rng) & 15, object->index, x, y, tx, ty, NO_OBJECT, NO_SIDE);
+            int facing = (int)(rng_next(&world->rng) & 31);
+            int delay = (int)(rng_next(&world->rng) & 7);
+            int spread = (int)(rng_next(&world->rng) & 0xff);
+            uint16_t bomb = bullet_spawn(world, side->index, template->primary_weapon, delay, object->index, x, y,
+                                         x + world->trig.sine[facing][spread], y + world->trig.cosine[facing][spread],
+                                         NO_OBJECT, NO_SIDE);
+            if (bomb != NO_OBJECT) {
+                side_object(side, bomb)->as.bullet.vertical_velocity = (int32_t)(rng_next(&world->rng) & 0xffff);
+            }
         }
     }
     return false;

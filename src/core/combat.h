@@ -47,8 +47,12 @@ void building_shoot(struct World *world, struct Side *side, GameObject *object, 
    the unit is busy (reloading or fired). */
 bool unit_guard_fire(struct World *world, struct Side *side, GameObject *object);
 
-/* DamageTiles (0x485530): a hit at pixel (x, y) with the bullet's warhead. */
-void combat_damage_tiles(struct World *world, int x, int y, int bullet_type, int firer_side, uint16_t firer_index);
+/* DamageTiles (0x485530): a hit at pixel (x, y) with the bullet's warhead.
+   `height` is the burst's height in 16.16 pixels: above 6 pixels it is an
+   air burst that hurts only aircraft, otherwise only buildings and ground
+   units are hit. */
+void combat_damage_tiles(struct World *world, int x, int y, int32_t height, int bullet_type, int firer_side,
+                         uint16_t firer_index);
 
 /* Kill a unit (0x485030 with the counters of 0x487b30 / DamageTiles). */
 void unit_kill(struct World *world, int side, uint16_t index, int killer_side, uint16_t killer_index, int animation);
