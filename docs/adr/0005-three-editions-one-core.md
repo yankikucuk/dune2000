@@ -44,6 +44,8 @@ owner wants the game in three editions:
 - Gameplay options for Classic need a place in the core (rule switches
   read by the simulation) that defaults to the original behaviour; their
   design is part of the Classic work.
-- Open: Forever's technology (3-D engine), its name and house names, and
-  whether full-screen play belongs to the exact copy (the original ran
-  full screen through DirectDraw) or to Classic.
+- The exact copy stays windowed: 640 x 400 at a whole-number scale with
+  sharp pixels (owner's decision, 2026-11-06). The original ran full
+  screen, but on 1998 screens; on today's displays full screen would only
+  enlarge the pixels. Full screen, if wanted, is a Classic option.
+- Open: Forever's technology (3-D engine), its name and house names.
