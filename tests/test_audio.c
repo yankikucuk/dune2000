@@ -6,6 +6,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static void put_u16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put_u32(uint8_t *p, unsigned v) { put_u16(p, v & 0xffff); put_u16(p + 2, v >> 16); }
@@ -126,10 +127,60 @@ static void test_channels_and_queues(void)
     free(data);
 }
 
+
+/* Write a verbatim two-frame AUD track (values a, b) under `path`. */
+static void write_track(const char *path, int16_t a, int16_t b)
+{
+    uint8_t file[32];
+    memset(file, 0, sizeof file);
+    put_u16(file, 22050);
+    put_u32(file + 2, 12);
+    put_u32(file + 6, 4);
+    file[10] = 2;
+    file[11] = 99;
+    uint8_t *chunk = file + 12;
+    put_u16(chunk, 4); put_u16(chunk + 2, 4); put_u32(chunk + 4, 0xdeaf);
+    memcpy(chunk + 8, &a, 2);
+    memcpy(chunk + 10, &b, 2);
+    FILE *stream = fopen(path, "wb");
+    EXPECT(stream != NULL);
+    fwrite(file, 1, 24, stream);
+    fclose(stream);
+}
+
+/* Music: tracks are found in the music directory ignoring case, menu tracks
+   loop, and a campaign rotation moves on to another track of the house. */
+static void test_music(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Audio *audio = calloc(1, sizeof *audio);
+    audio_init(audio, data, "/nonexistent", 0);
+    mkdir("test_music_dir", 0755);
+    write_track("test_music_dir/OPTIONS.AUD", 1000, 2000);
+    write_track("test_music_dir/arakatak.aud", 3000, 4000);
+    write_track("test_music_dir/ATREGAIN.AUD", 5000, 6000);
+    audio_set_music_directory(audio, "test_music_dir");
+    audio_play_music(audio, "options");
+    EXPECT(audio->music_loaded && audio->music.frame_count == 2);
+    int16_t mix[2 * 6];
+    audio_mix(audio, mix, 6);
+    EXPECT(mix[0] == 1000 && mix[2] == 2000 && mix[4] == 1000);       /* loops */
+    audio_set_music_rotation(audio, 0);
+    audio_mix(audio, mix, 6);
+    EXPECT(strcmp(audio->music_stem, "options") != 0);              /* moved on at the end */
+    EXPECT(strcmp(audio->music_stem, "arakatak") == 0 || strcmp(audio->music_stem, "atregain") == 0);
+    audio_play_music(audio, "missing");
+    EXPECT(!audio->music_loaded);
+    audio_free(audio);
+    free(audio);
+    free(data);
+}
+
 int main(void)
 {
     test_ima_and_aud();
     test_sound_rs();
     test_channels_and_queues();
+    test_music();
     return 0;
 }

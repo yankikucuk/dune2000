@@ -47,6 +47,7 @@ typedef struct Options {
     bool tileset_given, attributes_given;
     const char *mission_path;         /* a .MIS file for a single mission */
     const char *missions_directory;   /* the CD's MISSIONS directory for --campaign */
+    const char *music_directory;      /* the CD's MUSIC directory (the .aud tracks) */
     char campaign_house;              /* 'A', 'H', 'O' or 0 */
     int mission_number;               /* 1..9 */
     const char *save_path;            /* F5 writes it, F8 reads it */
@@ -63,7 +64,7 @@ static void print_usage(void)
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
             "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU]]\n"
-            "       dune2000 --data <Data directory> [--missions <MISSIONS directory>]   (the menus)\n");
+            "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC directory>]   (the menus)\n");
 }
 
 static bool parse_options(int argc, char **argv, Options *options)
@@ -90,6 +91,8 @@ static bool parse_options(int argc, char **argv, Options *options)
         } else if (strcmp(argv[i], "--mission") == 0 && has_value) {
             options->mission_path = argv[++i];
             mission_given = true;
+        } else if (strcmp(argv[i], "--music") == 0 && has_value) {
+            options->music_directory = argv[++i];
         } else if (strcmp(argv[i], "--missions") == 0 && has_value) {
             options->missions_directory = argv[++i];
         } else if (strcmp(argv[i], "--campaign") == 0 && has_value) {
@@ -151,6 +154,25 @@ static void discover_directories(Options *options)
                 snprintf(missions, sizeof missions, "%s/../MISSIONS", options->data_directory);
             }
             if (directory_exists(missions)) options->missions_directory = missions;
+        }
+    }
+    /* music: the CD's MUSIC directory next to MISSIONS (RESOURCE.CFG points the retail game
+       at the CD), Data/music, the application's resources or the per-user directory */
+    if (options->music_directory == NULL) {
+        static char music[1024];
+        const char *env = getenv("DUNE2000_MUSIC");
+        const char *candidates[6][2] = {
+            {env, ""},
+            {options->missions_directory, "/../MUSIC"},
+            {options->data_directory, "/music"},
+            {options->data_directory, "/../MUSIC"},
+            {base, "MUSIC"},
+            {pref, "MUSIC"},
+        };
+        for (int i = 0; i < 6 && options->music_directory == NULL; i++) {
+            if (candidates[i][0] == NULL || candidates[i][0][0] == 0) continue;
+            snprintf(music, sizeof music, "%s%s", candidates[i][0], candidates[i][1]);
+            if (directory_exists(music)) options->music_directory = music;
         }
     }
 }
@@ -397,6 +419,7 @@ static bool load_session(Session *session)
     session->hud.player_name = session->menu.player_name;
     if (!options->menu_mode && !start_mission(session)) return false;
     audio_init(&session->audio, &session->data, options->data_directory, options->menu_mode ? 0 : session->world.sides[session->world.local_side].house);
+    if (options->music_directory != NULL) audio_set_music_directory(&session->audio, options->music_directory);
     if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
     if (!options->menu_mode) menu_set_game_palette(&session->menu, &session->game_palette);
     char base[1024];
@@ -437,7 +460,7 @@ static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cu
     map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
                          &session->shade);
     hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud);
-    if (with_cursor) hud_draw_cursor(buffer, &session->interface, &session->data);
+    if (with_cursor) hud_draw_cursor(buffer, &session->interface, &session->data, NULL);
 }
 
 /* Write the frame buffer through the palette as a binary PPM (debugging aid). */
@@ -471,7 +494,7 @@ static int run_dump(Session *session, const char *path)
     } else {
         draw_frame(frame, session, false);
     }
-    bool written = write_ppm(path, frame, page != NULL ? &session->data.palette : &session->game_palette);
+    bool written = write_ppm(path, frame, page != NULL ? &session->menu.palette : &session->game_palette);
     free(frame);
     return written ? 0 : 1;
 }
@@ -634,6 +657,8 @@ static void enter_game(Session *session)
     session->menu.over_game = false;
     game_clock_init(&session->clock);
     session->audio.local_house = session->world.sides[session->world.local_side].house;
+    /* campaign missions move on to another track when one ends; skirmish loops arakatak */
+    audio_set_music_rotation(&session->audio, session->house ? house_index(session->house) : -1);
     audio_play_music(&session->audio, mission_music(session));
 }
 
@@ -770,6 +795,7 @@ static bool handle_requests(Session *session, bool *quit)
         case MENU_REQUEST_RESUME:
             break;
         case MENU_REQUEST_MUSIC:
+            audio_set_music_rotation(&session->audio, -1);    /* menu tracks loop */
             audio_play_music(&session->audio, request->text);
             break;
         case MENU_REQUEST_SAMPLE: {
@@ -794,7 +820,10 @@ static int run_game(Session *session)
     int16_t *mix = calloc(AUDIO_RATE * 2, sizeof *mix);
     MenuSystem *menu = &session->menu;
     game_clock_init(&session->clock);
-    if (session->in_game) audio_play_music(&session->audio, mission_music(session));
+    if (session->in_game) {
+        audio_set_music_rotation(&session->audio, session->house ? house_index(session->house) : -1);
+        audio_play_music(&session->audio, mission_music(session));
+    }
     else menu_open(menu, "MAINMENU");
     refresh_save_slots(session);
     InputState input = {0};
@@ -872,11 +901,11 @@ static int run_game(Session *session)
         }
         if (menus_open) {
             menu_draw(menu, buffer);
-            hud_draw_cursor(buffer, &session->interface, &session->data);
+            hud_draw_cursor(buffer, &session->interface, &session->data, menu->over_game ? NULL : menu->cursor_remap);
         }
         /* the game palette while a world is shown, the menu palette otherwise */
         bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
-        platform_present(platform, buffer, game_shown ? &session->game_palette : &session->data.palette);
+        platform_present(platform, buffer, game_shown ? &session->game_palette : &menu->palette);
         if (sound) {
             int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
             if (wanted > 0) {

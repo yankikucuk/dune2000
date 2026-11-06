@@ -49,6 +49,12 @@ cmake --build --preset default
 cp -R "build/Dune 2000.app" ~/Applications/
 ```
 
+The original music is streamed from the CD's `MUSIC` directory (the
+installer never copies it). Pass `--music <MUSIC directory>`, set
+`DUNE2000_MUSIC`, configure with `-DDUNE2000_MUSIC_DIR=...` to bundle it, or
+put it next to `MISSIONS`; without it the game is silent apart from effects
+and voices.
+
 Without the configure options the application looks for `Data` and
 `MISSIONS` in `DUNE2000_DATA` / `DUNE2000_MISSIONS`, next to its own
 resources, then in `~/Library/Application Support/Dune 2000/`. Saved games

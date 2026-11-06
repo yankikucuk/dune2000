@@ -25,6 +25,11 @@ bool audio_init(Audio *audio, const GameData *data, const char *data_directory, 
     audio->enabled = true;
     audio->local_house = local_house;
     audio->map_width = 64;
+    audio->music_rotation_house = -1;
+    audio->music_random = 0x2545f491u;
+    char music[1200];
+    file_path_join(music, sizeof music, data_directory, "music");
+    snprintf(audio->music_directory, sizeof audio->music_directory, "%s", music);
     for (int c = 0; c < AUDIO_CHANNELS; c++) audio->channels[c].sound = -1;
     char path[1200];
     file_path_join(path, sizeof path, data_directory, "GAMESFX/SOUND.RS");
@@ -277,11 +282,52 @@ void audio_play_music(Audio *audio, const char *stem)
         pcm_free(&audio->music);
         audio->music_loaded = false;
     }
-    char name[64], path[1200];
-    snprintf(name, sizeof name, "music/%s.aud", stem);
-    file_path_join(path, sizeof path, audio->directory, name);
-    audio->music_loaded = aud_load(path, &audio->music);
+    snprintf(audio->music_stem, sizeof audio->music_stem, "%s", stem);
     audio->music_position = 0;
+    if (audio->music_directory[0] == 0) return;
+    char name[64], path[1200];
+    snprintf(name, sizeof name, "%s.aud", stem);
+    if (!file_find_nocase(audio->music_directory, name, path, sizeof path)) return;
+    audio->music_loaded = aud_load(path, &audio->music);
+}
+
+void audio_set_music_directory(Audio *audio, const char *directory)
+{
+    snprintf(audio->music_directory, sizeof audio->music_directory, "%s", directory != NULL ? directory : "");
+}
+
+void audio_set_music_rotation(Audio *audio, int house)
+{
+    audio->music_rotation_house = house;
+}
+
+/* TrackForHouse (0x469b10): the shared tracks, plus the house's own ones. */
+static bool track_for_house(const char *stem, int house)
+{
+    static const char *const SHARED[] = {"arakatak", "fightpwr", "fremen", "landsand", "robotix", "spicesct",
+                                         "undercon", "waitgame", "soldappr", "plotting", "ambush"};
+    for (size_t i = 0; i < sizeof SHARED / sizeof SHARED[0]; i++) if (strcmp(stem, SHARED[i]) == 0) return true;
+    if (house == 0) return strcmp(stem, "atregain") == 0;
+    if (house == 1) return strcmp(stem, "hark_bat") == 0 || strcmp(stem, "risehark") == 0;
+    if (house == 2) return strcmp(stem, "entordos") == 0;
+    return false;
+}
+
+/* 0x469870: a random accepted track other than the one that ended. */
+static void next_track(Audio *audio)
+{
+    static const char *const ALL[] = {"arakatak", "fightpwr", "fremen", "landsand", "robotix", "spicesct", "undercon",
+                                      "waitgame", "soldappr", "plotting", "ambush", "atregain", "hark_bat", "risehark",
+                                      "entordos"};
+    const int count = (int)(sizeof ALL / sizeof ALL[0]);
+    for (int attempt = 0; attempt < 64; attempt++) {
+        audio->music_random = audio->music_random * 1103515245u + 12345u;
+        const char *stem = ALL[(audio->music_random >> 16) % (unsigned)count];
+        if (strcmp(stem, audio->music_stem) == 0 || !track_for_house(stem, audio->music_rotation_house)) continue;
+        audio_play_music(audio, stem);
+        if (audio->music_loaded) return;
+    }
+    audio->music_position = 0;    /* nothing else found: replay */
 }
 
 void audio_mix(Audio *audio, int16_t *out, int frames)
@@ -317,7 +363,12 @@ void audio_mix(Audio *audio, int16_t *out, int frames)
     }
     if (audio->music_loaded && audio->music.frame_count > 0) {
         for (int f = 0; f < frames; f++) {
-            size_t frame = audio->music_position % audio->music.frame_count;
+            if (audio->music_position >= audio->music.frame_count) {
+                if (audio->music_rotation_house >= 0) next_track(audio);
+                else audio->music_position = 0;
+                if (!audio->music_loaded || audio->music.frame_count == 0) break;
+            }
+            size_t frame = audio->music_position;
             int32_t left = audio->music.samples[frame * (size_t)audio->music.channels];
             int32_t right = audio->music.channels > 1 ? audio->music.samples[frame * 2 + 1] : left;
             audio->music_position++;

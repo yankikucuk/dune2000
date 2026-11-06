@@ -51,7 +51,25 @@ static bool is_key_colour(int red, int green, int blue)
     return red >= 248 && green < 8 && blue >= 248;
 }
 
-static bool parse_bmp(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, UiImage *out)
+/* Store one source pixel; the magenta key (and the TGA key 0x7c1f) is transparent. */
+static void put_rgba(uint8_t *rgba, size_t index, int red, int green, int blue, bool transparent)
+{
+    rgba[index * 4] = (uint8_t)red;
+    rgba[index * 4 + 1] = (uint8_t)green;
+    rgba[index * 4 + 2] = (uint8_t)blue;
+    rgba[index * 4 + 3] = transparent ? 0 : 255;
+}
+
+static bool allocate(UiImage *out, int width, int height)
+{
+    out->width = width;
+    out->height = height;
+    out->rgba = malloc((size_t)width * (size_t)height * 4);
+    out->pixels = malloc((size_t)width * (size_t)height);
+    return out->rgba != NULL && out->pixels != NULL;
+}
+
+static bool parse_bmp(const uint8_t *bytes, size_t size, UiImage *out)
 {
     if (size < 54) return false;
     uint32_t pixel_offset = read_u32(bytes + 10);
@@ -67,26 +85,21 @@ static bool parse_bmp(const uint8_t *bytes, size_t size, PaletteMatcher *matcher
     if (colours == 0 || colours > 256) colours = 256;
     const uint8_t *table = bytes + 14 + header_size;
     if ((size_t)(table - bytes) + colours * 4 > size) return false;
-    uint8_t remap[256] = {0};
-    for (uint32_t i = 0; i < colours; i++) {
-        int blue = table[i * 4], green = table[i * 4 + 1], red = table[i * 4 + 2];
-        remap[i] = is_key_colour(red, green, blue) ? 0 : palette_matcher_index(matcher, red, green, blue);
-    }
     size_t stride = ((size_t)width + 3) & ~(size_t)3;
     if (pixel_offset + stride * (size_t)rows > size) return false;
-    out->width = width;
-    out->height = rows;
-    out->pixels = malloc((size_t)width * (size_t)rows);
-    if (out->pixels == NULL) return false;
+    if (!allocate(out, width, rows)) return false;
     for (int y = 0; y < rows; y++) {
         const uint8_t *row = bytes + pixel_offset + stride * (size_t)(bottom_up ? rows - 1 - y : y);
-        uint8_t *dest = out->pixels + (size_t)y * (size_t)width;
-        for (int x = 0; x < width; x++) dest[x] = remap[row[x]];
+        for (int x = 0; x < width; x++) {
+            const uint8_t *entry = table + (size_t)row[x] * 4;
+            int blue = entry[0], green = entry[1], red = entry[2];
+            put_rgba(out->rgba, (size_t)y * (size_t)width + (size_t)x, red, green, blue, is_key_colour(red, green, blue));
+        }
     }
     return true;
 }
 
-static bool parse_tga(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, UiImage *out)
+static bool parse_tga(const uint8_t *bytes, size_t size, UiImage *out)
 {
     if (size < 18) return false;
     int id_length = bytes[0];
@@ -98,7 +111,8 @@ static bool parse_tga(const uint8_t *bytes, size_t size, PaletteMatcher *matcher
     bool top_down = (bytes[17] & 0x20) != 0;
     if (width <= 0 || height <= 0) return false;
     size_t offset = 18 + (size_t)id_length;
-    uint8_t map_remap[256] = {0};
+    uint8_t map_rgb[256][3] = {{0}};
+    bool map_key[256] = {false};
     if (colour_map_type == 1) {
         int entry_bytes = (map_bits + 7) / 8;
         if (offset + (size_t)map_length * (size_t)entry_bytes > size) return false;
@@ -111,44 +125,58 @@ static bool parse_tga(const uint8_t *bytes, size_t size, PaletteMatcher *matcher
             } else {
                 blue = entry[0]; green = entry[1]; red = entry[2];
             }
-            map_remap[map_first + i] = is_key_colour(red, green, blue) ? 0 : palette_matcher_index(matcher, red, green, blue);
+            map_rgb[map_first + i][0] = (uint8_t)red;
+            map_rgb[map_first + i][1] = (uint8_t)green;
+            map_rgb[map_first + i][2] = (uint8_t)blue;
+            map_key[map_first + i] = is_key_colour(red, green, blue);
         }
         offset += (size_t)map_length * (size_t)entry_bytes;
     }
     int bytes_per_pixel = (bits + 7) / 8;
     if (image_type != 2 && image_type != 1) return false;
     if (offset + (size_t)width * (size_t)height * (size_t)bytes_per_pixel > size) return false;
-    out->width = width;
-    out->height = height;
-    out->pixels = malloc((size_t)width * (size_t)height);
-    if (out->pixels == NULL) return false;
+    if (!allocate(out, width, height)) return false;
     for (int y = 0; y < height; y++) {
         const uint8_t *row = bytes + offset + (size_t)(top_down ? y : height - 1 - y) * (size_t)width * (size_t)bytes_per_pixel;
-        uint8_t *dest = out->pixels + (size_t)y * (size_t)width;
         for (int x = 0; x < width; x++) {
             const uint8_t *p = row + (size_t)x * (size_t)bytes_per_pixel;
+            size_t index = (size_t)y * (size_t)width + (size_t)x;
             if (image_type == 1) {
-                dest[x] = map_remap[p[0]];
+                put_rgba(out->rgba, index, map_rgb[p[0]][0], map_rgb[p[0]][1], map_rgb[p[0]][2], map_key[p[0]]);
             } else if (bytes_per_pixel == 2) {
+                /* 1-5-5-5 with the magenta key 0x7c1f; channels widened with their top bits */
                 uint16_t v = read_u16(p);
-                /* 1-5-5-5: the magenta key 0x7c1f (or 0xf81f with the top bit) is transparent */
-                if ((v & 0x7fff) == 0x7c1f) { dest[x] = 0; continue; }
-                int red = ((v >> 10) & 31) << 3, green = ((v >> 5) & 31) << 3, blue = (v & 31) << 3;
-                dest[x] = palette_matcher_index(matcher, red, green, blue);
+                int red = (v >> 10) & 31, green = (v >> 5) & 31, blue = v & 31;
+                put_rgba(out->rgba, index, (red << 3) | (red >> 2), (green << 3) | (green >> 2), (blue << 3) | (blue >> 2),
+                         (v & 0x7fff) == 0x7c1f);
             } else {
-                int blue = p[0], green = p[1], red = p[2];
-                dest[x] = is_key_colour(red, green, blue) ? 0 : palette_matcher_index(matcher, red, green, blue);
+                put_rgba(out->rgba, index, p[2], p[1], p[0], is_key_colour(p[2], p[1], p[0]));
             }
         }
     }
     return true;
 }
 
+void ui_image_requantize(UiImage *image, PaletteMatcher *matcher)
+{
+    if (image->rgba == NULL || image->pixels == NULL) return;
+    size_t count = (size_t)image->width * (size_t)image->height;
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *p = image->rgba + i * 4;
+        image->pixels[i] = p[3] == 0 ? 0 : palette_matcher_index(matcher, p[0], p[1], p[2]);
+    }
+}
+
 bool ui_image_parse(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, UiImage *out)
 {
     memset(out, 0, sizeof *out);
-    if (size >= 2 && bytes[0] == 'B' && bytes[1] == 'M') return parse_bmp(bytes, size, matcher, out);
-    return parse_tga(bytes, size, matcher, out);
+    bool ok = (size >= 2 && bytes[0] == 'B' && bytes[1] == 'M') ? parse_bmp(bytes, size, out) : parse_tga(bytes, size, out);
+    if (!ok) {
+        ui_image_free(out);
+        return false;
+    }
+    ui_image_requantize(out, matcher);
+    return true;
 }
 
 bool ui_image_load(const char *data_directory, const char *name, PaletteMatcher *matcher, UiImage *out)
@@ -168,7 +196,9 @@ bool ui_image_load(const char *data_directory, const char *name, PaletteMatcher 
     } else {
         snprintf(directory, sizeof directory, "%s", gfx_directory);
     }
-    static const char *const suffixes[] = {"-8.bmp", ".bmp", ".tga"};
+    /* the 16-bit pictures are what the retail build shows (the menus run in 16-bit
+       mode); the 8-bit copies and the development title "-8.bmp" are fallbacks */
+    static const char *const suffixes[] = {".tga", ".bmp", "-8.bmp"};
     for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0]; i++) {
         char wanted[256], found[1024];
         snprintf(wanted, sizeof wanted, "%s%s", base, suffixes[i]);
@@ -185,6 +215,8 @@ bool ui_image_load(const char *data_directory, const char *name, PaletteMatcher 
 void ui_image_free(UiImage *image)
 {
     free(image->pixels);
+    free(image->rgba);
+    image->rgba = NULL;
     image->pixels = NULL;
     image->width = image->height = 0;
 }

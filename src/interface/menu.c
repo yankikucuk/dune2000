@@ -4,6 +4,7 @@
 #include "interface/menu.h"
 
 #include "interface/menu_commands.h"
+#include "interface/menu_palette.h"
 #include "interface/globe.h"
 #include "interface/score.h"
 
@@ -105,6 +106,7 @@ MenuColour menu_colour(MenuSystem *menu, const char *name)
     int row = uib_find_key(&menu->data->colours, name);
     if (row < 0) row = uib_find_key_nocase(&menu->data->colours, name);   /* scripts misspell a few names */
     if (row <= 0) return COLOUR_NONE;                                      /* row 0 is Transparent */
+    if (!menu->over_game && menu_palette_named_index(row) > 0) return menu_palette_named_index(row);
     uint32_t packed = menu->data->colours.entries[row].extra[0];
     int blue = packed & 0xff, green = (packed >> 8) & 0xff, red = (packed >> 16) & 0xff;
     return palette_matcher_index(active_matcher(menu), red, green, blue);
@@ -469,6 +471,28 @@ static void post_process_page(MenuSystem *menu, MenuPage *page)
     }
 }
 
+/* Rebuild the menu palette from the pictures of the pages shown without a game
+   underneath, then map every one of their pictures to it again. */
+static void rebuild_menu_palette(MenuSystem *menu)
+{
+    UiImage *images[MENU_PAGE_SLOTS * (MENU_PAGE_IMAGES + 1)];
+    int count = 0;
+    for (int p = 0; p < menu->page_count; p++) {
+        MenuPage *page = menu->pages[p];
+        if (page->over_game) continue;
+        if (page->has_background) images[count++] = &page->background;
+        for (int i = 0; i < page->image_count; i++) if (page->images[i].pixels != NULL) images[count++] = &page->images[i];
+    }
+    menu_palette_build(&menu->palette, &menu->data->colours, images, count);
+    palette_matcher_free(&menu->matcher);
+    palette_matcher_init(&menu->matcher, &menu->palette);
+    for (int i = 0; i < count; i++) ui_image_requantize(images[i], &menu->matcher);
+    for (int c = 0; c < 256; c++) {
+        menu->cursor_remap[c] = c == 0 ? 0 : palette_matcher_index(&menu->matcher, menu->data->palette.red[c],
+                                                                    menu->data->palette.green[c], menu->data->palette.blue[c]);
+    }
+}
+
 bool menu_open(MenuSystem *menu, const char *name)
 {
     if (menu->page_count == MENU_PAGE_SLOTS) return false;
@@ -489,6 +513,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     }
     snprintf(page->name, sizeof page->name, "%s", name);
     page->opened_ms = menu->now_ms;
+    page->over_game = menu->over_game;
     page->widgets = calloc((size_t)script.count + 1, sizeof *page->widgets);
     menu->pages[menu->page_count++] = page;    /* commands at load may need the page on the stack */
     for (int i = 0; i < script.count; i++) {
@@ -504,6 +529,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     }
     ui_script_free(&script);
     post_process_page(menu, page);
+    if (!page->over_game) rebuild_menu_palette(menu);
     compute_union(page);
     menu_command_refresh(menu, page);
     if (strcmp(name, "MAINMENU") == 0) menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
@@ -519,8 +545,10 @@ void menu_close_top(MenuSystem *menu)
     MenuPage *page = menu->pages[--menu->page_count];
     if (strcmp(page->name, "GLOBE") == 0) globe_close(menu);
     if (strncmp(page->name, "SCORE", 5) == 0) score_close(menu);
+    bool rebuild = !page->over_game && menu->page_count > 0;
     free_page(page);
     menu->pages[menu->page_count] = NULL;
+    if (rebuild) rebuild_menu_palette(menu);
 }
 
 void menu_close_all(MenuSystem *menu)
@@ -557,6 +585,7 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     snprintf(menu->data_directory, sizeof menu->data_directory, "%s", data_directory);
     palette_matcher_init(&menu->matcher, &data->palette);
     palette_matcher_init(&menu->game_matcher, &data->palette);
+    rebuild_menu_palette(menu);
     snprintf(menu->player_name, sizeof menu->player_name, "Player");
     snprintf(menu->save_directory, sizeof menu->save_directory, "GameSave");
     /* defaults of dune2000.cfg (11.8) and the Init values the scripts expect */

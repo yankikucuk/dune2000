@@ -53,6 +53,10 @@ typedef struct Audio {
     PcmSound music;
     bool music_loaded;
     size_t music_position;
+    char music_directory[1024];        /* where the .aud tracks live (the CD's MUSIC directory), "" none */
+    char music_stem[16];               /* the track playing */
+    int music_rotation_house;          /* campaign: next track per TrackForHouse when one ends; -1 loops */
+    uint32_t music_random;
 } Audio;
 
 /* Open the registry and SOUND.RS; false when the archive is missing (effects disabled). */
@@ -77,8 +81,17 @@ void audio_unit_response(Audio *audio, const World *world, const uint16_t *units
 /* Drain the world's sound events and update the view centre for panning. */
 void audio_update(Audio *audio, World *world, int scroll_x, int scroll_y);
 
-/* Start a music track from <directory>/music/<stem>.aud (loops); missing files are ignored. */
+/* Start a music track <music directory>/<stem>.aud (the name matched ignoring
+   case); missing files are ignored. The track loops unless a rotation is set. */
 void audio_play_music(Audio *audio, const char *stem);
+
+/* The directory of the music tracks (RESOURCE.CFG points the retail game at
+   the CD's MUSIC directory, spec 5.1). */
+void audio_set_music_directory(Audio *audio, const char *directory);
+
+/* In a running campaign mission the end of a track starts a random other
+   track accepted by TrackForHouse (0x469870, 0x469b10); -1 turns it off. */
+void audio_set_music_rotation(Audio *audio, int house);
 
 /* Mix `frames` stereo 16-bit frames at 22,050 Hz. */
 void audio_mix(Audio *audio, int16_t *out, int frames);

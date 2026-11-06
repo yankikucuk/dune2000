@@ -572,7 +572,7 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     }
 }
 
-void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data)
+void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data, const uint8_t *remap)
 {
     size_t sprite = (size_t)interface->cursor_id * 8 + (size_t)interface->cursor_frame;
     if (sprite >= data->cursors.count) return;
@@ -584,7 +584,8 @@ void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const Game
     if (image->pixels == NULL) return;
     /* MOUSE.R8 cursors are cropped from 48 x 48 cells centred on the pointer: the hot
        spot is the crop offset (negative), so the cell's origin is the pointer minus 24 */
-    framebuffer_blit_transparent(buffer, &SCREEN_CLIP, interface->hover_x - CURSOR_CELL_HALF - image->hot_spot_x,
-                                 interface->hover_y - CURSOR_CELL_HALF - image->hot_spot_y,
-                                 image->pixels, image->width, image->height);
+    int x = interface->hover_x - CURSOR_CELL_HALF - image->hot_spot_x;
+    int y = interface->hover_y - CURSOR_CELL_HALF - image->hot_spot_y;
+    if (remap != NULL) framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, remap);
+    else framebuffer_blit_transparent(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
 }

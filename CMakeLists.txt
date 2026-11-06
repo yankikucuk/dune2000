@@ -61,6 +61,7 @@ add_library(dune2000_core STATIC
   src/interface/hud.c
   src/interface/menu.c
   src/interface/menu_commands.c
+  src/interface/menu_palette.c
   src/interface/score.c
   src/interface/globe.c
   src/data/ui_image.c
@@ -97,6 +98,7 @@ if(APPLE)
   option(DUNE2000_APP_BUNDLE "Build the Dune 2000.app bundle" ON)
   set(DUNE2000_DATA_DIR "" CACHE PATH "Data directory copied into the bundle (optional)")
   set(DUNE2000_MISSIONS_DIR "" CACHE PATH "MISSIONS directory copied into the bundle (optional)")
+  set(DUNE2000_MUSIC_DIR "" CACHE PATH "The CD's MUSIC directory copied into the bundle (optional)")
 endif()
 if(APPLE AND DUNE2000_APP_BUNDLE)
   set(DUNE2000_ICON "${CMAKE_SOURCE_DIR}/packaging/macos/Dune2000.icns")
@@ -130,6 +132,11 @@ if(APPLE AND DUNE2000_APP_BUNDLE)
   if(DUNE2000_DATA_DIR)
     add_custom_command(TARGET dune2000_app POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_directory "${DUNE2000_DATA_DIR}" "${DUNE2000_BUNDLE_DIR}/Contents/Resources/Data"
+      VERBATIM)
+  endif()
+  if(DUNE2000_MUSIC_DIR)
+    add_custom_command(TARGET dune2000_app POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory "${DUNE2000_MUSIC_DIR}" "${DUNE2000_BUNDLE_DIR}/Contents/Resources/MUSIC"
       VERBATIM)
   endif()
   if(DUNE2000_MISSIONS_DIR)

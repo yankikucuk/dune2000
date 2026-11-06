@@ -1,8 +1,9 @@
-/* Menu graphics from UI_GFX (spec 4.7, 11.2): 8-bit BMP files with their
-   own palette and 16-bit TGA files, both converted to indexes of the game
-   palette so the menu pages draw into the same 8-bit frame buffer as the
-   game. Colour index 0 is transparent; the artwork marks transparent
-   pixels with magenta (255, 0, 255), which the converter maps to 0. */
+/* Menu graphics from UI_GFX (spec 4.7, 11.2): 16-bit TGA files (what the
+   retail menus show) and 8-bit BMP files with their own palette. The source
+   colours are kept, and the pixels are indexes of whichever palette the page
+   is shown with (the menu palette, or the in-game one for pages over a
+   game). Index 0 is transparent; the artwork marks transparent pixels with
+   magenta (255, 0, 255, or 0x7c1f in 16-bit files). */
 #ifndef DUNE2000_DATA_UI_IMAGE_H
 #define DUNE2000_DATA_UI_IMAGE_H
 
@@ -14,7 +15,8 @@
 
 typedef struct UiImage {
     int width, height;
-    uint8_t *pixels;        /* game palette indexes, row major, 0 transparent */
+    uint8_t *pixels;        /* palette indexes, row major, 0 transparent */
+    uint8_t *rgba;          /* the source colours, alpha 0 where transparent */
 } UiImage;
 
 /* The nearest-colour cache of a palette: 15-bit RGB -> index, filled on demand. */
@@ -31,8 +33,10 @@ uint8_t palette_matcher_index(PaletteMatcher *matcher, int red, int green, int b
 /* Decode a BMP (8-bit, uncompressed) or a TGA (16-bit, type 2, or 8-bit colour-mapped type 1). */
 bool ui_image_parse(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, UiImage *out);
 
-/* Find "<name>.bmp" or "<name>.tga" under <directory>/UI_GFX, ignoring case,
-   trying "<name>-8.bmp" first (the 8-bit title screen ships that way). */
+/* Map the source colours to another palette. */
+void ui_image_requantize(UiImage *image, PaletteMatcher *matcher);
+
+/* Find "<name>.tga", else "<name>.bmp", else "<name>-8.bmp" under <directory>/UI_GFX, ignoring case. */
 bool ui_image_load(const char *data_directory, const char *name, PaletteMatcher *matcher, UiImage *out);
 
 void ui_image_free(UiImage *image);

@@ -44,6 +44,7 @@ void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const Wo
 void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                       const HudAssets *assets);
 
-void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data);
+/* The mouse cursor; `remap` (or NULL) maps its game-palette colours to the shown palette. */
+void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data, const uint8_t *remap);
 
 #endif

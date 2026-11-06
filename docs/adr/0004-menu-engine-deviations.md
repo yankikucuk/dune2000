@@ -20,11 +20,14 @@ the command table with the original ids, the deferred navigation and the
 event rules of the specification. Where the original relies on something
 the port does not have, the substitution is explicit:
 
-- **Colour.** The port keeps the 8-bit frame buffer of the game. Menu
-  art (8-bit BMP with its own palette, 16-bit TGA) is converted to the
-  nearest entries of the game palette on load (`src/data/ui_image.c`,
-  magenta is the transparent key). Pages therefore look slightly
-  posterised compared with the 16-bit original; the layout is exact.
+- **Colour.** The port keeps one 8-bit frame buffer. Menu art is read
+  from the 16-bit TGA files the retail menus show (the 8-bit BMP copies
+  and the development `TITLE-8.BMP` are fallbacks only), with its source
+  colours kept. While no game is on screen the pages are shown with their
+  own palette (`src/interface/menu_palette.c`): the named colours of
+  `colours.uib` at fixed entries 1..63 and a median-cut reduction of the
+  pictures of the open pages in the rest, rebuilt whenever a page opens
+  or closes. Pages opened over a running game use the in-game palette.
 - **Movies.** No VQA player exists yet. A `MOVIE` widget shows a black
   box for one frame and then runs its commands, so the page flow
   (intro, house choice, briefing films, mission end) continues exactly
