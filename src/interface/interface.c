@@ -429,7 +429,7 @@ static void click_icon(Interface *interface, World *world, int column, int row, 
             if (slot >= count) return;
             int type = list[slot];
             if (right) {
-                if (side->building_build.type == type) queue_parameter_order(interface, world, ORDER_BUILD_CANCEL, 0, 0, 0);
+                queue_parameter_order(interface, world, ORDER_BUILD_CANCEL, type, 0, 0);    /* 0x42e265 */
                 return;
             }
             if (side->building_build.type == type && side->building_build.progress >= PROGRESS_COMPLETE) {
@@ -445,7 +445,9 @@ static void click_icon(Interface *interface, World *world, int column, int row, 
             int template_index = list[slot];
             int kind = world->data->templates.units[template_index].special_kind;
             if (right) {
-                queue_parameter_order(interface, world, ORDER_UNIT_CANCEL, template_index, 0, 0);
+                /* palace items cannot be held or cancelled (0x42e2e4) */
+                bool palace_item = kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND || kind == KIND_SABOTEUR || kind == KIND_FREMEN;
+                if (!palace_item) queue_parameter_order(interface, world, ORDER_UNIT_CANCEL, template_index, 0, 0);
                 return;
             }
             if (kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND) {

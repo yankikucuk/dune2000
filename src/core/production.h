@@ -44,7 +44,9 @@ void production_recompute_buildable(struct World *world, Side *side);
 
 /* Orders 36 .. 40, 45, 46 (spec 7.2.2). */
 bool production_pick_building(struct World *world, Side *side, int type_id);
-void production_cancel_building(struct World *world, Side *side);
+/* Order 37 (0x43db30): only for the building being built; running -> hold,
+   held or finished -> refund of cost x progress and cleared. */
+void production_cancel_building(struct World *world, Side *side, int type_id);
 bool production_place_building(struct World *world, Side *side, int type_id, int x, int y);
 bool production_pick_unit(struct World *world, Side *side, int template_index);
 
@@ -61,7 +63,9 @@ void production_cancel_unit(struct World *world, Side *side, int template_index)
 bool production_can_upgrade(const struct World *world, const struct Side *side, int type_id);
 
 bool production_pick_upgrade(struct World *world, Side *side, int type_id);
-void production_cancel_upgrade(struct World *world, Side *side);
+/* Order 46 (0x43eeb0): only for the type being upgraded; running -> hold,
+   held -> refund and cleared. */
+void production_cancel_upgrade(struct World *world, Side *side, int type_id);
 
 /* ProductionTick (0x42e650) for one side. */
 void production_tick(struct World *world, Side *side);

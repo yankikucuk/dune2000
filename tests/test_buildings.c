@@ -191,9 +191,22 @@ static void test_production_and_power(void)
     run(world, 3);
     int32_t before = credits_total(side);
     int32_t paid = side->building_build.paid;
-    production_cancel_building(world, side);
+    production_cancel_building(world, side, TYPE_YARD);       /* another type: ignored (0x43db52) */
+    EXPECT(!side->building_build.on_hold);
+    production_cancel_building(world, side, TYPE_WINDTRAP);
     EXPECT(side->building_build.on_hold);
-    production_cancel_building(world, side);
+    /* a held record resumes from any building icon, but not without money (0x43dac8) */
+    int32_t cash = side->cash, spice = side->spice;
+    side->cash = 0; side->spice = 0;
+    EXPECT(!production_pick_building(world, side, TYPE_YARD) && side->building_build.on_hold);
+    side->cash = cash; side->spice = spice;
+    EXPECT(production_pick_building(world, side, TYPE_YARD) && !side->building_build.on_hold
+           && side->building_build.type == TYPE_WINDTRAP);
+    production_cancel_building(world, side, TYPE_WINDTRAP);
+    EXPECT(side->building_build.on_hold);
+    before = credits_total(side);
+    paid = side->building_build.paid;
+    production_cancel_building(world, side, TYPE_WINDTRAP);
     EXPECT(side->building_build.type == -1 && credits_total(side) == before + paid);
     free(world);
     free(data);

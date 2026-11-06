@@ -234,12 +234,14 @@ bool production_pick_building(World *world, Side *side, int type_id)
 {
     ProductionRecord *record = &side->building_build;
     if (type_id < 0 || type_id >= TYPE_COUNT || side->buildable_building[type_id] < 0) return false;
-    if (record->type == type_id && record->on_hold) {
+    if (record->type != -1) {
+        /* 0x43dac8: a click on any building icon resumes the held record,
+           but only with money; a running one is left alone */
+        if (!record->on_hold || credits_total(side) <= 0) return false;
         record->on_hold = 0;
         world_announce(world, side->index, MESSAGE_BUILDING);
         return true;
     }
-    if (record->type != -1) return false;
     clear_record(record);
     record->type = (int16_t)type_id;
     if (credits_total(side) <= 0) {
@@ -257,10 +259,10 @@ static void refund_record(World *world, Side *side, ProductionRecord *record, in
     credits_add_cash(side, (int32_t)((int64_t)cost * record->progress / PROGRESS_COMPLETE));
 }
 
-void production_cancel_building(World *world, Side *side)
+void production_cancel_building(World *world, Side *side, int type_id)
 {
     ProductionRecord *record = &side->building_build;
-    if (record->type == -1) return;
+    if (record->type == -1 || record->type != type_id) return;    /* 0x43db52 */
     if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_ON_HOLD);
@@ -414,10 +416,10 @@ bool production_pick_upgrade(World *world, Side *side, int type_id)
     return true;
 }
 
-void production_cancel_upgrade(World *world, Side *side)
+void production_cancel_upgrade(World *world, Side *side, int type_id)
 {
     ProductionRecord *record = &side->upgrade_build;
-    if (record->type == -1) return;
+    if (record->type == -1 || record->type != type_id) return;    /* 0x43eecd */
     if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_ON_HOLD);

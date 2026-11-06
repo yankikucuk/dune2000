@@ -249,7 +249,7 @@ void order_execute(World *world, const Order *order)
         break;
     }
     case ORDER_BUILD_PICK: production_pick_building(world, side, order->list[0]); break;
-    case ORDER_BUILD_CANCEL: production_cancel_building(world, side); break;
+    case ORDER_BUILD_CANCEL: production_cancel_building(world, side, order->list[0]); break;
     case ORDER_PLACE_BUILDING:
         side->building_build.placement_pending = 0;
         production_place_building(world, side, order->list[0], order->building_x, order->building_y);
@@ -261,7 +261,7 @@ void order_execute(World *world, const Order *order)
     case ORDER_STARPORT_PURCHASE: production_starport_purchase(world, side); break;
     case ORDER_STARPORT_CANCEL: production_starport_cancel(world, side); break;
     case ORDER_UPGRADE_PICK: production_pick_upgrade(world, side, order->list[0]); break;
-    case ORDER_UPGRADE_CANCEL: production_cancel_upgrade(world, side); break;
+    case ORDER_UPGRADE_CANCEL: production_cancel_upgrade(world, side, order->list[0]); break;
     case ORDER_SPECIAL_WEAPON: {
         int kind = order->list[0];
         const Templates *templates = &world->data->templates;
