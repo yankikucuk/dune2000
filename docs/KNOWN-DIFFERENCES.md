@@ -6,9 +6,17 @@ Every entry names the original code address so the work can be picked up
 without searching again. When an entry is implemented, delete it here and
 mention it in the commit message.
 
-Status words: **open** (should be done), **deferred** (waits for a larger
-feature), **not copied** (an original defect left out on purpose, per the
-faithfulness rule in [ADR 0001](adr/0001-c17-sdl3-software-renderer.md)), **unverified** (needs checking).
+The rule (owner's decision, 2026-11-06): the port behaves exactly like the
+original and differs only where it must to run in 2026. An original defect
+is fixed or left out only when the owner decides so; until then it is
+marked **awaiting decision** here, and so is every behaviour that exists
+only in the port.
+
+Status words: **open** (original behaviour still to implement),
+**deferred** (waits for a larger feature, e.g. network play),
+**unverified** (needs checking), **awaiting decision** (an original defect
+or a port-only behaviour; the owner decides whether it stays),
+**decided** (with the date and the decision).
 
 ## Interface and input
 
@@ -48,23 +56,43 @@ faithfulness rule in [ADR 0001](adr/0001-c17-sdl3-software-renderer.md)), **unve
 - **unverified — menu widget keys.** The widget engine's special keys
   (`0x424ed0`: arrows in list boxes, Backspace, Delete, Tab focus
   cycling) were not compared with `src/interface/menu.c`.
-- **not copied — debug keys.** W and L win / lose a mission only when the
-  debug byte `0x794160` is set; retail never sets it (`0x4319a6`,
-  `0x431bd3`).
-- **port only — quick save keys.** F5 / F8 save and load a quick save
-  only when the game is started with `--save` (a development option in
-  `src/main.c`); the retail game has no such keys.
-- **unverified — macOS keyboard.** Command acting as Ctrl and the
-  key-up of digits while Command is held were not tried on hardware;
-  the tests do not cover the platform layer.
+- **no difference — debug keys.** W and L win / lose a mission only when
+  the debug byte `0x794160` is set; retail never sets it (`0x4319a6`,
+  `0x431bd3`), and the port has no such keys either.
+- **awaiting decision — quick save keys (port only).** F5 / F8 save and
+  load a quick save when the game is started with `--save` (a
+  development option in `src/main.c`); the retail game has no such keys.
+- **awaiting decision — Command as Ctrl on macOS (port only).** macOS
+  keeps Control + digits / arrows for Mission Control and Control + click
+  for the context click, so Command was made to act as Ctrl as well
+  (`src/platform/sdl_platform.c`). Not tried on hardware.
+- **awaiting decision — sorted jukebox list (port only).** The retail
+  build lists tracks in FindFirstFile order (alphabetical on NTFS); the
+  port sorts them so every file system shows that order. The skirmish map
+  list is not sorted and follows the file system's order.
 
 ## Units and transport
 
-- **not copied — stray frame under an empty carryall.** After a delivery
+- **awaiting decision — stray frame under an empty carryall (original
+  defect, not reproduced).** After a delivery
   the original keeps flag `0x20000000` and reads `units[0] = 0xfe`, which
   most likely draws a light-infantry frame under the climbing and leaving
   carryall (`0x411f71`). Not confirmed at runtime.
-- **not copied — lost delivery after a failed carrier spawn.** The
-  original leaves the delivery marked launched, so it never arrives, and
-  skips the remaining slots of that pass (`je 0x4572f2`); the port
-  retries.
+- **awaiting decision — lost delivery after a failed carrier spawn
+  (original defect, not reproduced).** The original leaves the delivery
+  marked launched, so it never arrives, and skips the remaining slots of
+  that pass (`je 0x4572f2`); the port retries.
+
+## Platform
+
+- **unverified — Windows.** The game and all tests cross-compile with
+  MinGW-w64 (SDL3 linked statically, only system DLLs imported) but have
+  not been run on Windows; CI's windows-latest job (MSVC) has not run
+  either, as nothing is pushed.
+
+## Earlier substitutions recorded as ADRs
+
+These were decided before the rule above and are listed so the owner can
+review them: [ADR 0003](adr/0003-route-finder-from-description.md) (route
+finder rebuilt from the description), [ADR 0004](adr/0004-menu-engine-deviations.md)
+(menu engine substitutions).
