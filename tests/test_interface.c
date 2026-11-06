@@ -297,7 +297,11 @@ static void test_placement_around_units(void)
     EXPECT(!valid && cells == (0x0033 & ~(1u << 5)));      /* only the unit's cell is red */
     cells = interface_placement_cells(world, 0, CONCRETE, 4, 2, &valid);
     EXPECT(valid && cells == (0x0033 & ~(1u << 5)));
-    building_lay_concrete(world, 0, slab->solid_mask, 4, 2);
+    building_lay_concrete(world, 0, CONCRETE, slab->solid_mask, 4, 2);
+    /* a slab lifts the shroud over its cells (0x435fe0), in the dark too */
+    EXPECT(!shroud_is_revealed(map_cell(&world->map, 20, 20)) && !shroud_is_revealed(map_cell(&world->map, 21, 21)));
+    building_lay_concrete(world, 0, CONCRETE, slab->solid_mask, 20, 20);
+    EXPECT(shroud_is_revealed(map_cell(&world->map, 20, 20)) && shroud_is_revealed(map_cell(&world->map, 21, 21)));
     EXPECT((map_cell(&world->map, 4, 2)->flags & CELL_CONCRETE) && (map_cell(&world->map, 5, 2)->flags & CELL_CONCRETE));
     EXPECT((map_cell(&world->map, 4, 3)->flags & CELL_CONCRETE) && !(map_cell(&world->map, 5, 3)->flags & CELL_CONCRETE));
     /* the rest is slabbed now and the bare cell holds the unit: nothing left to lay */

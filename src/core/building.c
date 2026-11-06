@@ -136,13 +136,19 @@ uint32_t building_placement_mask(const BuildingTemplate *template)
     return template->kind == BUILDING_KIND_CONCRETE ? template->solid_mask : template->footprint;
 }
 
-void building_lay_concrete(World *world, int side, uint32_t mask, int x, int y)
+void building_lay_concrete(World *world, int side, int template_index, uint32_t mask, int x, int y)
 {
+    const BuildingTemplate *template = &world->data->templates.buildings[template_index];
     for (int row = 0; row < FOOTPRINT_SIZE; row++) {
         for (int column = 0; column < FOOTPRINT_SIZE; column++) {
             if (!footprint_bit(mask, column, row)) continue;
             int cx = x + column, cy = y + row;
             if (!map_contains(&world->map, cx, cy)) continue;
+            if (side == world->local_side) {
+                /* 0x435fe0: centred half the template's size in tiles further on */
+                shroud_reveal_circle(&world->map, &world->data->circles, cx + template->width_px / 64,
+                                     cy + template->height_px / 64, template->sight_range, &world->radar);
+            }
             MapCell *cell = map_cell(&world->map, cx, cy);
             /* cells under units, buildings, crates or blooms are left out,
                and so is row 0 of the map (0x43dd01) */
@@ -338,7 +344,7 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
 
     if (!(template->initial_flags & BUILDING_NO_CONCRETE)
         && (preplaced || template->kind == BUILDING_KIND_CONSTRUCTION_YARD)) {
-        building_lay_concrete(world, side_index, template->footprint, x, y);
+        building_lay_concrete(world, side_index, template_index, template->footprint, x, y);
     }
     building->flags = template->initial_flags;
     building->age = 0xff;    /* 0x43df80 */

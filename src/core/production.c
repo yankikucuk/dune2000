@@ -284,7 +284,7 @@ bool production_place_building(World *world, Side *side, int type_id, int x, int
     const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
     if (record->type != type_id || record->progress < PROGRESS_COMPLETE) return false;
     if (template->kind == BUILDING_KIND_CONCRETE) {
-        building_lay_concrete(world, side->index, template->solid_mask, x, y);
+        building_lay_concrete(world, side->index, template_index, template->solid_mask, x, y);
         world_sound_at(world, SOUND_BUILD_CONCRETE, x, y);    /* S_BUILDCONC, 0x44020a */
     } else {
         /* order 38 (0x440220): a footprint that filled up in the meantime

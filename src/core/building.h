@@ -62,11 +62,13 @@ bool building_mcv_area_free(const struct World *world, int x, int y);
 uint16_t building_spawn(struct World *world, int side, int template_index, int x, int y, bool preplaced,
                         bool no_extras, bool no_yard_animation);
 
-/* LayConcrete (0x43dc40) for order 38 with the concrete template. */
 /* LayConcrete (0x43dc40): slab the free cells of a 4 x 4 mask at (x, y). A building
-   passes its footprint (+0x50, at 0x43dec0); a concrete order passes the solid mask
-   (+0x54, at 0x4401d3), which is what makes CONCRETE 2 x 2 and CONC2 3 x 3. */
-void building_lay_concrete(struct World *world, int side, uint32_t mask, int x, int y);
+   passes its template and footprint (+0x50, at 0x43dec0); a concrete order passes
+   the concrete template and its solid mask (+0x54, at 0x4401d3), which is what makes
+   CONCRETE 2 x 2 and CONC2 3 x 3. For the local side every mask cell inside the
+   map, slabbed or not, also lifts the shroud around it with the template's sight
+   (0x435fe0), so a concrete slab uncovers the ground it is laid on. */
+void building_lay_concrete(struct World *world, int side, int template_index, uint32_t mask, int x, int y);
 
 /* The cells a placement covers: the solid mask for concrete, else the footprint. */
 uint32_t building_placement_mask(const BuildingTemplate *template);
