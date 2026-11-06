@@ -59,6 +59,33 @@ static int slot_of_mask(unsigned mask)
     return 0;
 }
 
+bool movement_free_cell_spiral(const World *world, int *x, int *y, int radius)
+{
+    static const int DX[4] = {-1, 0, 1, 0};        /* 0x4e710c */
+    static const int DY[4] = {0, 1, 0, -1};        /* 0x4e7110 */
+    static const int GROWTH[4] = {0, 1, 0, 1};     /* 0x4e7114 */
+    int cx = *x, cy = *y;
+    int limit = radius * 2 + 2, leg = 1, left = 1, direction = 0;
+    while (leg < limit) {
+        cx += DX[direction];
+        cy += DY[direction];
+        if (cx >= 0 && cy >= 0 && cx < world->map.width - 1 && cy < world->map.height - 1) {
+            uint32_t flags = world->map.cells[cy * world->map.width + cx].flags;
+            if ((flags & 0x63f8u) == (CELL_DRIVE_ON | CELL_WALK_ON)) {
+                *x = cx;
+                *y = cy;
+                return true;
+            }
+        }
+        if (--left == 0) {
+            leg += GROWTH[direction];
+            direction = (direction + 1) & 3;
+            left = leg;
+        }
+    }
+    return false;
+}
+
 /* UnitOnTile (0x4a1e70): the unit of `side` standing on or reserving (x, y). */
 GameObject *movement_unit_on_tile(World *world, int side, int x, int y)
 {

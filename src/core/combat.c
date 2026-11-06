@@ -1,4 +1,5 @@
 #include "core/combat.h"
+#include "core/transport.h"
 #include "core/building.h"
 #include "core/bullet.h"
 #include "core/explosion.h"
@@ -496,6 +497,15 @@ void unit_kill(World *world, int side_index, uint16_t index, int killer_side, ui
                       ? unit->animation_id : ANIMATION_DEATH_FIRST + (int)(rng_next(&world->rng) & 3);
         }
         unit_set_animation(world, unit, animation);
+    }
+    if (template->special_kind == KIND_CARRYALL) {
+        /* 0x485103: a unit this carryall was sent for gets its old state back */
+        for (int r = 0; r < CARRYALL_REQUEST_SLOTS; r++) {
+            CarryallRequest *request = &side->requests[r];
+            if (request->status != REQUEST_ASSIGNED || request->carrier != index) continue;
+            if (request->unit != NO_OBJECT) unit_set_state(world, side_object(side, request->unit), request->saved_state);
+            request->status = REQUEST_CANCELLED;
+        }
     }
     int death = (int8_t)template->death_explosion;
     if (death >= 0) {

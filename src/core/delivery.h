@@ -29,8 +29,14 @@ void delivery_tick(struct World *world, Side *side);
    tiles outside; returns the facing of an aircraft entering from there. */
 int delivery_map_edge(const struct World *world, int *x, int *y, int margin);
 
+/* The tile a frigate docks over: one right of the primary starport's
+   left edge, two above the bottom edge of its image (0x45714b), i.e. the
+   centre of the pad; false without a primary starport. */
+bool delivery_starport_dock(const struct World *world, const Side *side, int *x, int *y);
+
 /* 0x486660: unload the next unit of the carrier's delivery when the cell
-   below is free. False when the delivery is finished or abandoned. */
+   below is free (the carrier has already come down to 10 pixels). False
+   when the delivery is finished or abandoned. */
 bool delivery_unload(struct World *world, Side *side, GameObject *carrier);
 
 #endif

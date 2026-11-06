@@ -5,6 +5,7 @@
 #include "core/unit.h"
 #include "core/world.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define SPECIAL_ID_FRIGATE_TEMPLATE 14     /* 0x6cec26 */
@@ -62,6 +63,17 @@ int delivery_map_edge(const World *world, int *x, int *y, int margin)
     return 16;
 }
 
+bool delivery_starport_dock(const World *world, const Side *side, int *x, int *y)
+{
+    (void)world;
+    uint16_t starport = side->primary[building_primary_slot(BUILDING_KIND_STARPORT)];
+    if (starport == NO_OBJECT) return false;
+    const Building *building = &side_object_const(side, starport)->as.building;
+    *x = building_tile_x(building) + 1;
+    *y = (building->y >> 16) / TILE_PIXELS - 2;
+    return true;
+}
+
 static int remaining_units(const Delivery *delivery)
 {
     int count = 0;
@@ -102,19 +114,35 @@ static void launch(World *world, Side *side, Delivery *delivery, int slot, int t
     }
 }
 
+/* 0x456e61: every tick while a frigate is due, the voice for the quarter of
+   StarportFrigateDelay that is left (FRIGATEIN5 .. FRIGATEIN2, FRIGATEIN1
+   once it is due), unique and spaced by half the delay, so each one is
+   heard once on the way down. */
+static void frigate_countdown(World *world, Side *side, const Delivery *delivery)
+{
+    uint32_t delay = (uint32_t)world->data->vars.starport_frigate_delay;
+    uint32_t now = world->ticks;
+    int number;
+    if ((uint32_t)delivery->due_tick <= now) {
+        number = 1;
+    } else {
+        uint32_t remaining = (uint32_t)delivery->due_tick - now;
+        number = remaining < delay / 4 ? 2 : remaining < delay / 2 ? 3 : remaining < delay * 3 / 4 ? 4 : 5;
+    }
+    static const char PREFIX[3] = {'S', 'H', 'O'};
+    char key[24];
+    snprintf(key, sizeof key, "%c_FRIGATEIN%d", PREFIX[side->house < 3 ? side->house : 0], number);
+    int interval = (int)(delay / 2 > 32767 ? 32767 : delay / 2);
+    world_voice(world, side->index, uib_find_key(&world->data->samples, key), true, interval, 0);
+}
+
 void delivery_tick(World *world, Side *side)
 {
     const Templates *templates = &world->data->templates;
     for (int slot = 0; slot < DELIVERY_SLOTS; slot++) {
         Delivery *delivery = &side->deliveries[slot];
         if (!delivery->active || delivery->launched) continue;
-        if (side->index == world->local_side && delivery->kind == DELIVERY_FRIGATE) {
-            int32_t remaining = delivery->due_tick - (int32_t)world->ticks;
-            int32_t quarter = world->data->vars.starport_frigate_delay / 4;
-            if (quarter > 0 && remaining > 0 && remaining % quarter == 0) {
-                world_announce(world, side->index, MESSAGE_FRIGATE_IN);
-            }
-        }
+        if (side->index == world->local_side && delivery->kind == DELIVERY_FRIGATE) frigate_countdown(world, side, delivery);
         if (delivery->due_tick > (int32_t)world->ticks) continue;
         delivery->launched = 1;
         if (delivery->kind == DELIVERY_CARRYALL) {
@@ -128,15 +156,12 @@ void delivery_tick(World *world, Side *side)
                 delivery->launched = 0;    /* wait while one is alive */
                 continue;
             }
-            uint16_t starport = side->primary[building_primary_slot(BUILDING_KIND_STARPORT)];
-            if (starport == NO_OBJECT) {
+            int target_x, target_y;
+            if (!delivery_starport_dock(world, side, &target_x, &target_y)) {
                 production_starport_refund(world, side);
                 delivery->active = 0;
                 continue;
             }
-            const Building *building = &side_object(side, starport)->as.building;
-            int target_x = building_tile_x(building) + 1;
-            int target_y = building_tile_y(world, building) - 2;
             launch(world, side, delivery, slot, frigate, target_x, target_y);
             side->starport_order_pending = true;
         }
@@ -149,8 +174,6 @@ bool delivery_unload(World *world, Side *side, GameObject *carrier)
     int slot = unit->ticks_stationary;
     if (slot < 0 || slot >= DELIVERY_SLOTS) return false;
     Delivery *delivery = &side->deliveries[slot];
-    /* carryalls and frigates come down to 10 pixels before unloading (0x480897) */
-    if (!transport_descend(unit)) return true;
     int interval = delivery->kind == DELIVERY_FRIGATE ? FRIGATE_UNLOAD_INTERVAL : CARRYALL_UNLOAD_INTERVAL;
     if (world->ticks % (uint32_t)interval != 0) return true;
     int x = unit->next_tile_x, y = unit->next_tile_y;

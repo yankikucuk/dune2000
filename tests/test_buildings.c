@@ -321,8 +321,17 @@ static void test_starport(void)
         ticks++;
     }
     EXPECT(side->live_units_per_template[TRIKE] == 1 && ticks < 3000);
+    /* the frigate docked over the pad's centre (0x45714b) */
+    const Building *pad = &side_object(side, starport)->as.building;
+    int dock_x, dock_y;
+    EXPECT(delivery_starport_dock(world, side, &dock_x, &dock_y));
+    EXPECT(dock_x == building_tile_x(pad) + 1 && dock_y == building_tile_y(world, pad) + 1);
     run(world, 800);
     EXPECT(side->live_units_per_template[FRIGATE] == 0 && side->lists[OBJECT_UNIT].count == 1);
+    /* the starport takes the next order (0x4808da) */
+    EXPECT(!side->starport_order_pending && side->starport_order_total == 0);
+    run(world, 200);
+    EXPECT(production_starport_pick(world, side, TRIKE));
     free(world);
     free(data);
 }

@@ -181,11 +181,57 @@ bool transport_descend(Unit *unit)
     return true;
 }
 
+/* State 21 of a delivery carrier (0x4806ef .. 0x4809a9). */
+static void delivery_job(World *world, Side *side, GameObject *carrier)
+{
+    Unit *unit = &carrier->as.unit;
+    const UnitTemplate *template = &world->data->templates.units[unit->template_index];
+    if (template->special_kind == KIND_FRIGATE && !(unit->flags & UNIT_LEAVING)) {
+        int dock_x, dock_y;
+        if (!delivery_starport_dock(world, side, &dock_x, &dock_y)) {
+            /* the starport is gone: climb and leave (0x48072f) */
+            unit->flags = (unit->flags & ~(uint32_t)UNIT_HEADING_TO_PICKUP) | UNIT_LEAVING;
+            unit->step = template->speed;
+            unit_set_state(world, carrier, UNIT_STATE_RISE);
+            return;
+        }
+        if (unit->next_tile_x != dock_x || unit->next_tile_y != dock_y) {
+            /* another starport became the primary: climb and fly there (0x480810) */
+            unit_set_state(world, carrier, UNIT_STATE_RISE);
+            unit->step = template->speed;
+            unit->destination_x = (uint8_t)dock_x;
+            unit->destination_y = (uint8_t)dock_y;
+            return;
+        }
+    }
+    /* 0x48083e: a carryall whose drop tile filled up while it came down moves
+       the drop to the nearest free cell within 8 and climbs again */
+    if (unit->altitude != LANDING_ALTITUDE && template->special_kind == KIND_CARRYALL
+        && !can_unit_use_square(world, unit->destination_x, unit->destination_y, carrier, side->index, ROUTE_STRICT)) {
+        int x = unit->destination_x, y = unit->destination_y;
+        movement_free_cell_spiral(world, &x, &y, 8);
+        unit->destination_x = (uint8_t)x;
+        unit->destination_y = (uint8_t)y;
+        unit_set_state(world, carrier, UNIT_STATE_RISE);
+        return;
+    }
+    if (!transport_descend(unit)) return;
+    if (delivery_unload(world, side, carrier)) return;
+    if (template->special_kind == KIND_FRIGATE) {
+        /* 0x4808da: the starport takes orders again */
+        side->starport_order_pending = false;
+        side->starport_order_total = 0;
+    }
+    /* 0x4808f1: climb back to 60 pixels, then idle sends it off the map */
+    unit_set_state(world, carrier, UNIT_STATE_RISE);
+    unit->flags = (unit->flags & ~(uint32_t)(UNIT_CARRIED | UNIT_HEADING_TO_PICKUP)) | UNIT_LEAVING;
+}
+
 void transport_carryall_job(World *world, Side *side, GameObject *carrier)
 {
     Unit *unit = &carrier->as.unit;
     if (unit->flags & UNIT_DELIVERY_FLIGHT) {
-        if (!delivery_unload(world, side, carrier)) leave_map(world, side, carrier);
+        delivery_job(world, side, carrier);
         return;
     }
     GameObject *cargo = unit->target_index != NO_OBJECT ? side_object(side, unit->target_index) : NULL;
@@ -194,21 +240,22 @@ void transport_carryall_job(World *world, Side *side, GameObject *carrier)
     if (cargo == NULL || cargo->kind != OBJECT_UNIT || cargo->as.unit.state == UNIT_STATE_DYING || request == NULL) {
         unit->flags &= ~(uint32_t)(UNIT_CARRIED | UNIT_HEADING_TO_PICKUP);
         unit->target_index = NO_OBJECT;
-        unit->altitude = AIR_ALTITUDE;
-        unit_set_state(world, carrier, UNIT_STATE_IDLE);
+        unit_set_state(world, carrier, UNIT_STATE_RISE);
         return;
     }
     Unit *load = &cargo->as.unit;
     if (unit->flags & UNIT_CARRIED) {
-        /* set the cargo down when the cell below is free for it */
-        if (!can_unit_use_square(world, unit->tile_x, unit->tile_y, cargo, side->index, ROUTE_STRICT)) {
-            int x, y;
-            if (find_free_neighbour_of(world, carrier, side->index, &x, &y)) {
-                unit->destination_x = (uint8_t)x;
-                unit->destination_y = (uint8_t)y;
-                unit->altitude = AIR_ALTITUDE;
-                unit_set_state(world, carrier, UNIT_STATE_TRAVEL);
-            }
+        /* 0x480a05: a drop tile that has filled up is moved to the nearest
+           free cell within 8 (0x4a2ce0), written back into the request, and
+           the carrier climbs again; idle then flies it there */
+        if (!can_unit_use_square(world, unit->destination_x, unit->destination_y, carrier, side->index, ROUTE_STRICT)) {
+            int x = unit->destination_x, y = unit->destination_y;
+            movement_free_cell_spiral(world, &x, &y, 8);
+            unit->destination_x = (uint8_t)x;
+            unit->destination_y = (uint8_t)y;
+            request->drop_x = (uint8_t)x;
+            request->drop_y = (uint8_t)y;
+            unit_set_state(world, carrier, UNIT_STATE_RISE);
             return;
         }
         if (!transport_descend(unit)) return;
@@ -233,11 +280,15 @@ void transport_carryall_job(World *world, Side *side, GameObject *carrier)
         return;
     }
     /* picking up: the unit must still be waiting under the carrier */
-    if (load->state != UNIT_STATE_WAIT_CARRYALL || load->tile_x != unit->tile_x || load->tile_y != unit->tile_y) {
+    if (load->state != UNIT_STATE_WAIT_CARRYALL || load->tile_x != unit->tile_x || load->tile_y != unit->tile_y
+        || (load->flags & UNIT_CARRIED)) {
+        /* 0x480d87: the unit is gone or no longer waiting; the carrier
+           climbs back up (it used to hover at whatever height it had) */
         unit->flags &= ~(uint32_t)UNIT_HEADING_TO_PICKUP;
+        unit->flags |= UNIT_LEAVING;
         unit->target_index = NO_OBJECT;
         request->status = REQUEST_CANCELLED;
-        unit_set_state(world, carrier, UNIT_STATE_IDLE);
+        unit_set_state(world, carrier, UNIT_STATE_RISE);
         return;
     }
     /* turn to the cargo's facing first, then come down (0x480a94) */

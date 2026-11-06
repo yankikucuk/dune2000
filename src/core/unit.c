@@ -666,6 +666,19 @@ static void state_travel(World *world, Side *side, GameObject *object)
         return;
     }
     if (unit->flags & UNIT_AIR) {
+        const UnitTemplate *template = template_of(world, unit);
+        if (template->special_kind == KIND_FRIGATE && (unit->flags & UNIT_CARRIED)) {
+            /* 0x481150: the primary starport animates while a loaded frigate is inbound */
+            uint16_t starport = side->primary[building_primary_slot(BUILDING_KIND_STARPORT)];
+            if (starport != NO_OBJECT) side_object(side, starport)->as.building.flags |= BUILDING_ONE_SHOT_ACTIVITY;
+        }
+        if ((unit->flags & (UNIT_HEADING_TO_PICKUP | UNIT_CARRIED)) == UNIT_HEADING_TO_PICKUP
+            && unit->cargo < CARRYALL_REQUEST_SLOTS && side->requests[unit->cargo].status == REQUEST_CANCELLED) {
+            /* 0x4811ab: the request was called off on the way; back to idle */
+            unit->flags &= ~(uint32_t)UNIT_HEADING_TO_PICKUP;
+            unit_set_state(world, object, UNIT_STATE_IDLE);
+            return;
+        }
         if (!unit_fly_to_target(world, side, object, false)) {
             if ((unit->flags & UNIT_DELIVERY_FLIGHT) && !(unit->flags & UNIT_LEAVING)) {
                 unit->state = UNIT_STATE_CARRYALL_JOB;

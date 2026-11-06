@@ -39,6 +39,12 @@ void next_square_on_line(int x, int y, int tx, int ty, int *out_x, int *out_y);
    alternately clockwise and counter-clockwise; false when none is free. */
 bool find_free_neighbour(struct World *world, const GameObject *object, int side, int *out_x, int *out_y);
 
+/* 0x4a2ce0: walk a square spiral outwards from (*x, *y), the centre
+   itself skipped, for a cell that can be driven and walked on and holds
+   nothing (flags & 0x63f8 == 0x6000), up to `radius` rings; true and the
+   cell in (*x, *y) when found. */
+bool movement_free_cell_spiral(const struct World *world, int *x, int *y, int radius);
+
 /* UnitOnTile (0x4a1e70): the first unit of `side` standing on (x, y) or
    reserving it as its next tile; NULL when there is none. */
 GameObject *movement_unit_on_tile(struct World *world, int side, int x, int y);
