@@ -247,6 +247,7 @@ typedef struct Session {
     GameClock clock;
     char house;                /* campaign house letter or 0 for skirmish */
     int mission_number;
+    int campaign_difficulty;   /* gDifficultyLevel when the campaign mission was started from the menus (0x4e3084) */
     char stem[16];             /* campaign mission stem, e.g. A1V2 */
     char save_directory[1024]; /* GameSave: next to the working directory, or per user for the bundle */
     Tooltip tooltip;           /* the in-game tooltip (0x4333a0) */
@@ -362,7 +363,7 @@ static bool start_mission(Session *session)
        skirmish players take side 0 */
     int local_side = session->house ? house_index(session->house) : 0;
     world_start(&session->world, session->has_mission ? &session->mission : NULL, local_side, type,
-                skirmish ? session->skirmish.difficulty : 1);
+                skirmish ? session->skirmish.difficulty : session->campaign_difficulty);
     world_place_buildings(&session->world);
     world_place_units(&session->world);
     if (skirmish) skirmish_setup(&session->world, &session->skirmish);
@@ -857,6 +858,7 @@ static bool start_from_menu(Session *session, const MenuRequest *request)
         for (char *p = stem; *p; p++) *p = (char)toupper((unsigned char)*p);
         session->house = stem[0];
         session->mission_number = stem[1] - '0';
+        session->campaign_difficulty = menu_get_int(menu, "gDifficultyLevel");    /* chosen on the DIFFICULTY page */
         menu_set_int(menu, "gSideId", house_index(session->house));
         menu_set_int(menu, "gMissionNumber", session->mission_number);
         if (!campaign_paths_for_stem(session->options, stem, session)) {
@@ -1218,6 +1220,7 @@ int main(int argc, char **argv)
         return 2;
     }
     Session *session = calloc(1, sizeof *session);
+    if (session != NULL) session->campaign_difficulty = 1;    /* normal when started from the command line */
     if (session == NULL) return 1;
     session->options = &options;
     if (!load_session(session)) return 1;
