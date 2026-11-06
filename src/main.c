@@ -1162,8 +1162,10 @@ static int run_game(Session *session)
                 audio_queue_voice(&session->audio, audio_sound_id(&session->audio, session->interface.ui_samples[i]), false, 0, 0);
             }
             if (session->interface.response_count > 0) {
-                audio_unit_response(&session->audio, &session->world, session->interface.selection.units,
-                                    session->interface.selection.unit_count, session->interface.response_confirm);
+                bool alone = session->interface.response_unit != NO_OBJECT;
+                audio_unit_response(&session->audio, &session->world,
+                                    alone ? &session->interface.response_unit : session->interface.selection.units,
+                                    alone ? 1 : session->interface.selection.unit_count, session->interface.response_confirm);
             }
             audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y);
         } else {

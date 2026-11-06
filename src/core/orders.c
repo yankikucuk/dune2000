@@ -132,13 +132,21 @@ static void do_stop(World *world, Side *side, GameObject *object, const Order *o
 
 static void do_retreat(World *world, Side *side, GameObject *object, const Order *order)
 {
+    /* order 26 (0x43fa49): only units that may be moved now (0x487700, a
+       unit waiting for a carryall included); a harvester of a side with a
+       refinery heads home to unload (state 13), every other unit travels
+       (state 7) to the retreat point, its saved destination untouched */
     Unit *unit = &object->as.unit;
+    if (!unit_can_be_displaced(world, object, true)) return;
     const UnitTemplate *template = &world->data->templates.units[unit->template_index];
-    if (template->special_kind == KIND_HARVESTER && side->buildings_of_type[7] > 0) {
+    int refinery = world->data->templates.special_ids[7];    /* 0x6cec1f */
+    if (template->special_kind == KIND_HARVESTER && refinery != 0xff && side->buildings_of_type[refinery] > 0) {
         unit_set_state(world, object, UNIT_STATE_RETURN_TO_REFINERY);
         return;
     }
-    unit_order_move(world, side, object, order->tile_x, order->tile_y);
+    if (!unit_set_state(world, object, UNIT_STATE_TRAVEL)) return;
+    unit->destination_x = (uint8_t)order->tile_x;
+    unit->destination_y = (uint8_t)order->tile_y;
 }
 
 static void do_repair_unit(World *world, Side *side, GameObject *object, const Order *order)

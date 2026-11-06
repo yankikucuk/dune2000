@@ -362,6 +362,17 @@ static void scroll_column(Interface *interface, int *scroll, int step, int count
     ui_sample(interface, "S_ICONSCROLL");
 }
 
+/* 0x4a24b0: one of the selected units carries a primary weapon. */
+static bool selection_has_armed_unit(const Interface *interface, const World *world)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        const Unit *unit = &side_object_const(side, interface->selection.units[i])->as.unit;
+        if (world->data->templates.units[unit->template_index].primary_weapon != 0xff) return true;
+    }
+    return false;
+}
+
 static void press_button(Interface *interface, World *world, int button)
 {
     Side *side = &world->sides[interface->local_side];
@@ -381,24 +392,21 @@ static void press_button(Interface *interface, World *world, int button)
         interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_SELL ? CURSOR_MODE_NORMAL : CURSOR_MODE_SELL;
         ui_sample(interface, "BUTTON");
         break;
-    case UI_BUTTON_MAP: interface->map_toggle = !interface->map_toggle; break;
+    case UI_BUTTON_MAP:
+        /* 0x42c26a: the score panel only outside the campaign */
+        if (world->game_type != GAME_CAMPAIGN) interface->map_toggle = !interface->map_toggle;
+        break;
     case UI_BUTTON_OPTIONS: interface->menu_requested = true; break;    /* the top-left Options button: the in-game menu */
     case UI_BUTTON_GUARD:
-        if (interface->selection.unit_count > 0) {
+        if (selection_has_armed_unit(interface, world)) {    /* 0x4a24b0 */
             queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT);
             announce(interface, MESSAGE_GUARDING);     /* the house's "Guarding", 0x42c2ea */
         }
         break;
     case UI_BUTTON_RETREAT: {
-        /* the retreat point (0x457310): the own base centre, else the first ground unit */
-        int x = 0, y = 0, count = 0;
-        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-            x += side_object(side, i)->as.building.origin_x;
-            y += side_object(side, i)->as.building.origin_y;
-            count++;
-        }
-        if (count > 0 && interface->selection.unit_count > 0) {
-            queue_selection_order(interface, world, ORDER_RETREAT, x / count, y / count, 0, NO_OBJECT);
+        int x, y;
+        if (interface->selection.unit_count > 0 && building_retreat_point(world, side, &x, &y)) {    /* 0x4a23c0, 0x457310 */
+            queue_selection_order(interface, world, ORDER_RETREAT, x, y, 0, NO_OBJECT);
             announce(interface, MESSAGE_RETREAT);      /* the house's "Retreat", 0x42c356 */
         }
         break;
@@ -614,21 +622,40 @@ static void click_map(Interface *interface, World *world, const InputState *inpu
         break;
     }
     case CURSOR_MODE_REPAIR: {
-        ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
-        if (side != interface->local_side) break;
-        if (kind == OBJECT_BUILDING) {
-            const Building *building = &side_object(mine, index)->as.building;
+        /* 0x42cd0e: a building on the cell first - an own damaged real
+           building toggles its repair (order 34); otherwise an own damaged
+           vehicle under the pointer, while the side owns a repair pad,
+           answers, flashes and drives to the pad (order 33). The mode stays. */
+        int building_side;
+        GameObject *building_object = building_on_cell(world, tile_x, tile_y, &building_side);
+        if (building_object != NULL) {
+            const Building *building = &building_object->as.building;
             const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
-            if ((template->initial_flags & BUILDING_REAL) && building->hit_points < template->hit_points) {
-                queue_building_order(interface, world, ORDER_TOGGLE_REPAIR, index, side, index);
+            if (building_side == interface->local_side && (template->initial_flags & BUILDING_REAL)
+                && building->hit_points < template->hit_points) {
+                queue_building_order(interface, world, ORDER_TOGGLE_REPAIR, building_object->index, building_side,
+                                     building_object->index);
             }
-        } else if (kind == OBJECT_UNIT && mine->buildings_of_type[0] >= 0) {
-            Selection saved = interface->selection;
-            interface->selection.unit_count = 1;
-            interface->selection.units[0] = index;
-            queue_selection_order(interface, world, ORDER_REPAIR_UNIT, tile_x, tile_y, 0, NO_OBJECT);
-            interface->selection = saved;
+            break;
         }
+        ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
+        if (kind != OBJECT_UNIT || side != interface->local_side) break;
+        bool pad = false;
+        for (uint16_t i = side_first(mine, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(mine, i)->next) {
+            if (world->data->templates.buildings[side_object(mine, i)->as.building.template_index].kind == BUILDING_KIND_REPAIR_PAD) pad = true;
+        }
+        Unit *unit = &side_object(mine, index)->as.unit;
+        const UnitTemplate *template = &world->data->templates.units[unit->template_index];
+        if (!pad || unit->hit_points >= template->hit_points || template->infantry) break;
+        unit->flash_countdown = 7;    /* 0x487570 */
+        interface->response_count = 1;
+        interface->response_confirm = true;
+        interface->response_unit = index;
+        Selection saved = interface->selection;
+        interface->selection.unit_count = 1;
+        interface->selection.units[0] = index;
+        queue_selection_order(interface, world, ORDER_REPAIR_UNIT, tile_x, tile_y, 0, NO_OBJECT);
+        interface->selection = saved;
         break;
     }
     case CURSOR_MODE_SELL: {
@@ -876,6 +903,7 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     count_down_flashes(world);
     update_tabs(interface, world);
     interface->response_count = 0;
+    interface->response_unit = NO_OBJECT;
     interface->ui_sample_count = 0;
     interface->new_message_count = 0;
     if ((interface->frame % 3) == 0) interface->cursor_frame = (interface->cursor_frame + 1) & 7;

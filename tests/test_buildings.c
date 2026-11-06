@@ -243,6 +243,26 @@ static void test_power_details(void)
     free(data);
 }
 
+/* The retreat point (0x457310): the buildings within 10 tiles of the yard,
+   each at (x >> 21, y >> 21); a far outpost does not pull it away. */
+static void test_retreat_point(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    int x, y;
+    EXPECT(!building_retreat_point(world, side, &x, &y));          /* no buildings: no retreat */
+    uint16_t yard = building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    uint16_t trap = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 20, 20, true, false, true);
+    const Building *a = &side_object(side, yard)->as.building, *b = &side_object(side, trap)->as.building;
+    int ax = (a->x >> 16) / 32, ay = (a->y >> 16) / 32, bx = (b->x >> 16) / 32, by = (b->y >> 16) / 32;
+    EXPECT(building_retreat_point(world, side, &x, &y));
+    EXPECT(x == (ax + bx) / 2 && y == (ay + by) / 2);
+    free(world);
+    free(data);
+}
+
 static void test_unit_production_and_sale(void)
 {
     GameData *data = make_data();
@@ -407,6 +427,7 @@ int main(void)
     test_placement_and_cells();
     test_production_and_power();
     test_power_details();
+    test_retreat_point();
     test_unit_production_and_sale();
     test_refinery_delivery();
     test_starport();

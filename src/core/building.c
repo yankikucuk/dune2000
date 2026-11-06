@@ -110,6 +110,29 @@ bool building_mcv_area_free(const World *world, int x, int y)
     return true;
 }
 
+bool building_retreat_point(const World *world, const Side *side, int *x, int *y)
+{
+    uint16_t anchor = side->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
+    if (anchor == NO_OBJECT) anchor = side_first(side, OBJECT_BUILDING);
+    if (anchor == NO_OBJECT) return false;
+    const Building *centre = &side_object_const(side, anchor)->as.building;
+    int ax = (centre->x >> 16) / TILE_PIXELS, ay = (centre->y >> 16) / TILE_PIXELS;
+    int sum_x = 0, sum_y = 0, count = 0;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const Building *building = &side_object_const(side, i)->as.building;
+        int bx = (building->x >> 16) / TILE_PIXELS, by = (building->y >> 16) / TILE_PIXELS;
+        if ((ax - bx) * (ax - bx) + (ay - by) * (ay - by) >= 100) continue;
+        sum_x += bx;
+        sum_y += by;
+        count++;
+    }
+    *x = count > 0 ? sum_x / count : ax;
+    *y = count > 0 ? sum_y / count : ay;
+    if (*x > world->map.width - 1) *x = world->map.width - 1;
+    if (*y > world->map.height - 1) *y = world->map.height - 1;
+    return true;
+}
+
 GameObject *building_on_cell(World *world, int x, int y, int *out_side)
 {
     const MapCell *cell = map_cell(&world->map, x, y);

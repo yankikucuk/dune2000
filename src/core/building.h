@@ -58,6 +58,14 @@ bool building_footprint_free(const struct World *world, int template_index, int 
    the centre cell (the deploying MCV). */
 bool building_mcv_area_free(const struct World *world, int x, int y);
 
+/* The retreat point (0x457310): around the primary construction yard (else
+   the first building), the average tile of the side's buildings within 10
+   tiles (squared distance below 100) of it, each taken at (x >> 21,
+   y >> 21) - the bottom edge of its image - and kept inside the map.
+   False without buildings (the original then looks at the first ground
+   unit, but still reports failure, so nobody retreats). */
+bool building_retreat_point(const struct World *world, const struct Side *side, int *x, int *y);
+
 /* ModelAddBuilding (0x43dde0). Returns the pool index or NO_OBJECT. */
 uint16_t building_spawn(struct World *world, int side, int template_index, int x, int y, bool preplaced,
                         bool no_extras, bool no_yard_animation);

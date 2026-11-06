@@ -90,6 +90,7 @@ typedef struct Interface {
     int new_message_count;
     int response_count;                     /* unit responses requested this frame */
     bool response_confirm;                  /* confirmation (order) rather than selection */
+    uint16_t response_unit;                 /* answers alone instead of the selection (repair click), NO_OBJECT */
 } Interface;
 
 void interface_init(Interface *interface, const World *world, int local_side);
