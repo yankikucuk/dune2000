@@ -2,6 +2,7 @@
    deferred navigation and drawing (spec 11.2). Commands live in
    menu_commands.c; the score and globe screens add their own drawing. */
 #include "interface/menu.h"
+#include "core/text.h"
 
 #include "interface/menu_commands.h"
 #include "interface/menu_palette.h"
@@ -163,7 +164,7 @@ void menu_list_add(MenuWidget *list, const char *text, MenuColour colour)
         list->entry_colours = calloc(MENU_LIST_ENTRIES, sizeof *list->entry_colours);
     }
     if (list->entries == NULL || list->entry_count == MENU_LIST_ENTRIES) return;
-    snprintf(list->entries[list->entry_count], MENU_LIST_ENTRY_LENGTH, "%s", text);
+    text_copy(list->entries[list->entry_count], MENU_LIST_ENTRY_LENGTH, text);
     list->entry_colours[list->entry_count] = colour;
     list->entry_count++;
 }
@@ -475,7 +476,7 @@ static void post_process_page(MenuSystem *menu, MenuPage *page)
    underneath, then map every one of their pictures to it again. */
 static void rebuild_menu_palette(MenuSystem *menu)
 {
-    UiImage *images[MENU_PAGE_SLOTS * (MENU_PAGE_IMAGES + 1)];
+    UiImage *images[MENU_PAGE_SLOTS * (MENU_PAGE_IMAGES + 1)] = {0};
     int count = 0;
     for (int p = 0; p < menu->page_count; p++) {
         MenuPage *page = menu->pages[p];

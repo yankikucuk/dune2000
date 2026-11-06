@@ -2,6 +2,7 @@
    shipped single-player pages use. Network and lobby commands are listed
    so their lines parse, but they do nothing (network play is deferred). */
 #include "interface/menu_commands.h"
+#include "core/text.h"
 
 #include "data/file_bytes.h"
 #include "interface/globe.h"
@@ -11,9 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _WIN32
-#include <dirent.h>
-#endif
 
 typedef struct CommandName {
     const char *name;
@@ -234,37 +232,56 @@ static void show_text_key(MenuSystem *menu, MenuWidget *widget, const char *key)
 }
 
 /* GetMapList (0x462590): every .MAP of Data/maps, shown through the map_<stem> text keys. */
+typedef struct MapListing {
+    MenuSystem *menu;
+    MenuWidget *list;
+} MapListing;
+
+static bool list_map(const char *name, void *context)
+{
+    MapListing *listing = context;
+    char stem[MENU_NAME_LENGTH - 4];    /* room for the "map_" key prefix */
+    text_copy(stem, sizeof stem, name);
+    size_t length = strlen(name);
+    if (length - 4 < sizeof stem) stem[length - 4] = '\0';
+    char key[MENU_NAME_LENGTH];
+    snprintf(key, sizeof key, "map_%s", stem);
+    int id = menu_text_id(listing->menu, key);
+    menu_list_add(listing->list, id >= 0 ? menu_text(listing->menu, id) : stem, COLOUR_NONE);
+    text_copy(listing->menu->map_stems[listing->list->entry_count - 1], sizeof listing->menu->map_stems[0], stem);
+    return true;
+}
+
 static void fill_map_list(MenuSystem *menu, MenuWidget *list)
 {
     menu_list_clear(list);
-#ifndef _WIN32
     char directory[1024];
     file_path_join(directory, sizeof directory, menu->data_directory, "maps");
-    DIR *stream = opendir(directory);
-    if (stream == NULL) return;
-    struct dirent *entry;
-    while ((entry = readdir(stream)) != NULL) {
-        size_t length = strlen(entry->d_name);
-        if (length < 5 || strcasecmp(entry->d_name + length - 4, ".map") != 0) continue;
-        char stem[MENU_LIST_ENTRY_LENGTH];
-        snprintf(stem, sizeof stem, "%.*s", (int)(length - 4), entry->d_name);
-        char key[MENU_NAME_LENGTH];
-        snprintf(key, sizeof key, "map_%s", stem);
-        int id = menu_text_id(menu, key);
-        char row[MENU_LIST_ENTRY_LENGTH];
-        snprintf(row, sizeof row, "%s", id >= 0 ? menu_text(menu, id) : stem);
-        menu_list_add(list, row, COLOUR_NONE);
-        snprintf(menu->map_stems[list->entry_count - 1], sizeof menu->map_stems[0], "%s", stem);
-    }
-    closedir(stream);
-#else
-    (void)menu; (void)list;
-#endif
+    MapListing listing = {menu, list};
+    file_list_directory(directory, ".map", list_map, &listing);
 }
 
 static int compare_stems(const void *left, const void *right)
 {
-    return strcasecmp((const char *)left, (const char *)right);
+    return text_compare_nocase((const char *)left, (const char *)right);
+}
+
+typedef struct TrackListing {
+    char stems[MENU_LIST_ENTRIES][16];
+    int count;
+} TrackListing;
+
+static bool list_track(const char *name, void *context)
+{
+    TrackListing *listing = context;
+    size_t length = strlen(name);
+    if (length - 4 >= sizeof listing->stems[0]) return true;
+    char *stem = listing->stems[listing->count];
+    memcpy(stem, name, length - 4);
+    stem[length - 4] = '\0';
+    for (char *c = stem; *c; c++) *c = (char)tolower((unsigned char)*c);
+    listing->count++;
+    return listing->count < MENU_LIST_ENTRIES;
 }
 
 /* GetCDTracks (0x45e6f0): one row per .aud file in the music directory whose
@@ -274,34 +291,23 @@ static int compare_stems(const void *left, const void *right)
 static void fill_track_list(MenuSystem *menu, MenuWidget *list)
 {
     menu_list_clear(list);
-#ifndef _WIN32
     if (menu->music_directory[0] == 0) return;
-    DIR *stream = opendir(menu->music_directory);
-    if (stream == NULL) return;
-    char stems[MENU_LIST_ENTRIES][16];
-    int count = 0;
-    struct dirent *entry;
-    while ((entry = readdir(stream)) != NULL && count < MENU_LIST_ENTRIES) {
-        size_t length = strlen(entry->d_name);
-        if (length < 5 || length - 4 >= sizeof stems[0] || strcasecmp(entry->d_name + length - 4, ".aud") != 0) continue;
-        snprintf(stems[count], sizeof stems[0], "%.*s", (int)(length - 4), entry->d_name);
-        for (char *c = stems[count]; *c; c++) *c = (char)tolower((unsigned char)*c);
-        count++;
-    }
-    closedir(stream);
-    qsort(stems, (size_t)count, sizeof stems[0], compare_stems);
-    for (int i = 0; i < count; i++) {
+    TrackListing *listing = calloc(1, sizeof *listing);
+    if (listing == NULL) return;
+    file_list_directory(menu->music_directory, ".aud", list_track, listing);
+    qsort(listing->stems, (size_t)listing->count, sizeof listing->stems[0], compare_stems);
+    for (int i = 0; i < listing->count; i++) {
         char key[MENU_NAME_LENGTH];
-        snprintf(key, sizeof key, "music_%s", stems[i]);
+        snprintf(key, sizeof key, "music_%s", listing->stems[i]);
         int id = menu_text_id(menu, key);
         if (id < 0) continue;
         menu_list_add(list, menu_text(menu, id), COLOUR_NONE);
-        snprintf(menu->track_stems[list->entry_count - 1], sizeof menu->track_stems[0], "%s", stems[i]);
-        if (menu->playing_track != NULL && strcasecmp(menu->playing_track, stems[i]) == 0) list->selected = list->entry_count;
+        text_copy(menu->track_stems[list->entry_count - 1], sizeof menu->track_stems[0], listing->stems[i]);
+        if (menu->playing_track != NULL && text_compare_nocase(menu->playing_track, listing->stems[i]) == 0) {
+            list->selected = list->entry_count;
+        }
     }
-#else
-    (void)menu; (void)list;
-#endif
+    free(listing);
 }
 
 static void fill_save_list(MenuSystem *menu, MenuWidget *list)
@@ -552,7 +558,7 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
         return true;
     }
     case CMD_LOAD_MISSION:
-        snprintf(menu->chosen_stem, sizeof menu->chosen_stem, "%s", a0);
+        text_copy(menu->chosen_stem, sizeof menu->chosen_stem, a0);
         menu_set_int(menu, "gUseCampaignSelection", 0);
         menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
         menu_request(menu, MENU_REQUEST_START_MISSION, a0, 0);

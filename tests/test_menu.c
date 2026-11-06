@@ -234,8 +234,8 @@ int main(void)
     EXPECT(menu_constant("GameTypeInternet", &constant) && constant == 5);
 
     /* ---- a data directory with two pages ---- */
-    mkdir(TEST_ROOT, 0755);
-    mkdir(TEST_ROOT "/UI_DATA", 0755);
+    test_make_directory(TEST_ROOT);
+    test_make_directory(TEST_ROOT "/UI_DATA");
     write_file(TEST_ROOT "/UI_DATA/One.uil", PAGE_ONE);
     FILE *stream = fopen(TEST_ROOT "/UI_DATA/two.uil", "wb");
     EXPECT(stream != NULL);

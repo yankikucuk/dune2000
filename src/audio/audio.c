@@ -27,9 +27,7 @@ bool audio_init(Audio *audio, const GameData *data, const char *data_directory, 
     audio->map_width = 64;
     audio->music_rotation_house = -1;
     audio->music_random = 0x2545f491u;
-    char music[1200];
-    file_path_join(music, sizeof music, data_directory, "music");
-    snprintf(audio->music_directory, sizeof audio->music_directory, "%s", music);
+    file_path_join(audio->music_directory, sizeof audio->music_directory, data_directory, "music");
     for (int c = 0; c < AUDIO_CHANNELS; c++) audio->channels[c].sound = -1;
     char path[1200];
     file_path_join(path, sizeof path, data_directory, "GAMESFX/SOUND.RS");

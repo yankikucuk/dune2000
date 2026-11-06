@@ -155,7 +155,7 @@ static void test_music(void)
     GameData *data = calloc(1, sizeof *data);
     Audio *audio = calloc(1, sizeof *audio);
     audio_init(audio, data, "/nonexistent", 0);
-    mkdir("test_music_dir", 0755);
+    test_make_directory("test_music_dir");
     write_track("test_music_dir/OPTIONS.AUD", 1000, 2000);
     write_track("test_music_dir/arakatak.aud", 3000, 4000);
     write_track("test_music_dir/ATREGAIN.AUD", 5000, 6000);

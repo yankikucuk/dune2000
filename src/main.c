@@ -7,6 +7,7 @@
 #include "core/map.h"
 #include "core/save_game.h"
 #include "core/skirmish.h"
+#include "core/text.h"
 #include "core/shroud.h"
 #include "core/unit.h"
 #include "core/world.h"
@@ -30,6 +31,9 @@
 #include <ctype.h>
 #include <errno.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>    /* _mkdir */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -160,8 +164,8 @@ static void discover_directories(Options *options)
         if (env != NULL && env[0] && directory_exists(env)) {
             options->data_directory = env;
         } else {
-            snprintf(data, sizeof data, "%sData", base);
-            if (!directory_exists(data)) snprintf(data, sizeof data, "%sData", pref);
+            file_path_join(data, sizeof data, base, "Data");
+            if (!directory_exists(data)) file_path_join(data, sizeof data, pref, "Data");
             if (directory_exists(data)) options->data_directory = data;
         }
     }
@@ -170,10 +174,10 @@ static void discover_directories(Options *options)
         if (env != NULL && env[0] && directory_exists(env)) {
             options->missions_directory = env;
         } else {
-            snprintf(missions, sizeof missions, "%sMISSIONS", base);
-            if (!directory_exists(missions)) snprintf(missions, sizeof missions, "%sMISSIONS", pref);
+            file_path_join(missions, sizeof missions, base, "MISSIONS");
+            if (!directory_exists(missions)) file_path_join(missions, sizeof missions, pref, "MISSIONS");
             if (!directory_exists(missions) && options->data_directory != NULL) {
-                snprintf(missions, sizeof missions, "%s/../MISSIONS", options->data_directory);
+                file_path_join(missions, sizeof missions, options->data_directory, "../MISSIONS");
             }
             if (directory_exists(missions)) options->missions_directory = missions;
         }
@@ -367,7 +371,8 @@ static bool start_mission(Session *session)
     world_place_buildings(&session->world);
     world_place_units(&session->world);
     if (skirmish) skirmish_setup(&session->world, &session->skirmish);
-    palette_apply_house_colours(&session->game_palette, &session->data.palette, session->data.house_colours);
+    palette_apply_house_colours(&session->game_palette, &session->data.palette,
+                                (const uint16_t (*)[16])session->data.house_colours);
     use_palette(session, &session->game_palette);
     if (session->menu.data != NULL) menu_set_game_palette(&session->menu, &session->game_palette);
     /* computer control (ActivateAI for every record with byte +1, spec 3.1 step 12): the
@@ -494,9 +499,9 @@ static bool load_session(Session *session)
     if (strstr(base, ".app/") != NULL) {
         char pref[1024];
         platform_pref_path(pref, sizeof pref);
-        snprintf(session->save_directory, sizeof session->save_directory, "%sGameSave", pref);
+        file_path_join(session->save_directory, sizeof session->save_directory, pref, "GameSave");
     } else {
-        snprintf(session->save_directory, sizeof session->save_directory, "GameSave");
+        text_copy(session->save_directory, sizeof session->save_directory, "GameSave");
     }
     snprintf(session->menu.save_directory, sizeof session->menu.save_directory, "%s", session->save_directory);
     snprintf(session->menu.music_directory, sizeof session->menu.music_directory, "%s", session->audio.music_directory);
