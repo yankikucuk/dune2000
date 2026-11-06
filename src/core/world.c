@@ -355,6 +355,9 @@ void world_tick(World *world)
         world->shake_offset = world->screen_shake > 0 ? (int)(rng_next(&world->rng) % 5) - 2 : 0;
     }
     for (int s = 0; s < SIDE_COUNT; s++) {
+        if (world->sides[s].active) production_charge_palace_items(world, &world->sides[s]);    /* 0x431931 */
+    }
+    for (int s = 0; s < SIDE_COUNT; s++) {
         if (world->sides[s].active) production_tick(world, &world->sides[s]);
     }
     Side *phase_side = &world->sides[world->ticks & 7];

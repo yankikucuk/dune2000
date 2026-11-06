@@ -266,6 +266,27 @@ static void test_devastator_deviator_repair(void)
     free(data);
 }
 
+/* Palace items charge on their own (0x42e550) and, once charged, wait in
+   the queue for order 48 instead of leaving the palace (0x42ee36). */
+static void test_palace_item_charges_and_waits(void)
+{
+    GameData *data = make_data();
+    data->templates.units[MISSILE].build_step = 0x5a00 / 4;
+    data->templates.units[MISSILE].factory_type = PALACE;           /* the palace's type id */
+    data->templates.units[MISSILE].factory_house_mask = 0xff;
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, PALACE, 2, 2, true, false, true);
+    side->buildable_unit[data->templates.units[MISSILE].type_id] = MISSILE;
+    run(world, 1);
+    EXPECT(side->unit_queue[0].type == MISSILE);         /* picked without a click */
+    run(world, 40);
+    EXPECT(side->unit_queue[0].type == MISSILE && side->unit_queue[0].progress >= PROGRESS_COMPLETE);
+    EXPECT(side->lists[OBJECT_UNIT].count == 0);         /* it stays ready, nothing left the palace */
+    free(world);
+    free(data);
+}
+
 static void test_death_hand(void)
 {
     GameData *data = make_data();
@@ -304,6 +325,7 @@ static void test_death_hand(void)
 int main(void)
 {
     test_carryall_lift();
+    test_palace_item_charges_and_waits();
     test_sandworm_and_thumper();
     test_devastator_deviator_repair();
     test_death_hand();

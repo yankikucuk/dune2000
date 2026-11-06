@@ -48,6 +48,10 @@ void production_cancel_building(struct World *world, Side *side);
 bool production_place_building(struct World *world, Side *side, int type_id, int x, int y);
 bool production_pick_unit(struct World *world, Side *side, int template_index);
 
+/* 0x42e550: palace items (air strike, saboteur, Fremen, Death Hand) are
+   picked every tick, so they charge without being clicked. */
+void production_charge_palace_items(struct World *world, Side *side);
+
 /* CanUnitBeBuilt (0x42afb0): false while another unit of the same factory
    type is in the queue (palace items excepted). */
 bool production_can_build_unit(const struct World *world, const Side *side, int template_index);

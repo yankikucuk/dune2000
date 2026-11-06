@@ -320,6 +320,20 @@ bool production_can_build_unit(const World *world, const Side *side, int templat
     return true;
 }
 
+void production_charge_palace_items(World *world, Side *side)
+{
+    /* 0x42e550, every tick for every side: each palace item of the sidebar
+       is picked (order 39 0x43cf80 directly), so the air strike, the
+       saboteur, the Fremen and the Death Hand charge on their own and
+       start again after use */
+    const Templates *templates = templates_of(world);
+    for (int type = 0; type < TYPE_COUNT; type++) {
+        int template_index = side->buildable_unit[type];
+        if (template_index < 0 || !is_palace_item(templates->units[template_index].special_kind)) continue;
+        production_pick_unit(world, side, template_index);
+    }
+}
+
 bool production_pick_unit(World *world, Side *side, int template_index)
 {
     /* order 39 (0x43cf80) */
@@ -334,7 +348,7 @@ bool production_pick_unit(World *world, Side *side, int template_index)
         if (!record->on_hold) return false;
         if (credits_total(side) == 0 && template->cost != 0) return false;
         record->on_hold = 0;
-        if (side->index == world->local_side) {
+        if (side->index == world->local_side && !is_palace_item(template->special_kind)) {
             world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
         }
         return true;
@@ -345,10 +359,13 @@ bool production_pick_unit(World *world, Side *side, int template_index)
         if (record->type != -1) continue;
         clear_record(record);
         record->type = (int16_t)template_index;
+        /* without money the record waits on hold; palace items start
+           without a word (0x43d06b, 0x43d0c8) */
+        bool silent = is_palace_item(template->special_kind);
         if (credits_total(side) <= 0) {
             record->on_hold = 1;
-            world_announce(world, side->index, MESSAGE_LOW_MONEY);
-        } else {
+            if (!silent) world_announce(world, side->index, MESSAGE_LOW_MONEY);
+        } else if (!silent) {
             world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
         }
         return true;
@@ -537,11 +554,19 @@ void production_tick(World *world, Side *side)
         }
         int kind = template->special_kind;
         if (kind == KIND_ORNITHOPTER || kind == KIND_SABOTEUR || kind == KIND_FREMEN || kind == KIND_DEATH_HAND) {
+            /* a palace item stays in the queue once charged and waits for
+               order 48 (0x42ee36); the moment it is ready the local side is
+               told: a text line for the air strike, saboteur and Fremen
+               (0x42e921 .. 0x42e98d), the voice for the Death Hand (0x42ed35) */
             if (!record->placement_pending) {
-                record->placement_pending = 1;    /* "ready" shown once; the slot waits for order 48 */
-                world_announce(world, side->index, kind == KIND_ORNITHOPTER ? MESSAGE_AIR_STRIKE_READY
-                               : kind == KIND_SABOTEUR ? MESSAGE_SABOTEUR_READY
-                               : kind == KIND_FREMEN ? MESSAGE_FREMEN_READY : MESSAGE_DEATH_READY);
+                record->placement_pending = 1;
+                if (kind == KIND_DEATH_HAND) {
+                    world_announce(world, side->index, MESSAGE_DEATH_READY);
+                } else if (side->index == world->local_side) {
+                    const char *key = kind == KIND_ORNITHOPTER ? "AirStrikeReady" : kind == KIND_SABOTEUR ? "SaboteurReady" : "FremenReady";
+                    int text = uib_find_key_nocase(&world->data->text, key);
+                    if (text >= 0) world_announce_text(world, text);
+                }
             }
             continue;
         }
