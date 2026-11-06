@@ -1518,30 +1518,40 @@ static GameObject *find_repair_pad(World *world, Side *side, const Unit *unit, u
     return found;
 }
 
+/* State 24 (0x482725): drive to the repair pad's dock. Arrived - the move
+   ends or the unit stands on (or has reserved) the dock - it says "repair
+   unit" ("low money" without credits) and is repaired (state 25). With no
+   pad left a moving unit finishes its step, a standing one idles. On the
+   way, between steps and without a marked reservation, a unit still
+   farther than RepairDriveDistance (squared) from its destination asks
+   for a carryall (0x4829b9 -> 0x482a04); nothing is scattered at the dock. */
 static void state_go_to_repair(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     uint16_t index = NO_OBJECT;
     GameObject *pad = find_repair_pad(world, side, unit, &index);
     if (pad == NULL) {
-        unit_set_state(world, object, UNIT_STATE_IDLE);
-        return;
+        if (unit->steps_left > 0) {
+            move_unit(world, side, object, world->tick_random);
+        } else {
+            unit_set_state(world, object, UNIT_STATE_IDLE);
+        }
+    } else {
+        unit->repair_pad_index = index;
+        int dock_x, dock_y;
+        building_dock(world, &pad->as.building, &dock_x, &dock_y);
+        unit->destination_x = (uint8_t)dock_x;
+        unit->destination_y = (uint8_t)dock_y;
+        if (!move_unit(world, side, object, world->tick_random) || at_dock(unit, dock_x, dock_y)) {
+            world_announce(world, side->index, MESSAGE_REPAIR_UNIT);
+            if (credits_total(side) <= 0) world_announce(world, side->index, MESSAGE_LOW_MONEY);
+            unit_set_state(world, object, UNIT_STATE_REPAIRING);
+            return;
+        }
     }
-    unit->repair_pad_index = index;
-    int dock_x, dock_y;
-    building_dock(world, &pad->as.building, &dock_x, &dock_y);
-    unit->destination_x = (uint8_t)dock_x;
-    unit->destination_y = (uint8_t)dock_y;
-    if (at_dock(unit, dock_x, dock_y) && unit->steps_left == 0) {
-        world_announce(world, side->index, MESSAGE_REPAIR_UNIT);
-        if (credits_total(side) <= 0) world_announce(world, side->index, MESSAGE_LOW_MONEY);
-        unit_set_state(world, object, UNIT_STATE_REPAIRING);
-        return;
-    }
-    unit_scatter_on_tile(world, side, object, dock_x, dock_y);
-    move_unit(world, side, object, world->tick_random);
-    int64_t dx = dock_x - unit->tile_x, dy = dock_y - unit->tile_y;
-    if (unit->steps_left == 0 && dx * dx + dy * dy > world->data->vars.repair_drive_distance) {
+    if (unit->steps_left > 0 || (unit->flags & UNIT_BLOCK_TO_MARKED)) return;
+    int64_t dx = unit->tile_x - unit->destination_x, dy = unit->tile_y - unit->destination_y;
+    if (dx * dx + dy * dy > world->data->vars.repair_drive_distance) {
         transport_request(world, side, object, unit->state);
     }
 }
