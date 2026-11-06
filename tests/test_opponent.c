@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { TANK = 0, HARVESTER = 1, INFANTRY = 2 };
+enum { TANK = 0, HARVESTER = 1, INFANTRY = 2, SABOTEUR = 3, FREMEN = 4 };
 enum { YARD = 0, WINDTRAP = 1, REFINERY = 2, FACTORY = 3 };
 enum { TYPE_YARD = 0, TYPE_WINDTRAP = 3, TYPE_REFINERY = 7, TYPE_FACTORY = 13 };
 
@@ -43,8 +43,8 @@ static GameData *make_data(void)
 {
     GameData *data = calloc(1, sizeof *data);
     Templates *t = &data->templates;
-    t->unit_count = 3;
-    for (int i = 0; i < 3; i++) {
+    t->unit_count = 5;
+    for (int i = 0; i < 5; i++) {
         UnitTemplate *u = &t->units[i];
         u->house_mask = 0xff;
         u->type_id = (uint8_t)i;
@@ -66,6 +66,13 @@ static GameData *make_data(void)
     t->units[HARVESTER].special_kind = KIND_HARVESTER;
     t->units[HARVESTER].primary_weapon = 0xff;
     t->units[INFANTRY].infantry = 1;
+    /* palace infantry: never trained by the opponent's factory in these tests */
+    t->units[SABOTEUR].special_kind = KIND_SABOTEUR;
+    t->units[SABOTEUR].infantry = 1;
+    t->units[SABOTEUR].factory_type = -1;
+    t->units[FREMEN].special_kind = KIND_FREMEN;
+    t->units[FREMEN].infantry = 1;
+    t->units[FREMEN].factory_type = -1;
     t->bullet_count = 1;
     t->bullets[0].speed = 8 << 16;
     t->bullets[0].damage = 40;
@@ -271,11 +278,44 @@ static void test_special_weapons_and_protection(void)
     free(data);
 }
 
+/* GroupNewUnits counts Fremen and saboteurs (0x403050): five Fremen raid
+   the best building (DoFremen 0x409560), a saboteur only once its stealth
+   meter is full (DoSaboteur 0x4093e0); the meter fills by one every 16
+   ticks (0x47ff91). */
+static void test_fremen_and_saboteur_raids(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 2000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    uint16_t target = building_spawn(world, 0, WINDTRAP, 4, 4, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    uint16_t fremen[5];
+    for (int i = 0; i < 5; i++) fremen[i] = unit_spawn(world, 1, FREMEN, 26 + i, 36, 26 + i, 36, 0, 0);
+    uint16_t saboteur = unit_spawn(world, 1, SABOTEUR, 26, 38, 26, 38, 0, 0);
+    run(world, 160);
+    const Unit *spy = &side_object(side, saboteur)->as.unit;
+    EXPECT(spy->cargo == 10 && spy->group == NO_GROUP);    /* meter at 10, no raid yet */
+    int group = side_object(side, fremen[0])->as.unit.group;
+    EXPECT(group != NO_GROUP && group != opponent->base_group);
+    for (int i = 1; i < 5; i++) EXPECT(side_object(side, fremen[i])->as.unit.group == group);
+    EXPECT(opponent->groups[group].purpose == PURPOSE_ATTACK_BUILDING && opponent->groups[group].target_index == target);
+    side_object(side, saboteur)->as.unit.cargo = SABOTEUR_STEALTH_FULL;
+    run(world, 40);
+    int raid = spy->group;
+    EXPECT(raid != NO_GROUP && opponent->groups[raid].purpose == PURPOSE_SABOTEUR && opponent->groups[raid].target_index == target);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
     test_base_building_and_production();
     test_attack_group();
     test_special_weapons_and_protection();
+    test_fremen_and_saboteur_raids();
     return 0;
 }

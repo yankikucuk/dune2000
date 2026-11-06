@@ -639,6 +639,16 @@ static void state_idle(World *world, Side *side, GameObject *object)
         unit_set_state(world, object, UNIT_STATE_HARVEST);
         return;
     }
+    if (template->special_kind == KIND_DEATH_HAND) {
+        unit_set_state(world, object, UNIT_STATE_TRAVEL);    /* 0x480409: the missile never rests */
+    }
+    if (template->special_kind == KIND_BIRD) {
+        /* 0x48042b: a bird picks a random tile of the map and flies there */
+        unit->destination_x = (uint8_t)(rng_next(&world->rng) % (uint32_t)world->map.width);
+        unit->destination_y = (uint8_t)(rng_next(&world->rng) % (uint32_t)world->map.height);
+        unit_set_state(world, object, UNIT_STATE_TRAVEL);
+        return;
+    }
     if (template->special_kind == KIND_CARRYALL || template->special_kind == KIND_FRIGATE) {
         if (transport_carryall_idle(world, side, object)) return;
     } else if ((unit->flags & UNIT_AIR) && (unit->flags & UNIT_DELIVERY_FLIGHT)) {
@@ -1864,6 +1874,28 @@ static void state_enter_building(World *world, Side *side, GameObject *object)
     unit->state = UNIT_STATE_DYING;
 }
 
+/* 0x47ff55, every 16 ticks: while stealth is on the meter drains by 4 and,
+   once empty, the saboteur drops its stealth and shows itself (0x487800);
+   while it is off the meter fills by one up to 160. */
+static void saboteur_stealth_meter(Unit *unit)
+{
+    if (unit->flags & UNIT_CAN_CLOAK) {
+        if (unit->cargo > 4) {
+            unit->cargo -= 4;
+        } else if (unit->cargo > 0) {
+            unit->cargo = 0;
+        } else if (unit->flags & UNIT_HIDDEN) {
+            unit->flags &= ~(uint32_t)UNIT_CAN_CLOAK;
+            if (unit->cloak_timer == 0) {
+                unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+                unit->cloak_timer = 22;    /* the decloak transition (0x487816) */
+            }
+        }
+    } else if (unit->cargo < SABOTEUR_STEALTH_FULL) {
+        unit->cargo++;
+    }
+}
+
 /* Prologue of UpdateUnit (spec 7.1.2). */
 static void prologue(World *world, Side *side, GameObject *object)
 {
@@ -1880,6 +1912,7 @@ static void prologue(World *world, Side *side, GameObject *object)
     if ((unit->flags & UNIT_REGENERATES) && unit->hit_points < template->hit_points / 2 && (world->ticks & 3) == 0) {
         unit->hit_points++;
     }
+    if (template->special_kind == KIND_SABOTEUR && (world->ticks & 15) == 0) saboteur_stealth_meter(unit);
     if (unit->reload_countdown > 0) {
         unit->reload_countdown--;
     }

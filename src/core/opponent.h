@@ -34,6 +34,13 @@ enum CashJob {
     JOB_BUILD_BUILDINGS = 5, JOB_BUILD_UNITS = 6, JOB_STARPORT = 8
 };
 
+/* Group flags (+0x20). */
+enum GroupFlag {
+    GROUP_DELIVERY_LANDED = 0x1,    /* the carrier has unloaded; GroupNewUnits starts the action (0x480951) */
+    GROUP_DELIVERY = 0x4,           /* a Deploying group of a reinforcement (0x403100) */
+    GROUP_LEFT_DEFEND_AREA = 0x8    /* detached from a defend area */
+};
+
 typedef struct OpponentGroup {
     uint8_t target_side;
     uint16_t target_index;
@@ -44,9 +51,10 @@ typedef struct OpponentGroup {
     int32_t passes;             /* +0x18 */
     uint8_t purpose;            /* +0x1c */
     uint8_t stage;              /* +0x1d */
-    uint32_t flags;             /* +0x20, bit 3 detached from a defend area */
+    uint32_t flags;             /* +0x20, GROUP_* below */
     uint8_t point_x, point_y;   /* +0x24 rally / target tile */
     bool active;                /* +0x26 */
+    uint8_t delivery_action;    /* +0x27: what the delivered units do once landed (0 guard, 1 rampage, 2 return) */
     uint8_t defend_area;        /* +0x28 */
 } OpponentGroup;
 
@@ -116,5 +124,10 @@ void opponent_tick(struct World *world, Opponent *opponent);
 int32_t opponent_param_i32(const Opponent *opponent, int offset);
 uint8_t opponent_param_u8(const Opponent *opponent, int offset);
 float opponent_param_f32(const Opponent *opponent, int offset);
+
+/* A delivery carrier of `side` has unloaded delivery `slot` (0x480920):
+   the computer's Deploying group of that delivery is flagged so that
+   GroupNewUnits sends it off with the delivery's action. */
+void opponent_delivery_landed(struct World *world, int side, int slot);
 
 #endif

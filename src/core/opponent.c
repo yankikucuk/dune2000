@@ -2,6 +2,7 @@
 #include "core/building.h"
 #include "core/combat.h"
 #include "core/credits.h"
+#include "core/delivery.h"
 #include "core/orders.h"
 #include "core/production.h"
 #include "core/transport.h"
@@ -710,39 +711,307 @@ static int refinery_count(World *world, const Opponent *opponent)
     return type != 0xff ? own_side(world, opponent)->buildings_of_type[type] : 0;
 }
 
-/* GroupNewUnits (0x402ec0): ungrouped units join the base group and hunt. */
-static void group_new_units(World *world, Opponent *opponent, bool force)
+/* FindGroupForDelivery (0x406f60): the Deploying group whose stage holds
+   the delivery slot (the last such one), else the first free group, which
+   is then set up for it; -1 when every group is taken. */
+static int find_group_for_delivery(Opponent *opponent, int slot)
 {
-    /* the side's own 32nd of the ticks (0x402ef9) */
-    if (!force && (world->ticks & 31) != opponent->side) return;
+    int found = -1;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        const OpponentGroup *record = &opponent->groups[g];
+        if (!record->active && found < 0) found = g;
+        if (record->active && record->purpose == PURPOSE_DEPLOYING && record->stage == slot) found = g;
+    }
+    if (found < 0) return -1;
+    OpponentGroup *record = &opponent->groups[found];
+    if (!record->active) {
+        record->active = true;
+        record->stage = (uint8_t)slot;
+        record->purpose = PURPOSE_DEPLOYING;
+        record->strength = 100;
+        record->target_index = NO_OBJECT;
+    }
+    return found;
+}
+
+void opponent_delivery_landed(World *world, int side, int slot)
+{
+    Opponent *opponent = &world->opponents[side];
+    if (!opponent->active || slot < 0 || slot >= DELIVERY_SLOTS) return;
+    int group = find_group_for_delivery(opponent, slot);
+    if (group < 0) return;
+    opponent->groups[group].flags |= GROUP_DELIVERY_LANDED;
+    opponent->groups[group].delivery_action = world->sides[side].deliveries[slot].action;
+}
+
+/* MergeGroups (0x4081f0): the units of `from` join `into`, `from` is freed. */
+static void merge_groups(World *world, Opponent *opponent, int from, int into)
+{
     Side *side = own_side(world, opponent);
-    Order hunt;
-    memset(&hunt, 0, sizeof hunt);
-    hunt.type = ORDER_GUARD;
-    hunt.side = opponent->side;
     for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
         Unit *unit = &side_object(side, i)->as.unit;
-        if (unit->group != 0xff && !opponent->groups[unit->group].active) unit->group = 0xff;
-        if (unit->group != 0xff || unit->state == UNIT_STATE_DYING) continue;
-        int kind = world->data->templates.units[unit->template_index].special_kind;
-        if (kind == KIND_HARVESTER || kind == KIND_CARRYALL || kind == KIND_MCV || (unit->flags & (UNIT_AIR | UNIT_DELIVERY_FLIGHT))) continue;
-        /* still leaving a factory, carried (20), stepping aside or mid-step: next time (0x40306c) */
+        if (unit->group == from) unit->group = (uint8_t)into;
+    }
+    opponent->groups[from].active = false;
+}
+
+/* SetGroupToGuard (0x404f70 -> SetUnitToGuard 0x406980): each living unit
+   of the group guards where it stands (order 24). */
+static void set_group_to_guard(World *world, Opponent *opponent, int group)
+{
+    group_order(world, opponent, group, ORDER_GUARD, 0, 0, 0, NO_OBJECT);
+}
+
+/* Turn a group into a Rampaging one with the full budget (0x4031e9 / 0x40336c). */
+static void make_rampaging(OpponentGroup *record)
+{
+    record->purpose = PURPOSE_RAMPAGING;
+    record->budget = RAMPAGE_BUDGET;
+    record->stage = STAGE_IDLE;
+    record->active = true;
+    record->passes = 0;
+    record->target_index = NO_OBJECT;
+}
+
+/* The special infantry raid of DoSaboteur (0x4093e0) and DoFremen
+   (0x409560): the gathered units become a group that goes for the best
+   building of the side to attack; with no building to go for they join the
+   base group. */
+static void send_raid(World *world, Opponent *opponent, int group, int purpose)
+{
+    int target_side = best_side_to_attack(world, opponent);
+    int x, y;
+    if (!group_average(world, opponent, group, &x, &y)) base_position(world, opponent, &x, &y);
+    uint16_t target = target_side >= 0 ? best_building(world, opponent, target_side, x, y, 0.25f) : NO_OBJECT;
+    if (target == NO_OBJECT) {
+        merge_groups(world, opponent, group, opponent->base_group);
+        return;
+    }
+    const Building *building = &side_object(&world->sides[target_side], target)->as.building;
+    OpponentGroup *record = &opponent->groups[group];
+    record->purpose = (uint8_t)purpose;
+    record->target_index = target;
+    record->target_side = (uint8_t)target_side;
+    record->point_x = (uint8_t)((building->x >> 16) / TILE_PIXELS);
+    record->point_y = (uint8_t)((building->y >> 16) / TILE_PIXELS);
+    record->stage = STAGE_MOVING;
+    record->idle_passes = 0;
+    record->active = true;
+    record->strength = purpose == PURPOSE_SABOTEUR ? 100 : group_strength(world, opponent, group);
+    commence_operation(world, opponent, group);
+}
+
+/* DoSaboteur (0x4093e0): one ungrouped saboteur with a full stealth meter
+   forms a Saboteur group (purpose 18). */
+static void do_saboteur(World *world, Opponent *opponent, bool force)
+{
+    if (force) return;
+    int group = free_group(opponent);
+    if (group < 0) return;
+    Side *side = own_side(world, opponent);
+    bool found = false;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && !found; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->group != NO_GROUP || world->data->templates.units[unit->template_index].special_kind != KIND_SABOTEUR) continue;
+        if (unit->cargo < SABOTEUR_STEALTH_FULL) continue;
+        unit->group = (uint8_t)group;
+        found = true;
+    }
+    if (found) send_raid(world, opponent, group, PURPOSE_SABOTEUR);
+}
+
+/* DoFremen (0x409560): every ungrouped Fremen forms one attack group. */
+static void do_fremen(World *world, Opponent *opponent, bool force)
+{
+    if (force) return;
+    int group = free_group(opponent);
+    if (group < 0) return;
+    Side *side = own_side(world, opponent);
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->group == NO_GROUP && world->data->templates.units[unit->template_index].special_kind == KIND_FREMEN) {
+            unit->group = (uint8_t)group;
+        }
+    }
+    send_raid(world, opponent, group, PURPOSE_ATTACK_BUILDING);
+}
+
+/* GroupNewUnits (0x402ec0), on the side's own 32nd of the ticks or when
+   forced: ungrouped units find a group.
+   - Under berserk every ungrouped unit joins the first free group, which
+     then rampages.
+   - Otherwise harvesters, carryalls, MCVs and aircraft stay out; saboteurs
+     and Fremen are counted for DoSaboteur / DoFremen; units still leaving
+     a factory, carried, stepping aside or mid-step wait for the next pass;
+     a deviated unit gets a Rampaging group of its own (a Devastator may
+     blow itself up); a fresh frigate delivery joins `group`, a fresh
+     reinforcement the Deploying group of its delivery; everything else
+     joins `group` and is told to guard where it stands (order 24).
+   - With nobody waiting, a Deploying group whose carrier has landed
+     starts its delivery action. */
+static void group_new_units(World *world, Opponent *opponent, int group, bool force)
+{
+    if (!force && (world->ticks & 31) != opponent->side) return;
+    int berserk_group = free_group(opponent);
+    if (berserk_group < 0) return;
+    Side *side = own_side(world, opponent);
+    const Templates *templates = &world->data->templates;
+    int berserk = opponent_param_u8(opponent, P_BESERK);
+    int pending = 0, saboteurs = 0, fremen = 0;
+    uint16_t last = NO_OBJECT;
+    Order guard;
+    memset(&guard, 0, sizeof guard);
+    guard.type = ORDER_GUARD;
+    guard.side = opponent->side;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        GameObject *object = side_object(side, i);
+        Unit *unit = &object->as.unit;
+        last = i;
+        if (berserk > 2) continue;
+        if (unit->group != NO_GROUP && !opponent->groups[unit->group].active) unit->group = NO_GROUP;
+        if (unit->group != NO_GROUP || (unit->flags & (UNIT_AIR | UNIT_DELIVERY_FLIGHT))) continue;
+        int kind = templates->units[unit->template_index].special_kind;
+        if (berserk != 0) {
+            if (unit->steps_left > 0) continue;
+            unit->group = (uint8_t)berserk_group;
+            if (unit->state == UNIT_STATE_HUNT) unit_set_state(world, object, UNIT_STATE_IDLE);
+            pending++;
+            continue;
+        }
+        if (kind == KIND_HARVESTER || kind == KIND_CARRYALL || kind == KIND_MCV) continue;
+        if (kind == KIND_SABOTEUR) { saboteurs++; continue; }
+        if (kind == KIND_FREMEN) { fremen++; continue; }
         if (unit->state == UNIT_STATE_MOVE_TO_TILE || unit->state == 20 || unit->state == UNIT_STATE_STEP_ASIDE
-            || unit->steps_left > 0) continue;
-        if (unit->flags & UNIT_DEVIATED) {
-            int g = free_group(opponent);
-            if (g >= 0) {
-                group_reset(&opponent->groups[g], PURPOSE_RAMPAGING);
-                opponent->groups[g].budget = 2;
-                unit->group = (uint8_t)g;
+            || unit->steps_left > 0) {
+            pending++;
+            continue;
+        }
+        if (unit->flags & (UNIT_RETURNED_FROM_DEVIATION | UNIT_DEVIATED)) {
+            int own = free_group(opponent);
+            if (own < 0) continue;
+            unit->group = (uint8_t)own;
+            OpponentGroup *record = &opponent->groups[own];
+            group_reset(record, PURPOSE_RAMPAGING);
+            record->budget = 2;
+            record->stage = STAGE_IDLE;
+            record->strength = group_strength(world, opponent, own);
+            unit->flags &= ~(uint32_t)UNIT_RETURNED_FROM_DEVIATION;
+            if (kind == KIND_DEVASTATOR && (rng_next(&world->rng) & 1)) {
+                unit_order(world, opponent, i, ORDER_SPECIAL_ACTION, unit->tile_x, unit->tile_y, 0, NO_OBJECT);
             }
             continue;
         }
-        unit->group = opponent->base_group;
-        unit->flags &= ~(uint32_t)UNIT_FRESH_DELIVERY;
-        if (hunt.count < ORDER_MAX_ENTRIES) hunt.list[hunt.count++] = (int16_t)i;
+        if (unit->flags & UNIT_FRESH_DELIVERY) {
+            unit->flags &= ~(uint32_t)UNIT_FRESH_DELIVERY;
+            int slot = unit->deviation_timer;    /* +0x2e: the delivery slot */
+            int deployed = slot < DELIVERY_SLOTS && side->deliveries[slot].kind != DELIVERY_FRIGATE
+                         ? find_group_for_delivery(opponent, slot) : -1;
+            if (deployed < 0) {
+                unit->group = (uint8_t)group;
+            } else {
+                unit->group = (uint8_t)deployed;
+                opponent->groups[deployed].flags |= GROUP_DELIVERY;
+            }
+            continue;
+        }
+        unit->group = (uint8_t)group;
+        if (unit->state == UNIT_STATE_DYING) continue;
+        if (guard.count < ORDER_MAX_ENTRIES) guard.list[guard.count++] = (int16_t)i;
     }
-    if (hunt.count > 0) orders_queue(world, &hunt);
+    opponent->groups[group].strength = group_strength(world, opponent, group);
+    int landed = -1;
+    if (pending == 0) {
+        for (int g = 1; g < OPPONENT_GROUPS && landed < 0; g++) {
+            if (opponent->groups[g].flags & GROUP_DELIVERY_LANDED) {
+                opponent->groups[g].flags &= ~(uint32_t)GROUP_DELIVERY_LANDED;
+                landed = g;
+            }
+        }
+    }
+    if (landed >= 0) {
+        OpponentGroup *record = &opponent->groups[landed];
+        switch (record->delivery_action) {
+        case 0: set_group_to_guard(world, opponent, landed); break;
+        case 1:
+            if (last != NO_OBJECT) {
+                const Unit *unit = &side_object(side, last)->as.unit;
+                record->point_x = (uint8_t)((unit->x >> 16) / TILE_PIXELS);
+                record->point_y = (uint8_t)((unit->y >> 16) / TILE_PIXELS);
+                record->target_side = 0;
+                make_rampaging(record);
+            }
+            break;
+        case 2: return_to_base(world, opponent, landed); break;
+        default: break;
+        }
+        commence_operation(world, opponent, landed);
+    }
+    if (berserk == 1 && pending > 0) {
+        OpponentGroup *record = &opponent->groups[berserk_group];
+        make_rampaging(record);
+        record->strength = group_strength(world, opponent, berserk_group);
+        commence_operation(world, opponent, berserk_group);
+    }
+    if (fremen >= 5 && berserk == 0) do_fremen(world, opponent, force);
+    if (saboteurs > 0 && berserk == 0) do_saboteur(world, opponent, force);
+    if (guard.count > 0) orders_queue(world, &guard);
+}
+
+/* 0x40a330, on the side's own eighth of the ticks in practice games: a
+   computer side that has lost too much goes berserk (record +0x1e) - no
+   refinery, no construction yard (nor an MCV) and little money; or no
+   factory and no yard; or little money and no refinery or no harvester. */
+static void berserk_check(World *world, Opponent *opponent)
+{
+    if ((world->ticks & 7) != opponent->side) return;
+    if (opponent_param_u8(opponent, P_BESERK) != 0 || opponent_param_u8(opponent, P_ENABLE_PRACTICE) == 0) return;
+    Side *side = own_side(world, opponent);
+    const Templates *templates = &world->data->templates;
+    bool no_refinery = refinery_count(world, opponent) == 0;
+    bool no_harvesters = side->live_harvesters == 0;
+    int mcv = templates->special_ids[SPECIAL_ID_MCV_TYPE];    /* read as a template index here (0x40a3b0) */
+    bool no_yard = side->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)] == NO_OBJECT
+                && (mcv == 0xff || side->live_units_per_template[mcv] == 0);
+    static const int FACTORIES[7] = {BUILDING_KIND_STARPORT, BUILDING_KIND_LIGHT_FACTORY, BUILDING_KIND_HEAVY_FACTORY,
+                                     BUILDING_KIND_BARRACKS, BUILDING_KIND_PALACE_A, BUILDING_KIND_PALACE_B,
+                                     BUILDING_KIND_PALACE_C};
+    bool no_factory = true;
+    for (int k = 0; k < 7; k++) {
+        if (side->primary[building_primary_slot(FACTORIES[k])] != NO_OBJECT) no_factory = false;
+    }
+    bool poor = credits_total(side) < 400;
+    if ((no_refinery && no_yard && poor) || (no_factory && no_yard) || (poor && (no_harvesters || no_refinery))) {
+        opponent->params[P_BESERK] = 1;
+    }
+}
+
+/* 0x402224: a berserk side sells each of its buildings (walls excepted)
+   with chance 1/32 a tick, and the group of the tick rampages. */
+static void berserk_tick(World *world, Opponent *opponent)
+{
+    int berserk = opponent_param_u8(opponent, P_BESERK);
+    if (berserk != 1 && berserk != 2) return;
+    Side *side = own_side(world, opponent);
+    const Templates *templates = &world->data->templates;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Building *building = &side_object(side, i)->as.building;
+        if (building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION | BUILDING_OPPONENT_SOLD)) continue;
+        if ((rng_next(&world->rng) & 0x1f) != 0) continue;
+        if (templates->buildings[building->template_index].kind == BUILDING_KIND_WALL) continue;
+        building_sell(world, side, side_object(side, i));
+        building->flags |= BUILDING_OPPONENT_SOLD;
+    }
+    int g = (int)(world->ticks & 0x1f);
+    OpponentGroup *record = &opponent->groups[g];
+    if (record->purpose == PURPOSE_RAMPAGING || !record->active) return;
+    int x, y;
+    bool placed = group_average(world, opponent, g, &x, &y);
+    record->target_side = 0;
+    make_rampaging(record);
+    if (placed) {
+        record->point_x = (uint8_t)x;
+        record->point_y = (uint8_t)y;
+    }
 }
 
 /* DoMCVs (0x408c20, every 64 ticks): deploy idle MCVs, walking to a free spot first. */
@@ -1105,6 +1374,29 @@ static void do_defence(World *world, Opponent *opponent)
     opponent->emergency = false;
 }
 
+/* MonitorGroups, Saboteur purpose (0x403e3f): the group's first unit
+   cloaks once its stealth meter is full and it was hit within the last 80
+   ticks, is within 8 tiles of the group's target point, or has an enemy
+   within 192 pixels. */
+static void saboteur_group_stealth(World *world, Opponent *opponent, int group)
+{
+    Side *side = own_side(world, opponent);
+    Unit *saboteur = NULL;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && saboteur == NULL; i = side_object(side, i)->next) {
+        if (side_object(side, i)->as.unit.group == group) saboteur = &side_object(side, i)->as.unit;
+    }
+    if (saboteur == NULL) return;
+    const OpponentGroup *record = &opponent->groups[group];
+    int dx = saboteur->tile_x - record->point_x, dy = saboteur->tile_y - record->point_y;
+    bool reason = saboteur->ticks_since_hit < 10 || dx * dx + dy * dy < 64;
+    if (!reason) {
+        TargetSearch found;
+        reason = combat_find_enemy_unit(world, opponent->side, saboteur->x >> 16, saboteur->y >> 16, 0xc0, 9, 0xff,
+                                        true, &found);
+    }
+    if (reason && saboteur->cargo == SABOTEUR_STEALTH_FULL) saboteur->flags |= UNIT_CAN_CLOAK;
+}
+
 /* MonitorGroups (0x403b50): the per-group state machine, one group per call. */
 static void monitor_groups(World *world, Opponent *opponent, int tick_offset)
 {
@@ -1159,6 +1451,7 @@ static void monitor_groups(World *world, Opponent *opponent, int tick_offset)
         record->active = false;
         return;
     }
+    if (record->purpose == PURPOSE_SABOTEUR) saboteur_group_stealth(world, opponent, g);
     switch (record->purpose) {
     case PURPOSE_ATTACK_BUILDING:
     case PURPOSE_STRIKE:
@@ -1585,7 +1878,7 @@ void opponent_tick(World *world, Opponent *opponent)
     Side *side = own_side(world, opponent);
     if (!side->active) return;
     do_mcvs(world, opponent);
-    group_new_units(world, opponent, false);
+    group_new_units(world, opponent, opponent->base_group, false);
     do_repairs(world, opponent);
     monitor_harvesters(world, opponent);
     do_build_units(world, opponent);
@@ -1601,5 +1894,7 @@ void opponent_tick(World *world, Opponent *opponent)
     upgrade_buildings(world, opponent);
     do_build_carryalls(world, opponent);
     buy_units_from_starport(world, opponent);
+    berserk_check(world, opponent);
+    berserk_tick(world, opponent);
     opponent->berserk = opponent_param_u8(opponent, P_BESERK) != 0;
 }

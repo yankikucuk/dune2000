@@ -78,6 +78,10 @@ void unit_turn_turret(struct World *world, Unit *unit, int wanted);
 /* 0x47c380: select an infantry animation (ignored for vehicles). */
 void unit_set_animation(struct World *world, Unit *unit, int animation);
 
+/* The saboteur's stealth meter (+0x29) is full at 160: only then can it
+   cloak (0x42d38a, MonitorGroups 0x403eed). */
+#define SABOTEUR_STEALTH_FULL 160
+
 /* 0x487700: may the unit be asked to step aside? `waiting_too` admits a
    unit waiting for a carryall (state 18). */
 bool unit_can_be_displaced(const struct World *world, const GameObject *object, bool waiting_too);

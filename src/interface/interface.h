@@ -45,7 +45,7 @@ enum CursorId {
     /* MOUSE.R8 cursor ids, identified from the pictures (spec 4.8 does not name them):
        1 green arrowed ring, 2 red ring, 5 pulsing corner brackets, 6 a small green ring */
     CURSOR_ARROW = 0, CURSOR_MOVE = 1, CURSOR_ATTACK = 2, CURSOR_SELECT = 5, CURSOR_RADAR = 1, CURSOR_SELL = 7, CURSOR_REPAIR = 8,
-    CURSOR_ORNITHOPTER = 9, CURSOR_SELL_OK = 10, CURSOR_REPAIR_OK = 11, CURSOR_SCROLL_FIRST = 22, CURSOR_DEATH_HAND = 30
+    CURSOR_ORNITHOPTER = 9, CURSOR_SELL_OK = 10, CURSOR_REPAIR_OK = 11, CURSOR_DEPLOY = 12, CURSOR_NO_DEPLOY = 13, CURSOR_SCROLL_FIRST = 22, CURSOR_DEATH_HAND = 30
 };
 
 typedef struct Selection {

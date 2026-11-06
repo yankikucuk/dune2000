@@ -491,7 +491,9 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         bool selected = object->as.unit.selected;
         if (selected && interface->selection.unit_count == 1 && !input->shift) {
             int special = template->special_kind;
-            if (special == KIND_MCV || special == KIND_DEVASTATOR || special == KIND_THUMPER || special == KIND_SABOTEUR) {
+            /* a saboteur cloaks only with a full stealth meter (0x42d38a) */
+            bool ready = special != KIND_SABOTEUR || object->as.unit.cargo >= SABOTEUR_STEALTH_FULL;
+            if ((special == KIND_MCV || special == KIND_DEVASTATOR || special == KIND_THUMPER || special == KIND_SABOTEUR) && ready) {
                 queue_selection_order(interface, world, ORDER_SPECIAL_ACTION, tile_x, tile_y, 0, NO_OBJECT);
                 return;
             }
@@ -705,6 +707,28 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
 
 /* ---- the cursor ---- */
 
+/* 0x42b47b: over the only selected unit of the side, a deploying unit shows
+   whether its special action is possible: an MCV where the yard fits, a
+   Devastator always, a Thumper on sand, a saboteur with a full stealth
+   meter; -1 for any other unit. */
+static int special_action_cursor(const Interface *interface, World *world, ObjectKind kind, uint16_t index, int x, int y)
+{
+    if (kind != OBJECT_UNIT || interface->selection.unit_count != 1) return -1;
+    const Unit *unit = &side_object(&world->sides[interface->local_side], index)->as.unit;
+    if (!unit->selected) return -1;
+    int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+    if (!map_contains(&world->map, tile_x, tile_y)) return -1;
+    bool possible;
+    switch (world->data->templates.units[unit->template_index].special_kind) {
+    case KIND_MCV: possible = building_mcv_area_free(world, tile_x, tile_y); break;
+    case KIND_DEVASTATOR: possible = true; break;
+    case KIND_THUMPER: possible = (map_cell(&world->map, tile_x, tile_y)->flags & CELL_SAND) != 0; break;
+    case KIND_SABOTEUR: possible = unit->cargo >= SABOTEUR_STEALTH_FULL; break;
+    default: return -1;
+    }
+    return possible ? CURSOR_DEPLOY : CURSOR_NO_DEPLOY;
+}
+
 static void choose_cursor(Interface *interface, World *world, const InputState *input)
 {
     int x = input->mouse_x, y = input->mouse_y;
@@ -746,6 +770,8 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
             interface->cursor_id = CURSOR_MOVE;
         } else if (kind != OBJECT_FREE && side == interface->local_side) {
             interface->cursor_id = CURSOR_SELECT;
+            int special_cursor = input->shift ? -1 : special_action_cursor(interface, world, kind, index, x, y);
+            if (special_cursor >= 0) interface->cursor_id = special_cursor;
         }
         break;
     }

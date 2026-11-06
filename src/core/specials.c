@@ -1,5 +1,6 @@
 #include "core/specials.h"
 #include "core/bullet.h"
+#include "core/combat.h"
 #include "core/explosion.h"
 #include "core/world.h"
 #include "core/credits.h"
@@ -238,9 +239,16 @@ bool specials_enter_cell(World *world, int side_index, uint16_t unit_index, int 
         deliver_crate_unit(world, side_index, x, y);
         break;
     case CRATE_STEALTH:
+        /* 0x487410: units closer than 3 tiles (squared distance below 9)
+           start cloaking; a saboteur gets a full stealth meter instead */
         for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
             Unit *unit = &side_object(side, i)->as.unit;
-            if (abs(unit->tile_x - x) <= 3 && abs(unit->tile_y - y) <= 3) {
+            int dx = unit->tile_x - x, dy = unit->tile_y - y;
+            if (dx * dx + dy * dy >= 9) continue;
+            if (world->data->templates.units[unit->template_index].special_kind == KIND_SABOTEUR) {
+                unit->cargo = SABOTEUR_STEALTH_FULL;
+            } else if (!unit_is_hidden(unit)) {
+                unit->cloak_timer = 0;
                 unit->flags |= UNIT_CAN_CLOAK;
             }
         }

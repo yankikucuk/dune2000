@@ -2,6 +2,7 @@
 #include "core/combat.h"
 #include "core/delivery.h"
 #include "core/movement.h"
+#include "core/opponent.h"
 #include "core/unit.h"
 #include "core/world.h"
 
@@ -225,6 +226,7 @@ static void delivery_job(World *world, Side *side, GameObject *carrier)
     /* 0x4808f1: climb back to 60 pixels, then idle sends it off the map */
     unit_set_state(world, carrier, UNIT_STATE_RISE);
     unit->flags = (unit->flags & ~(uint32_t)(UNIT_CARRIED | UNIT_HEADING_TO_PICKUP)) | UNIT_LEAVING;
+    opponent_delivery_landed(world, side->index, unit->ticks_stationary);    /* 0x480920 */
 }
 
 void transport_carryall_job(World *world, Side *side, GameObject *carrier)
