@@ -69,6 +69,8 @@ typedef struct Interface {
     int frame;
     int pressed_button;                     /* sidebar button held down, -1 none */
     bool map_toggle;                        /* radar shows the score panel */
+    bool starport_tab;                      /* the side owns a starport: the STARPORT tab shows (0x50ef3c) */
+    bool upgrade_tab;                       /* an upgrade is possible: the UPGRADE tab shows (0x50ef24) */
     uint16_t groups[CONTROL_GROUPS][SELECTION_MAX];
     int group_counts[CONTROL_GROUPS];
     int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];
@@ -93,6 +95,9 @@ void interface_init(Interface *interface, const World *world, int local_side);
    scrolling, sidebar buttons, icon clicks, map clicks, keys. Orders go to
    the world's queue. */
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui);
+
+/* Whether a sidebar button shows on the current page (and tab state). */
+bool interface_button_visible(const Interface *interface, int button);
 
 /* The sidebar button under a screen point for the current page, or -1. */
 int interface_button_at(const Interface *interface, const UiResource *ui, int x, int y);

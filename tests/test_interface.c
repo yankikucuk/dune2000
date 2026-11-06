@@ -215,7 +215,11 @@ static void test_sidebar(void)
     Interface *interface = calloc(1, sizeof *interface);
     interface_init(interface, world, 0);
     EXPECT(interface_button_at(interface, ui, 500, 150) == UI_BUTTON_REPAIR);
+    /* no upgrade possible and no starport: neither tab shows (0x431313) */
+    EXPECT(interface_button_at(interface, ui, 510, 170) == -1);
+    interface->upgrade_tab = true;
     EXPECT(interface_button_at(interface, ui, 510, 170) == UI_BUTTON_PAGE_BUILD);
+    interface->upgrade_tab = false;
     EXPECT(interface_button_at(interface, ui, 300, 300) == -1);
     int column, row;
     EXPECT(interface_icon_at(BUILDING_COLUMN_X + 5, ICON_COLUMN_Y + 50, &column, &row) && column == 0 && row == 1);
@@ -245,6 +249,23 @@ static void test_sidebar(void)
     input.pressed[KEY_ESCAPE] = true;
     interface_update(interface, world, &input, ui);
     EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->menu_requested);
+    /* the building column scrolls when it holds more than four icons */
+    for (int t = 2; t < 7; t++) {
+        world->sides[0].buildable_building[t] = WINDTRAP;
+    }
+    int listed = interface_buildable_buildings(world, 0, types, TYPE_COUNT);
+    EXPECT(listed > ICON_COLUMN_SIZE);
+    input = (InputState){0};
+    input.mouse_x = ui->buttons[UI_BUTTON_SCROLL_BUILDINGS_DOWN].x + 2;
+    input.mouse_y = ui->buttons[UI_BUTTON_SCROLL_BUILDINGS_DOWN].y + 2;
+    input.left_pressed = true;
+    interface_update(interface, world, &input, ui);
+    input.left_pressed = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->building_scroll == 1);
+    EXPECT(interface->ui_sample_count == 1 && strcmp(interface->ui_samples[0], "S_ICONSCROLL") == 0);
+    input.left_released = false;
     /* placement: adjacent to the yard only */
     EXPECT(interface_placement_valid(world, 0, WINDTRAP, 4, 2));
     EXPECT(!interface_placement_valid(world, 0, WINDTRAP, 20, 20));

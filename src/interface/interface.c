@@ -54,14 +54,16 @@ int interface_buildable_units(const World *world, int side, int *templates, int 
     return count;
 }
 
-static bool button_visible(const Interface *interface, int button)
+bool interface_button_visible(const Interface *interface, int button)
 {
     switch (button) {
     case UI_BUTTON_SCROLL_BUILDINGS_UP: case UI_BUTTON_SCROLL_BUILDINGS_DOWN:
     case UI_BUTTON_SCROLL_UNITS_UP: case UI_BUTTON_SCROLL_UNITS_DOWN:
         return interface->sidebar_page != PAGE_STARPORT;
-    case UI_BUTTON_PAGE_BUILD: return interface->sidebar_page == PAGE_BUILD;         /* "UPGRADE" tab */
-    case UI_BUTTON_PAGE_STARPORT: return interface->sidebar_page == PAGE_BUILD;      /* "STARPORT" tab */
+    case UI_BUTTON_PAGE_BUILD:      /* "UPGRADE" tab */
+        return interface->sidebar_page == PAGE_BUILD && interface->upgrade_tab;
+    case UI_BUTTON_PAGE_STARPORT:   /* "STARPORT" tab */
+        return interface->sidebar_page == PAGE_BUILD && interface->starport_tab;
     case UI_BUTTON_PAGE_UPGRADE: return interface->sidebar_page == PAGE_UPGRADE;     /* "MAIN" tab */
     case UI_BUTTON_STARPORT_CANCEL: return interface->sidebar_page == PAGE_STARPORT; /* "MAIN" tab */
     case UI_BUTTON_STARPORT_ORDER: return interface->sidebar_page == PAGE_STARPORT;
@@ -72,7 +74,7 @@ static bool button_visible(const Interface *interface, int button)
 int interface_button_at(const Interface *interface, const UiResource *ui, int x, int y)
 {
     for (int b = UI_BUTTON_COUNT - 1; b >= 0; b--) {
-        if (!button_visible(interface, b)) continue;
+        if (!interface_button_visible(interface, b)) continue;
         const UiButtonImages *button = &ui->buttons[b];
         if (x >= button->x && y >= button->y && x < button->x + button->up.width && y < button->y + button->up.height) {
             return b;
@@ -332,8 +334,9 @@ static void scroll_column(Interface *interface, int *scroll, int step, int count
 static void press_button(Interface *interface, World *world, int button)
 {
     Side *side = &world->sides[interface->local_side];
-    int buildings = interface_buildable_buildings(world, interface->local_side, NULL, 0);
-    int units = interface_buildable_units(world, interface->local_side, NULL, 0);
+    int list[TYPE_COUNT];
+    int buildings = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
+    int units = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
     switch (button) {
     case UI_BUTTON_SCROLL_BUILDINGS_UP: scroll_column(interface, &interface->building_scroll, -1, buildings); break;
     case UI_BUTTON_SCROLL_BUILDINGS_DOWN: scroll_column(interface, &interface->building_scroll, 1, buildings); break;
@@ -382,8 +385,6 @@ static void press_button(Interface *interface, World *world, int button)
     case UI_BUTTON_STARPORT_ORDER: queue_parameter_order(interface, world, ORDER_STARPORT_PURCHASE, 0, 0, 0); break;
     default: break;
     }
-    int building_count = interface_buildable_buildings(world, interface->local_side, NULL, 0);
-    (void)building_count;
 }
 
 static void click_icon(Interface *interface, World *world, int column, int row, bool right)
@@ -746,9 +747,35 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
     }
 }
 
+/* The page tabs, as the main loop sets them each frame (0x431313..0x4313c5):
+   STARPORT while the side owns a starport (losing it leaves the starport
+   page and cancels the order, 0x441ca0), UPGRADE while one of the eight
+   upgrade slots can be upgraded (0x42e5d0). */
+static void update_tabs(Interface *interface, World *world)
+{
+    const Side *side = &world->sides[interface->local_side];
+    bool starport = false;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && !starport; i = side_object_const(side, i)->next) {
+        const Building *building = &side_object_const(side, i)->as.building;
+        starport = world->data->templates.buildings[building->template_index].kind == BUILDING_KIND_STARPORT;
+    }
+    if (!starport && interface->sidebar_page == PAGE_STARPORT) {
+        queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
+        interface->sidebar_page = PAGE_BUILD;
+    }
+    interface->starport_tab = starport;
+    bool upgrade = false;
+    for (int slot = 0; slot < STARPORT_OFFERS && !upgrade; slot++) {
+        int type = side->starport_upgrades[slot];
+        upgrade = type != 0xff && production_can_upgrade(world, side, type);
+    }
+    interface->upgrade_tab = upgrade;
+}
+
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
 {
     interface->frame++;
+    update_tabs(interface, world);
     interface->response_count = 0;
     interface->ui_sample_count = 0;
     interface->new_message_count = 0;

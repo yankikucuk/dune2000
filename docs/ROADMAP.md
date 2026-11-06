@@ -98,4 +98,9 @@ platforms and passing tests.
     placement next to a free spot); S_BUILDUPGRADE when an upgrade starts;
     building skirts on the bottom two rows of the building itself and the
     original bare-ground tiles when a skirt or a slab goes.
-18. Network play (deferred).
+18. **Play-test round 6** (done): the sidebar columns scroll again (the
+    icon count was taken with an empty buffer), the STARPORT tab shows
+    only while the side owns a starport and the UPGRADE tab only while an
+    upgrade is possible (0x431313); one upgrade at a time, as in the
+    original.
+19. Network play (deferred).

@@ -592,16 +592,7 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     draw_radar(buffer, interface, world, data, assets);
     draw_power_bar(buffer, world, interface, assets);
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
-        bool visible;
-        switch (b) {
-        case UI_BUTTON_SCROLL_BUILDINGS_UP: case UI_BUTTON_SCROLL_BUILDINGS_DOWN:
-        case UI_BUTTON_SCROLL_UNITS_UP: case UI_BUTTON_SCROLL_UNITS_DOWN: visible = interface->sidebar_page != PAGE_STARPORT; break;
-        case UI_BUTTON_PAGE_BUILD: case UI_BUTTON_PAGE_STARPORT: visible = interface->sidebar_page == PAGE_BUILD; break;
-        case UI_BUTTON_PAGE_UPGRADE: visible = interface->sidebar_page == PAGE_UPGRADE; break;
-        case UI_BUTTON_STARPORT_CANCEL: case UI_BUTTON_STARPORT_ORDER: visible = interface->sidebar_page == PAGE_STARPORT; break;
-        default: visible = true; break;
-        }
-        if (!visible) continue;
+        if (!interface_button_visible(interface, b)) continue;
         const UiButtonImages *button = &assets->ui->buttons[b];
         bool down = interface->pressed_button == b
                  || (b == UI_BUTTON_REPAIR && interface->cursor_mode == CURSOR_MODE_REPAIR)
