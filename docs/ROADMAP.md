@@ -114,5 +114,9 @@ platforms and passing tests.
     (sorted by screen y, infantry under vehicles first).
 20. Network play (deferred).
 
+The project grows into three editions on one core (exact copy, Classic,
+Forever); see [ADR 0005](adr/0005-three-editions-one-core.md). Everything
+above is the exact copy, which comes first.
+
 Original behaviour that audits found but the port does not reproduce yet
 is listed in [KNOWN-DIFFERENCES.md](KNOWN-DIFFERENCES.md).
