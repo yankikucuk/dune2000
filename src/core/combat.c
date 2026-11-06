@@ -277,8 +277,10 @@ bool combat_find_enemy_building(World *world, int side, int x, int y, int range,
 /* The common part of ShootTarget (0x47deb0) and the turret's shot
    (0x47e370): the best bullet for the squared distance from the origin,
    the spread ((distance >> 5) << 2 pixels each way), the fire sound at the
-   origin tile, the shroud opened round `reveal` for the local side
-   (that cell cleared, the 5 x 5 edges recomputed, 0x4349d0) and the bullet
+   origin tile, the firer's own cell uncovered when it shoots at the local
+   side (argument 6 of ShootTarget is the target side, 0x47e1e3 / 0x47e644:
+   an enemy unit or turret firing out of the shroud shows where it stands;
+   that cell cleared, the 5 x 5 edges recomputed, 0x4349d0) and the bullet
    leaving the origin. */
 static void launch(World *world, Side *side, int firer_index, int origin_x, int origin_y, int primary, int secondary,
                    int target_x, int target_y, uint16_t target_index, int target_side, ObjectKind target_kind,
@@ -295,7 +297,7 @@ static void launch(World *world, Side *side, int firer_index, int origin_x, int 
         target_y += (int)(rng_next(&world->rng) % (uint32_t)(2 * spread)) - spread;
     }
     world_sound_at(world, templates->bullets[bullet].fire_sound, origin_x / TILE_PIXELS, origin_y / TILE_PIXELS);
-    if (side->index == world->local_side && map_contains(&world->map, reveal_x, reveal_y)) {
+    if (target_side == world->local_side && map_contains(&world->map, reveal_x, reveal_y)) {
         MapCell *cell = map_cell(&world->map, reveal_x, reveal_y);
         if (cell->shroud & 0xf) {
             cell->shroud = 0;

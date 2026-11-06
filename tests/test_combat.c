@@ -202,6 +202,26 @@ static void test_turret(void)
     free(data);
 }
 
+/* An enemy turret firing out of the shroud at the local side uncovers its
+   own cell (ShootTarget argument 6 is the target side, 0x47e644). */
+static void test_shot_from_shroud(void)
+{
+    GameData *data = make_data();
+    data->templates.units[INFANTRY].sight_range = 0;    /* the victim cannot see the turret itself */
+    World *world = make_world(data, 24);
+    building_spawn(world, 1, TURRET, 10, 10, true, true, true);
+    unit_spawn(world, 0, INFANTRY, 13, 10, 13, 10, 0, 0);
+    EXPECT(!shroud_is_revealed(map_cell(&world->map, 10, 10)));
+    int ticks = 0;
+    while (ticks < 200 && world->sides[1].lists[OBJECT_BULLET].count == 0 && world->sides[0].units_lost == 0) {
+        world_tick(world);
+        ticks++;
+    }
+    EXPECT(ticks < 200 && shroud_is_revealed(map_cell(&world->map, 10, 10)));
+    free(world);
+    free(data);
+}
+
 static void test_homing_missile(void)
 {
     GameData *data = make_data();
@@ -249,6 +269,7 @@ int main(void)
     test_weapon_choice_and_range();
     test_fire_and_damage();
     test_turret();
+    test_shot_from_shroud();
     test_homing_missile();
     test_crush_and_cloak();
     return 0;
