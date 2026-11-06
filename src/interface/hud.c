@@ -18,6 +18,7 @@ static const int SELECTION_WIDTH[SELECTION_CLASS_COUNT] = {16, 24, 32, 64, 96, 3
 static const int SELECTION_HEIGHT[SELECTION_CLASS_COUNT] = {19, 24, 32, 64, 96, 32};
 
 static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
+#define CURSOR_CELL_HALF 24
 static const ClipRect VIEW_CLIP = {0, VIEW_TOP, VIEW_WIDTH, SCREEN_HEIGHT};
 
 static void blit_image(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y)
@@ -145,9 +146,10 @@ void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const Wo
             const BuildingTemplate *template = &data->templates.buildings[template_index];
             int tile_x = (interface->hover_x + interface->view.scroll_x) / TILE_PIXELS;
             int tile_y = (interface->hover_y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+            uint32_t mask = building_placement_mask(template);
             for (int row = 0; row < 4; row++) {
                 for (int column = 0; column < 4; column++) {
-                    if (!((template->footprint >> (row * 4 + column)) & 1u)) continue;
+                    if (!((mask >> (row * 4 + column)) & 1u)) continue;
                     int cx = tile_x + column, cy = tile_y + row;
                     int sprite = data->sprite_index.placement_blocked;
                     if (map_contains(&world->map, cx, cy)) {
@@ -176,18 +178,25 @@ void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const Wo
 
 /* ---- the sidebar ---- */
 
-/* UpdateIconImage (0x40dba0): the icon revealed as a clock sweep from 12
-   o'clock; the rest shows the construction image. */
-static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, int icon, int x, int y, int progress)
+void hud_build_grey_remap(HudAssets *assets, const Palette *palette)
+{
+    assets->grey_remap[0] = 0;
+    for (int i = 1; i < 256; i++) {
+        int grey = (palette->red[i] + palette->green[i] + palette->blue[i]) / 3 + 3;
+        if (grey > 255) grey = 255;
+        assets->grey_remap[i] = palette_nearest_in_range(palette, grey >> 2, grey >> 2, grey >> 2, 1, 240);
+    }
+}
+
+/* The icon of a record in production (BlitUIIcons 0x40e670): the construction
+   image holds a greyscale copy of the icon (0x41a810) and UpdateIconImage
+   (0x40dba0) copies the coloured pixels back as a clock sweep from 12 o'clock. */
+static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, const HudAssets *assets, int icon, int x, int y,
+                                    int progress)
 {
     const Resource *sprites = &data->sprites;
     if (icon == SPRITE_NONE || (size_t)icon >= sprites->count) return;
     const ResourceImage *image = &sprites->images[icon];
-    const ResourceImage *construction = NULL;
-    int construction_sprite = data->sprite_index.construction_icon;
-    if (construction_sprite != SPRITE_NONE && (size_t)construction_sprite < sprites->count) {
-        construction = &sprites->images[construction_sprite];
-    }
     if (image->pixels == NULL) return;
     double sweep = (double)progress * 360.0 / PROGRESS_COMPLETE;
     for (int row = 0; row < image->height; row++) {
@@ -196,14 +205,8 @@ static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, i
             double angle = atan2(dx, -dy) * 180.0 / 3.14159265358979;
             if (angle < 0) angle += 360.0;
             bool revealed = progress >= PROGRESS_COMPLETE || angle <= sweep;
-            uint8_t value;
-            if (revealed || construction == NULL || construction->pixels == NULL) {
-                value = image->pixels[row * image->width + column];
-            } else {
-                int cx = column < construction->width ? column : construction->width - 1;
-                int cy = row < construction->height ? row : construction->height - 1;
-                value = construction->pixels[cy * construction->width + cx];
-            }
+            uint8_t value = image->pixels[row * image->width + column];
+            if (!revealed) value = assets->grey_remap[value];
             int sx = x + column, sy = y + row;
             if (sx >= 0 && sx < SCREEN_WIDTH && sy >= 0 && sy < SCREEN_HEIGHT) buffer->pixels[sy * SCREEN_WIDTH + sx] = value;
         }
@@ -220,6 +223,29 @@ static void draw_icon(Framebuffer *buffer, const GameData *data, const HudAssets
         framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, assets->shade->darken[16]);
     } else {
         framebuffer_blit_opaque(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
+    }
+}
+
+/* The credits counter (0x40cd80 / 0x40ccc0): eight digit cells of the
+   UI_0to9 sprites from x 390 at the top of the screen, 10 px apart,
+   leading zeros drawn with the blank cell, the value capped at 9,999,999. */
+static void draw_credits(Framebuffer *buffer, const GameData *data, int value)
+{
+    const Resource *sprites = &data->sprites;
+    if (value < 0) value = 0;
+    if (value > 9999999) value = 9999999;
+    int x = CREDITS_X;
+    bool started = false;
+    for (int divisor = 10000000; divisor >= 1; divisor /= 10) {
+        int digit = value / divisor;
+        value -= digit * divisor;
+        if (digit != 0) started = true;
+        int sprite = (started || divisor == 1) ? data->sprite_index.small_digit[digit] : data->sprite_index.small_digit[10];
+        if (sprite != SPRITE_NONE && (size_t)sprite < sprites->count && sprites->images[sprite].pixels != NULL) {
+            const ResourceImage *image = &sprites->images[sprite];
+            framebuffer_blit_transparent(buffer, &SCREEN_CLIP, x, CREDITS_Y, image->pixels, image->width, image->height);
+        }
+        x += CREDITS_DIGIT_PITCH;
     }
 }
 
@@ -240,7 +266,7 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
         int template_index = side->buildable_building[type];
         int icon = data->sprite_index.building_icon[template_index];
         if (side->building_build.type == type) {
-            draw_icon_with_progress(buffer, data, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
+            draw_icon_with_progress(buffer, data, assets, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
             if (side->building_build.on_hold) {
                 hud_draw_text(buffer, assets, BUILDING_COLUMN_X + 4, y + 4, "Hold", 255);
             } else if (side->building_build.progress >= PROGRESS_COMPLETE && (interface->frame / 20) % 2 == 0) {
@@ -265,7 +291,7 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
             if (side->unit_queue[q].type == template_index) record = &side->unit_queue[q];
         }
         if (record != NULL) {
-            draw_icon_with_progress(buffer, data, icon, UNIT_COLUMN_X, y, record->progress);
+            draw_icon_with_progress(buffer, data, assets, icon, UNIT_COLUMN_X, y, record->progress);
             if (record->on_hold) hud_draw_text(buffer, assets, UNIT_COLUMN_X + 4, y + 4, "Hold", 255);
             else if (record->progress >= PROGRESS_COMPLETE && (interface->frame / 20) % 2 == 0) {
                 hud_draw_text(buffer, assets, UNIT_COLUMN_X + 4, y + 4, "Ready", 255);
@@ -318,7 +344,7 @@ static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, c
         bool greyed = side->buildings_of_type[type] == 0 || side->upgrade_level[type] >= 3;
         int icon = data->sprite_index.building_icon[template_index];
         if (side->upgrade_build.type == type) {
-            draw_icon_with_progress(buffer, data, icon, x, y, side->upgrade_build.progress);
+            draw_icon_with_progress(buffer, data, assets, icon, x, y, side->upgrade_build.progress);
             if (side->upgrade_build.on_hold) hud_draw_text(buffer, assets, x + 4, y + 4, "Hold", 255);
         } else {
             draw_icon(buffer, data, assets, icon, x, y, greyed);
@@ -443,9 +469,8 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     case PAGE_UPGRADE: draw_upgrade_page(buffer, interface, world, data, assets); break;
     default: draw_build_page(buffer, interface, world, data, assets); break;
     }
+    draw_credits(buffer, data, side->spice + side->cash);
     char text[32];
-    snprintf(text, sizeof text, "%d", side->spice + side->cash);
-    hud_draw_text_colour(buffer, assets, CREDITS_X, 3, text);
     if (world->mission_timer >= 0) {
         int seconds = world->mission_timer / 25;
         snprintf(text, sizeof text, "%02d:%02d", seconds / 60, seconds % 60);
@@ -481,6 +506,9 @@ void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const Game
         image = &data->cursors.images[sprite];
     }
     if (image->pixels == NULL) return;
-    framebuffer_blit_transparent(buffer, &SCREEN_CLIP, interface->hover_x - image->hot_spot_x, interface->hover_y - image->hot_spot_y,
+    /* MOUSE.R8 cursors are cropped from 48 x 48 cells centred on the pointer: the hot
+       spot is the crop offset (negative), so the cell's origin is the pointer minus 24 */
+    framebuffer_blit_transparent(buffer, &SCREEN_CLIP, interface->hover_x - CURSOR_CELL_HALF - image->hot_spot_x,
+                                 interface->hover_y - CURSOR_CELL_HALF - image->hot_spot_y,
                                  image->pixels, image->width, image->height);
 }

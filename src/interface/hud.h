@@ -20,7 +20,11 @@ typedef struct HudAssets {
     uint8_t font_map[256];           /* FONT.BIN */
     uint8_t font_colour_remap[16];   /* shade -> palette index for the white row of FONTCOL.FPL */
     const ShadeTables *shade;
+    uint8_t grey_remap[256];         /* BlitClipTImageColoured (0x41a810): palette index -> its grey */
 } HudAssets;
+
+/* Fill grey_remap: g = (R + G + B) / 3 + 3 per entry, matched back to the palette. */
+void hud_build_grey_remap(HudAssets *assets, const Palette *palette);
 
 /* Draw a string with the monochrome font (BlitFontChar 0x41a0a0). */
 void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, uint8_t colour);

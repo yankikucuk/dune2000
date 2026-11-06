@@ -4,6 +4,7 @@
 #define DUNE2000_CORE_BUILDING_H
 
 #include "core/objects.h"
+#include "data/templates.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -61,7 +62,13 @@ uint16_t building_spawn(struct World *world, int side, int template_index, int x
                         bool no_extras, bool no_yard_animation);
 
 /* LayConcrete (0x43dc40) for order 38 with the concrete template. */
-void building_lay_concrete(struct World *world, int side, int template_index, int x, int y);
+/* LayConcrete (0x43dc40): slab the free cells of a 4 x 4 mask at (x, y). A building
+   passes its footprint (+0x50, at 0x43dec0); a concrete order passes the solid mask
+   (+0x54, at 0x4401d3), which is what makes CONCRETE 2 x 2 and CONC2 3 x 3. */
+void building_lay_concrete(struct World *world, int side, uint32_t mask, int x, int y);
+
+/* The cells a placement covers: the solid mask for concrete, else the footprint. */
+uint32_t building_placement_mask(const BuildingTemplate *template);
 
 /* Building tick (0x483a80); false when the record is to be unlinked. */
 bool building_update(struct World *world, struct Side *side, GameObject *object);

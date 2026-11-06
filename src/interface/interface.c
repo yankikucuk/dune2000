@@ -132,14 +132,17 @@ ObjectKind interface_object_at(const World *world, const MapView *view, int scre
 bool interface_placement_valid(const World *world, int side, int template_index, int tile_x, int tile_y)
 {
     const BuildingTemplate *template = &world->data->templates.buildings[template_index];
+    uint32_t mask = building_placement_mask(template);
+    bool concrete = template->kind == BUILDING_KIND_CONCRETE;
     bool adjacent = false;
     for (int row = 0; row < 4; row++) {
         for (int column = 0; column < 4; column++) {
-            if (!((template->footprint >> (row * 4 + column)) & 1u)) continue;
+            if (!((mask >> (row * 4 + column)) & 1u)) continue;
             int cx = tile_x + column, cy = tile_y + row;
             if (!map_contains(&world->map, cx, cy) || cy < 1) return false;
             const MapCell *cell = map_cell((Map *)&world->map, cx, cy);
-            if ((cell->flags & OCCUPANCY_MASK) || !(cell->flags & CELL_BUILD_ON)) return false;
+            /* LayConcrete skips occupied or unbuildable cells instead of refusing (0x43dce3) */
+            if (!concrete && ((cell->flags & OCCUPANCY_MASK) || !(cell->flags & CELL_BUILD_ON))) return false;
             for (int dy = -2; dy <= 2 && !adjacent; dy++) {
                 for (int dx = -2; dx <= 2 && !adjacent; dx++) {
                     int nx = cx + dx, ny = cy + dy;

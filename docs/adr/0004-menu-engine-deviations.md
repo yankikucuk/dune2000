@@ -43,6 +43,12 @@ the port does not have, the substitution is explicit:
 - **`PlaySample`** stays a no-op as in the retail build; the button
   click, `GAMESAVED` and the score tick samples are raised by the engine
   itself like the original's hard-wired calls.
+- **Main menu without network.** The original's page post-processing
+  (0x41e300..) removes the `startNewGame` shortcut and the globe's
+  `prev` / `next` buttons in retail builds; on machines without
+  DirectPlay it replaces `startMultiplayer` with a "Practice" button
+  that opens the skirmish page. Network play is deferred, so the port
+  always takes that branch.
 - **Network, jukebox and CD checks.** Their commands parse and do
   nothing; the CD check always passes.
 

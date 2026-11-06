@@ -33,6 +33,9 @@
 #include <string.h>
 
 #define SELF_TEST_TICKS 500
+/* Frames per second of the frame loop: interface animations count frames,
+   so the rate is fixed whatever the display refreshes at. */
+#define FRAME_MILLISECONDS (1000 / 60)
 #define INITIAL_REVEAL_RADIUS 7
 #define LAST_MISSION 9
 
@@ -274,19 +277,26 @@ static bool start_mission(Session *session)
     if (!load_map(options, session, &session->world.map)) return false;
     map_file_apply_attributes(&session->world.map, &session->attributes);
     GameType type = session->house ? GAME_CAMPAIGN : GAME_SKIRMISH;
-    int local_side = 0;
+    /* the player's side is the house of the campaign (gSideId: A 0, H 1, O 2, spec 3.1);
+       skirmish players take side 0 */
+    int local_side = session->house ? house_index(session->house) : 0;
     world_start(&session->world, session->has_mission ? &session->mission : NULL, local_side, type,
                 skirmish ? session->skirmish.difficulty : 1);
     world_place_buildings(&session->world);
     world_place_units(&session->world);
     if (skirmish) skirmish_setup(&session->world, &session->skirmish);
-    /* computer control: the mission's opponent records, or every other side that owns something */
-    for (int side = 1; side < SIDE_COUNT; side++) {
-        World *world = &session->world;
-        bool owns = world->sides[side].lists[OBJECT_UNIT].count > 0 || world->sides[side].lists[OBJECT_BUILDING].count > 0;
-        if (skirmish) break;    /* skirmish_setup activated the computer sides */
-        if ((session->has_mission && world->opponents[side].active) || (!session->has_mission && owns)) {
-            world_activate_opponent(world, side);
+    /* computer control (ActivateAI for every record with byte +1, spec 3.1 step 12): the
+       mission's opponent records, or every other side that owns something; never the
+       player's side, whose record the practice and Harkonnen / Ordos missions also mark */
+    World *started = &session->world;
+    started->opponents[local_side].active = false;
+    for (int side = 0; side < SIDE_COUNT && !skirmish; side++) {
+        if (side == local_side) continue;
+        bool owns = started->sides[side].lists[OBJECT_UNIT].count > 0 || started->sides[side].lists[OBJECT_BUILDING].count > 0;
+        if ((session->has_mission && started->opponents[side].active) || (!session->has_mission && owns)) {
+            world_activate_opponent(started, side);
+        } else {
+            started->opponents[side].active = false;
         }
     }
     interface_init(&session->interface, &session->world, local_side);
@@ -363,6 +373,7 @@ static bool load_session(Session *session)
     session->hud.font_colour = &session->font_colour;
     session->hud.shade = &session->shade;
     memcpy(session->hud.font_map, session->data.font_map, 256);
+    hud_build_grey_remap(&session->hud, &session->data.palette);
     for (int shade = 0; shade < 16; shade++) {
         /* the white row (15) of FONTCOL.FPL, 8-bit channels to 6-bit */
         int entry = 15 * 16 + shade;
@@ -371,7 +382,7 @@ static bool load_session(Session *session)
             session->font_colour.palette_blue[entry] >> 2, 0, 240);
     }
     if (!options->menu_mode && !start_mission(session)) return false;
-    audio_init(&session->audio, &session->data, options->data_directory, options->menu_mode ? 0 : session->world.sides[0].house);
+    audio_init(&session->audio, &session->data, options->data_directory, options->menu_mode ? 0 : session->world.sides[session->world.local_side].house);
     if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
     char base[1024];
     platform_base_path(base, sizeof base);
@@ -461,8 +472,9 @@ static int run_self_test(Session *session)
         buildings += world->sides[s].lists[OBJECT_BUILDING].count;
     }
     for (int i = 0; i < SPECIAL_COUNT; i++) specials += world->specials.entries[i].active ? 1 : 0;
-    printf("units: %d alive, buildings: %d, side 0 credits %d (power %d %%), events %d, conditions %d, won %d lost %d\n",
-           units, buildings, credits_total(&world->sides[0]), world->sides[0].power_ratio, world->campaign.event_count,
+    printf("units: %d alive, buildings: %d, player (side %d) credits %d (power %d %%), events %d, conditions %d, won %d lost %d\n",
+           units, buildings, world->local_side, credits_total(&world->sides[world->local_side]), world->sides[world->local_side].power_ratio,
+           world->campaign.event_count,
            world->campaign.condition_count, world->won, world->lost);
     printf("world: %d x %d, %d pre-placed objects, %d flags, %d specials, %d live objects after %d ticks\n",
            world->map.width, world->map.height, world->preplaced_count, world->flag_count, specials, objects, SELF_TEST_TICKS);
@@ -745,7 +757,11 @@ static int run_game(Session *session)
     int frames_this_second = 0;
     bool quit = false;
 
+    unsigned frame_start = platform_ticks_ms();
     while (!input.quit && !quit) {
+        unsigned elapsed = platform_ticks_ms() - frame_start;
+        if (elapsed < FRAME_MILLISECONDS) platform_sleep_ms(FRAME_MILLISECONDS - elapsed);
+        frame_start = platform_ticks_ms();
         platform_poll(platform, &input);
         unsigned now = platform_ticks_ms();
         bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;

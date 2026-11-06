@@ -14,7 +14,7 @@ struct Platform {
 
 Platform *platform_create(const char *title, int scale)
 {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return NULL;
     }
@@ -39,6 +39,12 @@ Platform *platform_create(const char *title, int scale)
         return NULL;
     }
     SDL_SetTextureScaleMode(platform->texture, SDL_SCALEMODE_NEAREST);
+    /* the game draws its own cursor (MOUSE.R8); the system pointer would show twice */
+    SDL_HideCursor();
+    /* one presented frame per display refresh: the original flipped with DirectDraw at the
+       monitor rate, and interface animations count frames (spec 4.8) */
+    SDL_SetRenderVSync(platform->renderer, 1);
+    SDL_StartTextInput(platform->window);
     return platform;
 }
 
@@ -167,6 +173,11 @@ void platform_present(Platform *platform, const Framebuffer *buffer, const Palet
     SDL_RenderClear(platform->renderer);
     SDL_RenderTexture(platform->renderer, platform->texture, NULL, NULL);
     SDL_RenderPresent(platform->renderer);
+}
+
+void platform_sleep_ms(unsigned milliseconds)
+{
+    SDL_Delay(milliseconds);
 }
 
 unsigned platform_ticks_ms(void)

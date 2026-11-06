@@ -223,7 +223,7 @@ static void show_text_key(MenuSystem *menu, MenuWidget *widget, const char *key)
         return;
     }
     if (widget->type == WIDGET_LISTBOX) {
-        menu_list_add(widget, id >= 0 ? menu_text(menu, id) : key, COLOUR_NONE);
+        menu_list_add_wrapped(menu, widget, id >= 0 ? menu_text(menu, id) : key, COLOUR_NONE);
     } else if (widget->type == WIDGET_EDITBOX) {
         snprintf(widget->text, sizeof widget->text, "%s", id >= 0 ? menu_text(menu, id) : "");
     } else {

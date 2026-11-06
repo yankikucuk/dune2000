@@ -28,7 +28,9 @@
 #define RADAR_SIZE 128
 #define POWER_BAR_X 485
 #define POWER_BAR_Y 172
-#define CREDITS_X 390
+#define CREDITS_X 390                  /* 0x4de3bc */
+#define CREDITS_Y 0                    /* 0x78e0a0: zero in the retail build (no ui_<language>.dat) */
+#define CREDITS_DIGIT_PITCH 10
 
 enum CursorMode {
     CURSOR_MODE_NORMAL = 0, CURSOR_MODE_PLACE = 1, CURSOR_MODE_REPAIR = 2, CURSOR_MODE_SELL = 3,

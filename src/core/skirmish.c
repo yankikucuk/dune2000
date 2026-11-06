@@ -155,7 +155,9 @@ void skirmish_setup(World *world, const SkirmishOptions *options)
         world->sides[p].active = true;
         place_side(world, p, chosen[p], options);
     }
-    /* computer control: the practice record of side 0 drives every computer side */
+    /* computer control: the practice record of side 0 drives every computer side;
+       the player's own record (marked active in _PRAC.MIS) stays off */
+    for (int s = 0; s < SIDE_COUNT; s++) world->opponents[s].active = false;
     for (int p = 1; p < players; p++) {
         memcpy(world->opponents[p].params, world->opponents[0].params, sizeof world->opponents[p].params);
         world->opponents[p].active = true;

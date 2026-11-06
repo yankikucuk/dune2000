@@ -14,6 +14,7 @@
 
 static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
 #define BUTTON_HOLD_MS 500
+#define LIST_TEXT_MARGIN 22      /* the scroll column (16) and the text inset */
 
 /* ---- variables ---- */
 
@@ -230,6 +231,13 @@ static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block,
         widget->colour[5] = menu_colour(menu, a[base + 5]);    /* font down */
         widget->image[0] = menu_page_image(menu, page, a[base + 6]);
         widget->image[1] = menu_page_image(menu, page, a[base + 7]);
+        /* several scripts give a button a smaller box than its picture (in-game
+           "Briefing" / "Resume": 70 x 20 on 140 x 20 art); the picture is what the
+           player sees, so it sets the text centre and the clickable area */
+        if (widget->image[0] != NULL) {
+            if (widget->image[0]->width > widget->width) widget->width = widget->image[0]->width;
+            if (widget->image[0]->height > widget->height) widget->height = widget->image[0]->height;
+        }
         break;
     }
     case UI_KEYWORD_GROUPBOX:
@@ -390,6 +398,65 @@ static bool page_file(MenuSystem *menu, const char *name, char *out, size_t out_
     return true;
 }
 
+/* ---- page post-processing (0x41e300..0x41eed2) ---- */
+
+static void remove_widget(MenuPage *page, const char *name)
+{
+    MenuWidget *widget = menu_find_widget(page, name);
+    if (widget == NULL) return;
+    int index = (int)(widget - page->widgets);
+    free(widget->entries);
+    free(widget->entry_colours);
+    memmove(&page->widgets[index], &page->widgets[index + 1], sizeof *widget * (size_t)(page->widget_count - index - 1));
+    page->widget_count--;
+}
+
+static void add_command(MenuWidget *widget, const char *line)
+{
+    bool immediate;
+    if (widget->command_count < UI_SCRIPT_MAX_COMMANDS && menu_command_parse(line, &widget->commands[widget->command_count], &immediate)) {
+        widget->command_count++;
+    }
+}
+
+/* Changes the original makes in code after loading certain pages, with the
+   debug flag 0x794160 clear (retail): the globe loses its prev / next
+   buttons, the main menu its startNewGame shortcut. Without network play
+   the main menu takes the original's no-DirectPlay branch (0x47a320 true):
+   startMultiplayer becomes a "Practice" button that opens the skirmish page. */
+static void post_process_page(MenuSystem *menu, MenuPage *page)
+{
+    if (strcmp(page->name, "GLOBE") == 0) {
+        remove_widget(page, "prev");
+        remove_widget(page, "next");
+    }
+    if (strcmp(page->name, "MAINMENU") == 0) {
+        remove_widget(page, "startNewGame");
+        MenuWidget *multiplayer = menu_find_widget(page, "startMultiplayer");
+        if (multiplayer != NULL) {
+            MenuWidget practice = *multiplayer;
+            practice.entries = NULL;
+            practice.entry_colours = NULL;
+            snprintf(practice.name, sizeof practice.name, "practice");
+            practice.text_id = menu_text_id(menu, "Practice");
+            practice.has_text_override = false;
+            practice.colour[0] = menu_colour(menu, "LightRed");
+            practice.colour[1] = menu_colour(menu, "VDarkRed");
+            practice.colour[2] = menu_colour(menu, "Red");
+            practice.colour[3] = menu_colour(menu, "DarkRed");
+            practice.colour[4] = menu_colour(menu, "ButtonUpColour");
+            practice.colour[5] = menu_colour(menu, "ButtonDownColour");
+            practice.image[0] = menu_page_image(menu, page, "but4_up");
+            practice.image[1] = menu_page_image(menu, page, "but4_dn");
+            practice.command_count = 0;
+            add_command(&practice, "SetValueS2To gNetNetworkType 0");
+            add_command(&practice, "SetValueECTo gGameType GameTypeSkirmish");
+            add_command(&practice, "JumpToMenu SKIRMISH");
+            *multiplayer = practice;
+        }
+    }
+}
+
 bool menu_open(MenuSystem *menu, const char *name)
 {
     if (menu->page_count == MENU_PAGE_SLOTS) return false;
@@ -424,6 +491,7 @@ bool menu_open(MenuSystem *menu, const char *name)
         if (build_widget(menu, page, block, &page->widgets[page->widget_count])) page->widget_count++;
     }
     ui_script_free(&script);
+    post_process_page(menu, page);
     compute_union(page);
     menu_command_refresh(menu, page);
     if (strcmp(name, "MAINMENU") == 0) menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
@@ -483,8 +551,8 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
     menu_set_int(menu, "gMissionNumber", 1);
     menu_set_int(menu, "gDifficultyLevel", 1);
-    menu_set_int(menu, "gLimitedModelPct", 100);
-    menu_set_int(menu, "gScrollSize", 4);
+    menu_set_int(menu, "gLimitedModelPct", 75);      /* word 0x4ddcd0 ships as 75 */
+    menu_set_int(menu, "gScrollSize", 20);           /* word 0x4e6cf0 ships as 20 */
     menu_set_int(menu, "gSFXVolume", 100);
     menu_set_int(menu, "gCDVolume", 100);
     menu_set_int(menu, "gNetUnitCount", 5);
@@ -974,6 +1042,27 @@ void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, 
     }
 }
 
+void menu_draw_text_line(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
+                         const char *text, MenuColour colour, MenuTextAlign align)
+{
+    if (colour == COLOUR_NONE || text == NULL || text[0] == 0) return;
+    const Font *font = menu->hud->font;
+    int line_height = font->line_height > 0 ? font->line_height : 10;
+    int text_width = font_string_width(font, menu->hud->font_map, text);
+    int left = x;
+    if (align == TEXT_CENTRE) left = x + (width - text_width) / 2;
+    if (align == TEXT_RIGHT) left = x + width - text_width;
+    hud_draw_text(buffer, menu->hud, left, y + (height - line_height) / 2, text, (uint8_t)colour);
+}
+
+void menu_list_add_wrapped(MenuSystem *menu, MenuWidget *list, const char *text, MenuColour colour)
+{
+    char lines[64][MENU_STRING_LENGTH];
+    int count = wrap_text(menu->hud->font, menu->hud->font_map, text, list->width - LIST_TEXT_MARGIN, lines, 64);
+    if (count == 0) menu_list_add(list, "", colour);
+    for (int i = 0; i < count; i++) menu_list_add(list, lines[i], colour);
+}
+
 static void fill(Framebuffer *buffer, int x, int y, int w, int h, MenuColour colour)
 {
     if (colour != COLOUR_NONE) framebuffer_fill(buffer, &SCREEN_CLIP, x, y, w, h, (uint8_t)colour);
@@ -1013,7 +1102,7 @@ static void draw_button(MenuSystem *menu, Framebuffer *buffer, const MenuWidget 
     }
     MenuColour font = down ? w->colour[5] : w->colour[4];
     if (w->disabled) font = w->colour[5];
-    menu_draw_text_in_box(menu, buffer, w->x, w->y, w->width, w->height, widget_text(menu, w), font, TEXT_CENTRE, false, COLOUR_NONE);
+    menu_draw_text_line(menu, buffer, w->x, w->y, w->width, w->height, widget_text(menu, w), font, TEXT_CENTRE);
 }
 
 static void draw_textbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)

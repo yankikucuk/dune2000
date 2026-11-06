@@ -250,7 +250,7 @@ bool production_place_building(World *world, Side *side, int type_id, int x, int
     const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
     if (record->type != type_id || record->progress < PROGRESS_COMPLETE) return false;
     if (template->kind == BUILDING_KIND_CONCRETE) {
-        building_lay_concrete(world, side->index, template_index, x, y);
+        building_lay_concrete(world, side->index, template->solid_mask, x, y);
     } else {
         if (!building_footprint_free(world, template_index, x, y)) {
             world_announce(world, side->index, MESSAGE_CANT_BUILD);

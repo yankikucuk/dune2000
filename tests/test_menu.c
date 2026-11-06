@@ -278,7 +278,7 @@ int main(void)
     MenuWidget *easy = menu_find_widget(one, "easy"), *hard = menu_find_widget(one, "hard");
     EXPECT(easy != NULL && hard != NULL && !easy->checked && !hard->checked);    /* difficulty 1: neither */
     MenuWidget *speed = menu_find_widget(one, "speed");
-    EXPECT(speed != NULL && speed->value == 100 && speed->minimum == 15 && speed->step == 5);
+    EXPECT(speed != NULL && speed->value == 75 && speed->minimum == 15 && speed->step == 5);   /* the shipped default speed */
 
     /* ---- events: check box radio behaviour, value bar, abort on CheckIfValue ---- */
     unsigned now = 1000;

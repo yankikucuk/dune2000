@@ -54,6 +54,9 @@ void platform_audio_push(Platform *platform, const int16_t *stereo_frames, int f
 void platform_base_path(char *out, size_t out_size);
 void platform_pref_path(char *out, size_t out_size);
 
+/* Sleep the calling thread (frame pacing). */
+void platform_sleep_ms(unsigned milliseconds);
+
 /* Milliseconds since start. */
 unsigned platform_ticks_ms(void);
 

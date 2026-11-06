@@ -2,12 +2,16 @@
 
 #include <string.h>
 
+/* The shipped default of the game speed option (word 0x4ddcd0 in .data = 75,
+   capped at 20 model ticks per second by 0x443920). */
+#define DEFAULT_SPEED_PERCENT 75
+
 void game_clock_init(GameClock *clock)
 {
     memset(clock, 0, sizeof *clock);
     clock->frames_per_second = 60;
     clock->ticks_per_second_limit = 60;
-    clock->speed_percent = 100;
+    clock->speed_percent = DEFAULT_SPEED_PERCENT;
     game_clock_rebuild_schedule(clock);
 }
 

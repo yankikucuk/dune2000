@@ -127,12 +127,16 @@ GameObject *building_on_cell(World *world, int x, int y, int *out_side)
     return NULL;
 }
 
-void building_lay_concrete(World *world, int side, int template_index, int x, int y)
+uint32_t building_placement_mask(const BuildingTemplate *template)
 {
-    const BuildingTemplate *template = &world->data->templates.buildings[template_index];
+    return template->kind == BUILDING_KIND_CONCRETE ? template->solid_mask : template->footprint;
+}
+
+void building_lay_concrete(World *world, int side, uint32_t mask, int x, int y)
+{
     for (int row = 0; row < FOOTPRINT_SIZE; row++) {
         for (int column = 0; column < FOOTPRINT_SIZE; column++) {
-            if (!footprint_bit(template->footprint, column, row)) continue;
+            if (!footprint_bit(mask, column, row)) continue;
             int cx = x + column, cy = y + row;
             if (!map_contains(&world->map, cx, cy)) continue;
             MapCell *cell = map_cell(&world->map, cx, cy);
@@ -323,7 +327,7 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
 
     if (!(template->initial_flags & BUILDING_NO_CONCRETE)
         && (preplaced || template->kind == BUILDING_KIND_CONSTRUCTION_YARD)) {
-        building_lay_concrete(world, side_index, template_index, x, y);
+        building_lay_concrete(world, side_index, template->footprint, x, y);
     }
     building->flags = template->initial_flags;
     if (!(template->initial_flags & BUILDING_NO_CONCRETE)) {

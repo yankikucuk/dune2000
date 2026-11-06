@@ -234,12 +234,17 @@ const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *nam
 void menu_widget_set_text(MenuWidget *widget, const char *text);
 void menu_list_clear(MenuWidget *list);
 void menu_list_add(MenuWidget *list, const char *text, MenuColour colour);
+/* AddEntry with the word wrap of 0x46f3e0: one row per line that fits the list's text width. */
+void menu_list_add_wrapped(MenuSystem *menu, MenuWidget *list, const char *text, MenuColour colour);
 void menu_request(MenuSystem *menu, MenuRequestType type, const char *text, int value);
 /* Queue a navigation (0x45b940); processed by menu_update. */
 void menu_navigate(MenuSystem *menu, MenuNavigation kind, const char *target, const char *target2, int count);
 /* Run the stored commands of a widget (CUIObject::Execute 0x46ac70). */
 void menu_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_end);
+/* Draw text in a box; `wrap` splits it into lines (text boxes), otherwise one centred line (buttons). */
 void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
                            const char *text, MenuColour colour, MenuTextAlign align, bool underline, MenuColour underline_colour);
+void menu_draw_text_line(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
+                         const char *text, MenuColour colour, MenuTextAlign align);
 
 #endif
