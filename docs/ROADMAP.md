@@ -90,4 +90,12 @@ platforms and passing tests.
     stop), the infantry animation step in every state (walking, firing
     and dying soldiers no longer freeze), in-game tooltips over the map,
     the sidebar icons with prices, the sidebar buttons and the power bar.
-17. Network play (deferred).
+17. **Play-test round 5** (done): selection boxes and health bars as in
+    the display list pass (bar image, corners, two-pixel health line,
+    cargo blobs, group digit); vehicles leaving a cell keep its side bits
+    and move orders keep the pending step, so building cells no longer
+    lose their owner and no reservation is left behind (both refused
+    placement next to a free spot); S_BUILDUPGRADE when an upgrade starts;
+    building skirts on the bottom two rows of the building itself and the
+    original bare-ground tiles when a skirt or a slab goes.
+18. Network play (deferred).

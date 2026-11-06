@@ -14,7 +14,6 @@
 #define POWER_BAR_HEIGHT 200
 #define MESSAGE_LIFETIME 300
 
-static const int SELECTION_WIDTH[SELECTION_CLASS_COUNT] = {16, 24, 32, 64, 96, 32};
 static const int SELECTION_HEIGHT[SELECTION_CLASS_COUNT] = {19, 24, 32, 64, 96, 32};
 
 static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
@@ -100,49 +99,83 @@ static void draw_icon_label(Framebuffer *buffer, const HudAssets *assets, const 
 
 /* ---- selection marks ---- */
 
-static void draw_health_line(Framebuffer *buffer, const GameData *data, int x, int y, int width, int hp, int max_hp)
+/* A sprite at its plain top-left corner: the selection pass blits through
+   BlitClipTImage (0x4188a0), which ignores the hot spot. */
+static void blit_plain(Framebuffer *buffer, const GameData *data, int sprite, int x, int y)
 {
+    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
+    if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) return;
+    framebuffer_blit_image(buffer, &VIEW_CLIP, &sprites->images[sprite], x, y, NULL);
+}
+
+static const ResourceImage *sprite_image(const Framebuffer *buffer, const GameData *data, int sprite)
+{
+    static const ResourceImage EMPTY = {0};
+    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
+    if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) return &EMPTY;
+    return &sprites->images[sprite];
+}
+
+/* The selection box of the display list pass (0x4115fe..0x411a19): the bar
+   image of the box class at (left, top), the four corners 4 pixels below
+   it (the right ones aligned to the bar's right edge, the bottom ones
+   `height` lower), and the health line, two pixels thick on rows 1 and 2
+   of the bar from left + 1, (bar width - 3) * hp / max hp long, red below
+   a third, yellow below half, green otherwise (colours 0x50ee2c /
+   0x50ee30 / 0x50ee24: nearest to 50/0/0, 55/55/0, 0/50/0 in 6 bits). */
+static void draw_selection_box(Framebuffer *buffer, const GameData *data, int left, int top, int class, int hp, int max_hp)
+{
+    if (class < 0 || class >= SELECTION_CLASS_COUNT) class = 0;
+    const SpriteIndex *index = &data->sprite_index;
+    const ResourceImage *bar = sprite_image(buffer, data, index->health_bar[class]);
+    const ResourceImage *top_right = sprite_image(buffer, data, index->selection_corner[1]);
+    int right = left + bar->width - top_right->width;
+    int bottom = top + SELECTION_HEIGHT[class] + 4 - top_right->height;
+    blit_plain(buffer, data, index->health_bar[class], left, top);
+    blit_plain(buffer, data, index->selection_corner[0], left, top + 4);
+    blit_plain(buffer, data, index->selection_corner[1], right, top + 4);
+    blit_plain(buffer, data, index->selection_corner[2], left, bottom);
+    blit_plain(buffer, data, index->selection_corner[3], right, bottom);
     if (max_hp <= 0) max_hp = 1;
-    int length = (width - 3) * hp / max_hp;
+    int length = (bar->width - 3) * hp / max_hp;
     int red = palette_nearest_index(&data->palette, 50, 0, 0);
     int yellow = palette_nearest_index(&data->palette, 55, 55, 0);
     int green = palette_nearest_index(&data->palette, 0, 50, 0);
-    uint8_t colour = (uint8_t)(hp * 3 < max_hp ? red : hp * 2 < max_hp ? yellow : green);
-    framebuffer_hline(buffer, &VIEW_CLIP, x + 1, y, length, colour);
-}
-
-static void draw_selection_box(Framebuffer *buffer, const GameData *data, int cx, int cy, int class, int hp, int max_hp)
-{
-    if (class < 0 || class >= SELECTION_CLASS_COUNT) class = 0;
-    int w = SELECTION_WIDTH[class], h = SELECTION_HEIGHT[class];
-    int left = cx - w / 2, top = cy - h / 2;
-    const SpriteIndex *index = &data->sprite_index;
-    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[0], left, top);
-    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[1], left + w, top);
-    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[2], left, top + h);
-    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[3], left + w, top + h);
-    blit_sprite(buffer, &VIEW_CLIP, data, index->health_bar[class], left, top - 3);
-    draw_health_line(buffer, data, left, top - 2, w, hp, max_hp);
+    uint8_t colour = (uint8_t)(hp < max_hp / 3 ? red : hp < max_hp / 2 ? yellow : green);
+    /* 0x418a20 draws from left + 1 to left + 1 + length inclusive */
+    framebuffer_hline(buffer, &VIEW_CLIP, left + 1, top + 1, length + 1, colour);
+    framebuffer_hline(buffer, &VIEW_CLIP, left + 1, top + 2, length + 1, colour);
 }
 
 void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data)
 {
     const Side *side = &world->sides[interface->local_side];
+    const SpriteIndex *index = &data->sprite_index;
     for (int i = 0; i < interface->selection.unit_count; i++) {
         const GameObject *object = side_object_const(side, interface->selection.units[i]);
         if (object->kind != OBJECT_UNIT) continue;
         const Unit *unit = &object->as.unit;
         const UnitTemplate *template = &data->templates.units[unit->template_index];
-        int cx = (unit->x >> 16) - interface->view.scroll_x;
-        int cy = (unit->y >> 16) - (unit->altitude >> 16) - interface->view.scroll_y + VIEW_TOP;
-        draw_selection_box(buffer, data, cx, cy, template->selection_class, unit->hit_points, template->hit_points);
+        int class = template->selection_class < SELECTION_CLASS_COUNT ? template->selection_class : 0;
+        int x = (unit->x >> 16) - interface->view.scroll_x;
+        int y = (unit->y >> 16) - (unit->altitude >> 16) - interface->view.scroll_y + VIEW_TOP;
+        /* units: the bar centred on the unit, 5/8 of the box height above it,
+           8 pixels more for infantry (0x4115ac) */
+        int left = x - sprite_image(buffer, data, index->health_bar[class])->width / 2;
+        int top = y - SELECTION_HEIGHT[class] * 5 / 8 - (template->infantry ? 8 : 0);
+        draw_selection_box(buffer, data, left, top, class, unit->hit_points, template->hit_points);
+        int digit_offset = 6;
         if (template->special_kind == KIND_HARVESTER) {
-            for (int blob = 0; blob < unit->cargo && blob < 7; blob++) {
-                blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.blob[0], cx - 12 + blob * 4, cy + 10);
+            /* seven cargo blobs 3 pixels apart below the box, full ones first (0x411a5b) */
+            for (int blob = 0; blob < 7; blob++) {
+                int sprite = blob < unit->cargo ? index->blob[1] : index->blob[0];
+                blit_plain(buffer, data, sprite, left - 1 + 3 * (blob + 1), top + SELECTION_HEIGHT[class] - 1);
             }
+            digit_offset = 10;
         }
-        if (unit->group != 0xff) {
-            blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.small_digit[unit->group % 10], cx + 8, cy - 8);
+        if (unit->group < 10) {
+            /* the control group number in the lower left corner (0x411bed) */
+            blit_plain(buffer, data, index->digit[unit->group], left + 2, top + SELECTION_HEIGHT[class] - digit_offset);
         }
     }
     if (interface->selection.building != NO_OBJECT) {
@@ -150,14 +183,30 @@ void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const W
         if (object->kind == OBJECT_BUILDING) {
             const Building *building = &object->as.building;
             const BuildingTemplate *template = &data->templates.buildings[building->template_index];
-            int cx = (building->x >> 16) + template->width_px / 2 - interface->view.scroll_x;
-            int cy = (building->y >> 16) - template->height_px / 2 - interface->view.scroll_y + VIEW_TOP;
-            draw_selection_box(buffer, data, cx, cy, template->selection_class, building->hit_points, template->hit_points);
+            int class = template->selection_class < SELECTION_CLASS_COUNT ? template->selection_class : 0;
+            /* buildings: the bar at the building's left edge and the top of its
+               body image (the hot spot of image A of the display record, the
+               base image when there is none), 6 pixels higher for silos and 12
+               with a turret (0x411523..0x4115aa) */
+            int left = (building->x >> 16) - interface->view.scroll_x;
+            int top = (building->y >> 16) - interface->view.scroll_y + VIEW_TOP;
+            int element = template->element;
+            if (element >= 0 && element < MAX_GRAPHICS_ELEMENTS) {
+                const ResourceImage *body = sprite_image(buffer, data, index->building_frame[element][0]);
+                if (body->width == 0) body = sprite_image(buffer, data, index->building_base[element]);
+                top -= body->hot_spot_y;
+            }
+            if (template->kind == BUILDING_KIND_SILO) top -= 6;
+            if (template->turret_element != -1) top -= 12;
+            draw_selection_box(buffer, data, left, top, class, building->hit_points, template->hit_points);
+            const ResourceImage *top_right = sprite_image(buffer, data, index->selection_corner[1]);
             if (building->flags & BUILDING_PRIMARY) {
-                blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.digit[1], cx, cy);
+                /* the primary marker (num1, 0x411738) */
+                blit_plain(buffer, data, index->digit[1], left + 2, top - top_right->height + SELECTION_HEIGHT[class] - 4);
             }
             if (building->flags & BUILDING_REPAIR_ON && (world->ticks & 32)) {
-                blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.spanner, cx, cy);
+                int cx = left + template->width_px / 2, cy = top + template->height_px / 2;
+                blit_sprite(buffer, &VIEW_CLIP, data, index->spanner, cx, cy);
             }
         }
     }

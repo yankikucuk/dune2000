@@ -192,32 +192,37 @@ static void tidy_neighbourhood(World *world, int x, int y)
     }
 }
 
-/* Skirt tiles (0x436e40): the two bottom rows below a skirted building. */
+/* The ground laid where concrete wore away or a skirt was removed
+   (0x4daca8, picked with rand & 7). */
+static const uint16_t BARE_GROUND_TILES[8] = {552, 553, 554, 555, 556, 572, 573, 574};
+
+uint16_t building_bare_ground_tile(World *world)
+{
+    return BARE_GROUND_TILES[rng_next(&world->rng) & 7];
+}
+
+/* Skirt tiles (0x436e40) and their removal (0x436f60): the two bottom rows
+   of the building's own area, `width_px / 32` columns (2 or 3) from the
+   origin and starting `height_px / 32 - 2` rows down. Laying writes tile
+   base + row * 20 + column (base 0x269 for width 2, 0x263 for width 3;
+   + 0x20 on concrete); removal puts concrete tile 0x28b back on concrete
+   cells and bare ground elsewhere. */
 static void lay_skirt(World *world, const BuildingTemplate *template, int x, int y, bool restore)
 {
-    int width = 0;
-    for (int column = 0; column < FOOTPRINT_SIZE; column++) {
-        if (footprint_bit(template->footprint, column, 0)) width++;
-    }
-    int rows = 0;
-    for (int row = 0; row < FOOTPRINT_SIZE; row++) {
-        if (footprint_bit(template->footprint, 0, row)) rows++;
-    }
-    if (width != 2 && width != 3) return;
+    int width = template->width_px >> 5;
+    int height = template->height_px >> 5;
+    if (width != 2 && width != 3) return;    /* "Building %s can't have a skirt to add" */
     uint16_t base = width == 2 ? 0x269 : 0x263;
     for (int row = 0; row < 2; row++) {
         for (int column = 0; column < width; column++) {
-            int cx = x + column, cy = y + rows + row;
+            int cx = x + column, cy = y + height - 2 + row;
             if (!map_contains(&world->map, cx, cy)) continue;
             MapCell *cell = map_cell(&world->map, cx, cy);
+            bool concrete = (cell->flags & CELL_CONCRETE) != 0;
             if (restore) {
-                /* 0x436f60 restores plain ground; the original tile is not
-                   remembered, so a sand tile stands in (assumption) */
-                cell->tile = (uint16_t)(48 + (rng_next(&world->rng) & 3));
+                cell->tile = concrete ? 0x28b : building_bare_ground_tile(world);
             } else {
-                uint16_t tile = (uint16_t)(base + row * 20 + column);
-                if (cell->flags & CELL_CONCRETE) tile = (uint16_t)(tile + 0x20);
-                cell->tile = tile;
+                cell->tile = (uint16_t)(base + (concrete ? 0x20 : 0) + row * 20 + column);
             }
         }
     }

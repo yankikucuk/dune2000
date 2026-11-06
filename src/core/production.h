@@ -23,7 +23,8 @@ typedef enum GameMessage {
     MESSAGE_CANT_BUILD, MESSAGE_FRIGATE_IN, MESSAGE_REINFORCE, MESSAGE_PORT_ORDER, MESSAGE_SELL,
     MESSAGE_REPAIR_UNIT, MESSAGE_UNIT_REPAIRED, MESSAGE_BUILDING_LOST, MESSAGE_UNIT_LOST, MESSAGE_UNDER_ATTACK,
     MESSAGE_HARVESTER_ATTACKED, MESSAGE_MISSION_WON, MESSAGE_MISSION_FAILED, MESSAGE_TEXT,
-    MESSAGE_GUARDING, MESSAGE_RETREAT, MESSAGE_PRIMARY  /* interface voices: guard / retreat buttons, set primary */
+    MESSAGE_GUARDING, MESSAGE_RETREAT, MESSAGE_PRIMARY,  /* interface voices: guard / retreat buttons, set primary */
+    MESSAGE_BUILD_UPGRADE                       /* "Upgrading" when an upgrade starts or resumes (0x43ee74) */
 } GameMessage;
 
 /* Cost and speed level of a side: the difficulty for the local side, 1

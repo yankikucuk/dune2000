@@ -172,11 +172,12 @@ static void test_route_and_move(void)
     EXPECT(ticks > 60 && ticks < 400);
     EXPECT(!(map_cell(&world->map, 2, 5)->flags & CELL_VEHICLE_OR_BUILDING));
     EXPECT(map_cell(&world->map, 10, 5)->flags & CELL_VEHICLE_OR_BUILDING);
-    /* every cell the unit passed is free again (occupancy bits 0x3f8 and the owner side) */
+    /* every cell the unit passed is free again (occupancy bits 0x3f8; the side
+       bits stay, as in the original, spec 10.3 step 4) */
     for (int y = 0; y < 16; y++) {
         for (int x = 0; x < 16; x++) {
             if (x == 10 && y == 5) continue;
-            EXPECT((map_cell(&world->map, x, y)->flags & (0x3f8u | CELL_OCCUPANT_SIDE_MASK)) == 0);
+            EXPECT((map_cell(&world->map, x, y)->flags & 0x3f8u) == 0);
         }
     }
     /* the unit revealed the shroud on its way */
@@ -211,8 +212,37 @@ static void test_infantry_leaves_cells_clean(void)
             for (int i = 0; i < 5; i++) occupied |= soldiers[i]->as.unit.tile_x == x && soldiers[i]->as.unit.tile_y == y;
             if (occupied) continue;
             uint32_t flags = map_cell(&world->map, x, y)->flags;
-            if (flags & (0x3f8u | CELL_OCCUPANT_SIDE_MASK)) fprintf(stderr, "stale bits %#x at %d,%d\n", flags & 0x3ffu, x, y);
-            EXPECT((flags & (0x3f8u | CELL_OCCUPANT_SIDE_MASK)) == 0);
+            if (flags & 0x3f8u) fprintf(stderr, "stale bits %#x at %d,%d\n", flags & 0x3ffu, x, y);
+            EXPECT((flags & 0x3f8u) == 0);
+        }
+    }
+    free(world);
+    free(data);
+}
+
+/* New move orders while units are half-way into a reserved cell: every
+   reservation is released once they stop (order 19 keeps the next tile). */
+static void test_reorder_mid_step_leaves_no_reservation(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    GameObject *units[3];
+    for (int i = 0; i < 3; i++) {
+        uint16_t index = unit_spawn(world, 1, i < 2 ? INFANTRY : TRIKE, 2 + i, 2, 2 + i, 2, 0, 0);
+        units[i] = side_object(&world->sides[1], index);
+        unit_order_move(world, &world->sides[1], units[i], 12, 12);
+    }
+    for (int round = 0; round < 12; round++) {
+        for (int t = 0; t < 7; t++) world_tick(world);
+        for (int i = 0; i < 3; i++) unit_order_move(world, &world->sides[1], units[i], round & 1 ? 12 : 2, round & 1 ? 2 : 12);
+    }
+    for (int i = 0; i < 3; i++) unit_order_move(world, &world->sides[1], units[i], 8 + i, 8);
+    for (int t = 0; t < 2000; t++) world_tick(world);
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            bool occupied = false;
+            for (int i = 0; i < 3; i++) occupied |= units[i]->as.unit.tile_x == x && units[i]->as.unit.tile_y == y;
+            if (!occupied) EXPECT((map_cell(&world->map, x, y)->flags & 0x3f8u) == 0);
         }
     }
     free(world);
@@ -307,6 +337,7 @@ int main(void)
     test_route_and_move();
     test_infantry_leaves_cells_clean();
     test_infantry_walk_animates();
+    test_reorder_mid_step_leaves_no_reservation();
     test_harvesting();
     test_death();
     return 0;

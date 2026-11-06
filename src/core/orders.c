@@ -65,8 +65,6 @@ static void do_move(World *world, Side *side, GameObject *object, const Order *o
         && map_spice_level(map_cell(&world->map, order->tile_x, order->tile_y)) > 0) {
         unit->destination_x = unit->saved_destination_x = (uint8_t)order->tile_x;
         unit->destination_y = unit->saved_destination_y = (uint8_t)order->tile_y;
-        unit->next_tile_x = unit->tile_x;
-        unit->next_tile_y = unit->tile_y;
         unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
         return;
     }
@@ -89,10 +87,9 @@ static void do_attack_tile(World *world, Side *side, GameObject *object, const O
     Unit *unit = &object->as.unit;
     (void)side;
     if (world->data->templates.units[unit->template_index].primary_weapon == 0xff) return;
+    /* destination only, the pending step is kept (order 22, 0x43f78f) */
     unit->destination_x = (uint8_t)order->tile_x;
     unit->destination_y = (uint8_t)order->tile_y;
-    unit->next_tile_x = unit->tile_x;
-    unit->next_tile_y = unit->tile_y;
     unit_set_state(world, object, UNIT_STATE_ATTACK_TILE);
 }
 

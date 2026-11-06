@@ -579,7 +579,7 @@ void combat_damage_tiles(World *world, int x, int y, int bullet_type, int firer_
             cell->concrete_damage = (uint8_t)(total > 255 ? 255 : total);
             if (cell->concrete_damage > 16) {
                 cell->flags &= ~(uint32_t)(CELL_CONCRETE | CELL_BUILD_ON);
-                cell->tile = (uint16_t)(48 + (rng_next(&world->rng) & 3));
+                cell->tile = building_bare_ground_tile(world);
             }
         }
     }

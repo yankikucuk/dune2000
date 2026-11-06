@@ -57,6 +57,7 @@ typedef struct Options {
     const char *dump_path;
     const char *dump_page;            /* with --dump: draw this menu page instead of the map */
     int dump_mouse_x, dump_mouse_y;   /* with --dump: the pointer rests here (tooltips), -1 none */
+    bool dump_select;                 /* with --dump: select the player's units and first building */
     int depth;                        /* --depth 8 | 16: the starting colour depth (gGameBitsPerPixel), 16 by default */
     bool self_test;
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
@@ -68,7 +69,7 @@ static void print_usage(void)
             "usage: dune2000 --data <Data directory> [--map 2PLAY1 | --map path/to/file.MAP]\n"
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
-            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y]] [--depth 8|16]\n"
+            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select]] [--depth 8|16]\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
@@ -116,6 +117,8 @@ static bool parse_options(int argc, char **argv, Options *options)
             if (options->depth != 8 && options->depth != 16) return false;
         } else if (strcmp(argv[i], "--dump-mouse") == 0 && has_value) {
             if (sscanf(argv[++i], "%d,%d", &options->dump_mouse_x, &options->dump_mouse_y) != 2) return false;
+        } else if (strcmp(argv[i], "--dump-select") == 0) {
+            options->dump_select = true;
         } else if (strcmp(argv[i], "--dump-page") == 0 && has_value) {
             options->dump_page = argv[++i];
         } else if (strcmp(argv[i], "--self-test") == 0) {
@@ -578,6 +581,17 @@ static int run_dump(Session *session, const char *path)
         framebuffer_clear(frame, 0);
         menu_draw(menu, frame);
     } else {
+        if (session->options->dump_select) {
+            /* every unit of the player and the first building, to check the selection boxes */
+            const Side *side = &session->world.sides[session->world.local_side];
+            Selection *selection = &session->interface.selection;
+            selection->unit_count = 0;
+            for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && selection->unit_count < SELECTION_MAX;
+                 i = side_object_const(side, i)->next) {
+                selection->units[selection->unit_count++] = i;
+            }
+            selection->building = side_first(side, OBJECT_BUILDING);
+        }
         if (session->options->dump_mouse_x >= 0) {
             /* the pointer rests long enough for the map and button tooltips */
             session->interface.hover_x = session->options->dump_mouse_x;
@@ -596,8 +610,9 @@ static int run_dump(Session *session, const char *path)
     return written ? 0 : 1;
 }
 
-/* Cells whose occupancy bits (0x3f8) no live unit or building explains: they
-   block concrete and placement although they look empty. */
+/* Cells whose occupancy bits (0x3f8) no live unit or building explains, and
+   building cells whose owner bits lost their building: they block concrete
+   and placement although they look empty. */
 static int count_stale_cells(const World *world)
 {
     static uint8_t claimed[MAP_MAX_SIZE * MAP_MAX_SIZE];
@@ -616,7 +631,9 @@ static int count_stale_cells(const World *world)
     for (int y = 0; y < world->map.height; y++) {
         for (int x = 0; x < world->map.width; x++) {
             uint32_t flags = world->map.cells[y * world->map.width + x].flags;
-            if ((flags & 0x3e8u) && !(flags & CELL_BUILDING) && !claimed[y * world->map.width + x]) {
+            /* building bits whose owner side no longer names a building there */
+            bool orphan_building = (flags & CELL_BUILDING) && building_on_cell((World *)world, x, y, NULL) == NULL;
+            if (orphan_building || ((flags & 0x3e8u) && !(flags & CELL_BUILDING) && !claimed[y * world->map.width + x])) {
                 if (stale < 5) fprintf(stderr, "stale occupancy %#x at %d,%d\n", flags & 0x3ffu, x, y);
                 stale++;
             }

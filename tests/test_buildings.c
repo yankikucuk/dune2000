@@ -313,8 +313,40 @@ static void test_mcv_deploy(void)
     free(data);
 }
 
+/* The skirt (0x436e40) covers the two bottom rows of the building's own
+   area; removing the building (0x436f60) lays bare ground there and leaves
+   the cells around untouched. */
+static void test_skirt(void)
+{
+    GameData *data = make_data();
+    BuildingTemplate *yard = &data->templates.buildings[YARD];
+    yard->initial_flags |= BUILDING_HAS_SKIRT;
+    yard->width_px = 96;
+    yard->height_px = 96;
+    World *world = make_world(data, 16, 5000);
+    for (int i = 0; i < 16 * 16; i++) world->map.cells[i].tile = 7;
+    uint16_t index = building_spawn(world, 0, YARD, 4, 4, true, false, true);
+    EXPECT(index != NO_OBJECT);
+    for (int column = 0; column < 3; column++) {
+        for (int row = 0; row < 2; row++) {
+            const MapCell *cell = map_cell(&world->map, 4 + column, 5 + row);
+            int concrete = (cell->flags & CELL_CONCRETE) ? 0x20 : 0;
+            EXPECT(cell->tile == 0x263 + concrete + row * 20 + column);
+        }
+        EXPECT(map_cell(&world->map, 4 + column, 7)->tile == 7);                       /* below the building: untouched */
+    }
+    building_destroy(world, 0, index, true);
+    for (int t = 0; t < 400; t++) world_tick(world);
+    const MapCell *skirt = map_cell(&world->map, 4, 6);
+    EXPECT((skirt->flags & CELL_CONCRETE) ? skirt->tile == 0x28b : (skirt->tile >= 552 && skirt->tile <= 574));
+    EXPECT(map_cell(&world->map, 4, 7)->tile == 7);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_skirt();
     test_placement_and_cells();
     test_production_and_power();
     test_unit_production_and_sale();

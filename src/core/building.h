@@ -70,6 +70,10 @@ void building_lay_concrete(struct World *world, int side, uint32_t mask, int x, 
 /* The cells a placement covers: the solid mask for concrete, else the footprint. */
 uint32_t building_placement_mask(const BuildingTemplate *template);
 
+/* A random bare ground tile (0x4daca8[rand & 7]) for cells that lose their
+   concrete slab or a building skirt. */
+uint16_t building_bare_ground_tile(struct World *world);
+
 /* Building tick (0x483a80); false when the record is to be unlinked. */
 bool building_update(struct World *world, struct Side *side, GameObject *object);
 

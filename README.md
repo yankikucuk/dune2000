@@ -115,7 +115,8 @@ tables) and exits;
 from Game Options); `--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid);
 `--dump-page MAINMENU` draws a menu page instead of the map;
 `--dump-mouse X,Y` rests the pointer at a screen point first, so the dump
-shows the tooltip and the cursor there.
+shows the tooltip and the cursor there; `--dump-select` selects the
+player's units and first building so the selection boxes show.
 Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
 an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).
 

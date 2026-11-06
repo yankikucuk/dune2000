@@ -200,6 +200,7 @@ static const char *message_key(GameMessage message)
     case MESSAGE_GUARDING: return "GUARDING";
     case MESSAGE_RETREAT: return "RETREAT";
     case MESSAGE_PRIMARY: return "PRIMARY";
+    case MESSAGE_BUILD_UPGRADE: return "BUILDUPGRADE";
     case MESSAGE_REPAIR_UNIT: return "REPAIRUNIT";
     case MESSAGE_UNIT_REPAIRED: return "UNITREPAIRED";
     case MESSAGE_BUILDING_LOST: return "BUILDINGLOST";
@@ -234,6 +235,7 @@ void audio_announce(Audio *audio, GameMessage message)
     case MESSAGE_REINFORCE: priority = 1; break;
     case MESSAGE_BUILDING: case MESSAGE_TRAINING: case MESSAGE_ON_HOLD: case MESSAGE_CANCELLED: case MESSAGE_SELL:
     case MESSAGE_REPAIR_UNIT: case MESSAGE_UNIT_REPAIRED: case MESSAGE_CANT_BUILD: case MESSAGE_PORT_ORDER:
+    case MESSAGE_BUILD_UPGRADE:
         unique = false;
         break;
     default: break;

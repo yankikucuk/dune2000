@@ -752,17 +752,18 @@ static void release_cell(World *world, Unit *unit, const UnitTemplate *template,
     if (template->special_kind == KIND_SANDWORM) {
         cell->flags &= ~(uint32_t)CELL_SANDWORM;
     } else if (template->infantry) {
+        /* only the slot bit goes (spec 10.3 step 4) */
         cell->flags &= ~(0x20u << slot);
-        if ((cell->flags & INFANTRY_SLOT_MASK) == 0 && !(cell->flags & CELL_VEHICLE_OR_BUILDING)) {
-            cell->flags &= ~(uint32_t)CELL_OCCUPANT_SIDE_MASK;
-        }
     } else {
+        /* bit 3 goes; the side bits are reloaded from bits 25..27 when
+           infantry remain and are otherwise left alone, so a building's
+           drive-on cell keeps its owner after a vehicle drove off it
+           (clearing them made the building's cells ownerless, and the
+           placement check then found no own building next to them) */
         cell->flags &= ~(uint32_t)CELL_VEHICLE_OR_BUILDING;
         if (cell->flags & INFANTRY_SLOT_MASK) {
             uint32_t infantry_side = (cell->flags >> CELL_INFANTRY_SIDE_SHIFT) & 7;
             cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | infantry_side;
-        } else {
-            cell->flags &= ~(uint32_t)CELL_OCCUPANT_SIDE_MASK;
         }
     }
     (void)unit;

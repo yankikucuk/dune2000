@@ -1772,8 +1772,10 @@ bool unit_order_move(World *world, Side *side, GameObject *object, int x, int y)
     }
     unit->destination_x = unit->saved_destination_x = (uint8_t)x;
     unit->destination_y = unit->saved_destination_y = (uint8_t)y;
-    unit->next_tile_x = unit->tile_x;
-    unit->next_tile_y = unit->tile_y;
+    /* the next tile stays as it is (order 19, 0x43f344): a unit half-way into
+       a reserved cell finishes that step first. Resetting it here dropped the
+       reservation without releasing the cell, which then stayed occupied for
+       good and refused buildings and concrete. */
     unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
     return unit_set_state(world, object, UNIT_STATE_TRAVEL);
 }

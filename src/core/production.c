@@ -312,18 +312,24 @@ void production_cancel_unit(World *world, Side *side, int template_index)
 
 bool production_pick_upgrade(World *world, Side *side, int type_id)
 {
+    /* ModelUpgradePick (0x43ed70): a new upgrade starts with S_BUILDUPGRADE,
+       or waits on hold with S_LOWMONEY when the side has no money; a click
+       while one is on hold resumes it (with money) and says the same */
     ProductionRecord *record = &side->upgrade_build;
     if (!production_can_upgrade(world, side, type_id)) return false;    /* 0x42b0b0 */
-    if (record->type == type_id && record->on_hold) {
+    if (record->type != -1) {
+        if (!record->on_hold || credits_total(side) <= 0) return false;
         record->on_hold = 0;
+        world_announce(world, side->index, MESSAGE_BUILD_UPGRADE);
         return true;
     }
-    if (record->type != -1) return false;
     clear_record(record);
     record->type = (int16_t)type_id;
     if (credits_total(side) <= 0) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_LOW_MONEY);
+    } else {
+        world_announce(world, side->index, MESSAGE_BUILD_UPGRADE);
     }
     return true;
 }
