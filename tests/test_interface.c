@@ -413,6 +413,51 @@ static void test_tooltips(void)
     free(data);
 }
 
+/* Edge scrolling (0x42bc1b..0x42be85): the arrow cursor of the direction,
+   its barred twin at the map's end, diagonals only when both directions
+   move; the arrow keys leave the map alone (0x4e6cc8 is set in retail). */
+static void test_edge_scroll(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);    /* 32 x 32 tiles: 1024 px each way */
+    UiResource *ui = make_ui();
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    InputState input = {0};
+    input.mouse_x = 0;
+    input.mouse_y = 200;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->view.scroll_x == 0 && interface->cursor_id == CURSOR_END_LEFT);
+    input.mouse_x = SCREEN_WIDTH - 1;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->view.scroll_x == SCROLL_STEP && interface->cursor_id == CURSOR_SCROLL_RIGHT);
+    input.mouse_y = SCREEN_HEIGHT - 1;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_id == CURSOR_SCROLL_DOWN_RIGHT);
+    input.mouse_x = 0;
+    input.mouse_y = 0;
+    interface->view.scroll_x = 0;
+    interface->view.scroll_y = 0;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_id == CURSOR_END_UP_LEFT);
+    /* the view stops at the far end too */
+    input.mouse_x = SCREEN_WIDTH - 1;
+    input.mouse_y = 200;
+    for (int i = 0; i < 64; i++) interface_update(interface, world, &input, ui);
+    EXPECT(interface->view.scroll_x == 32 * TILE_PIXELS - VIEW_WIDTH && interface->cursor_id == CURSOR_END_RIGHT);
+    /* arrow keys: no map scroll */
+    input.mouse_x = 300;
+    input.mouse_y = 200;
+    int before_x = interface->view.scroll_x, before_y = interface->view.scroll_y;
+    input.key_left = input.key_down = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->view.scroll_x == before_x && interface->view.scroll_y == before_y);
+    free(interface);
+    free(ui);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_order_queue();
@@ -420,5 +465,6 @@ int main(void)
     test_sidebar();
     test_tooltips();
     test_placement_around_units();
+    test_edge_scroll();
     return 0;
 }

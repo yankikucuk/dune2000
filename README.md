@@ -112,8 +112,9 @@ a lost one replays (press Enter when the banner shows). `--save file.sav`
 enables F5 / F8 quick save and load (the port's own format, see ADR 0002).
 
 `--map` takes a name under `maps/` or a path to a `.MAP` file; `--mission`
-loads the matching `.MIS` file (houses, diplomacy, cash, tech). Arrow keys
-scroll, Escape quits. `--self-test` loads the map and every fixed
+loads the matching `.MIS` file (houses, diplomacy, cash, tech). The mouse
+at a screen edge scrolls the map (the arrow keys scroll the build
+columns, as in the original), Escape opens the in-game menu. `--self-test` loads the map and every fixed
 table (`Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`, `BUILEXP`,
 `TECHPOS`, `COLOURS`, `FONT`, `CIRCLES`, `DATA.R8`, `MOUSE.R8`, the `.uib`
 tables) and exits;

@@ -645,6 +645,12 @@ static int run_dump(Session *session, const char *path)
         }
         if (session->options->dump_mouse_x >= 0) {
             /* the pointer rests long enough for the map and button tooltips */
+            /* one interface pass with the pointer there picks its cursor
+               (an edge scrolls the view and shows the scroll arrow) */
+            InputState pointer = {0};
+            pointer.mouse_x = session->options->dump_mouse_x;
+            pointer.mouse_y = session->options->dump_mouse_y;
+            interface_update(&session->interface, &session->world, &pointer, &session->ui);
             session->interface.hover_x = session->options->dump_mouse_x;
             session->interface.hover_y = session->options->dump_mouse_y;
             const TooltipSources sources = {&session->ui, &session->attributes, &session->data.text, &session->font,

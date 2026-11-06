@@ -322,13 +322,6 @@ static void box_select(Interface *interface, World *world, int x0, int y0, int x
 
 /* ---- scrolling ---- */
 
-static void scroll_view(Interface *interface, const World *world, int dx, int dy)
-{
-    interface->view.scroll_x += dx;
-    interface->view.scroll_y += dy;
-    map_view_clamp(&interface->view, &world->map);
-}
-
 static void centre_view(Interface *interface, const World *world, int map_x, int map_y)
 {
     interface->view.scroll_x = map_x - VIEW_WIDTH / 2;
@@ -1160,6 +1153,84 @@ static void update_radar_fade(Interface *interface, const World *world)
     }
 }
 
+/* Edge scrolling (0x42bc1b..0x42be85). The mouse on the bottom or top row
+   of the screen moves the view 20 pixels (0x4e6cf0) down or up, on the
+   right or left column (or, while a selection box is dragged, anywhere
+   right of the map view) right or left. The arrow cursor of the
+   direction is returned, or its barred twin once the view stops at the
+   map's end; a diagonal is shown only when both directions move, and a
+   blocked side next to a moving one keeps the moving one's arrow.
+   -1 when the mouse is not at an edge. In the retail game the arrow keys
+   take part only with the debug byte 0x4e6cc8 cleared, which never
+   happens, so they do not scroll the map. */
+static int edge_scroll(Interface *interface, const World *world, int x, int y)
+{
+    int max_x = world->map.width * TILE_PIXELS - VIEW_WIDTH, max_y = world->map.height * TILE_PIXELS - VIEW_HEIGHT;
+    int vertical = -1;
+    if (y >= SCREEN_HEIGHT - 1) {
+        interface->view.scroll_y += SCROLL_STEP;
+        vertical = CURSOR_SCROLL_DOWN;
+        if (interface->view.scroll_y > max_y) {
+            interface->view.scroll_y = max_y;
+            vertical = CURSOR_END_DOWN;
+        }
+    } else if (y < 1) {
+        interface->view.scroll_y -= SCROLL_STEP;
+        vertical = CURSOR_SCROLL_UP;
+        if (interface->view.scroll_y < 0) {
+            interface->view.scroll_y = 0;
+            vertical = CURSOR_END_UP;
+        }
+    }
+    bool right = x >= SCREEN_WIDTH - 1 || (interface->dragging && x > VIEW_WIDTH);
+    if (right) {
+        interface->view.scroll_x += SCROLL_STEP;
+        if (interface->view.scroll_x <= max_x) {
+            if (vertical == CURSOR_SCROLL_DOWN) return CURSOR_SCROLL_DOWN_RIGHT;
+            if (vertical == CURSOR_SCROLL_UP) return CURSOR_SCROLL_UP_RIGHT;
+            return CURSOR_SCROLL_RIGHT;
+        }
+        interface->view.scroll_x = max_x;
+        if (vertical == CURSOR_END_DOWN) return CURSOR_END_DOWN_RIGHT;
+        if (vertical == CURSOR_END_UP) return CURSOR_END_UP_RIGHT;
+        if (vertical == CURSOR_SCROLL_UP || vertical == CURSOR_SCROLL_DOWN) return vertical;
+        return CURSOR_END_RIGHT;
+    }
+    if (x < 1) {
+        interface->view.scroll_x -= SCROLL_STEP;
+        if (interface->view.scroll_x >= 0) {
+            if (vertical == CURSOR_SCROLL_DOWN) return CURSOR_SCROLL_DOWN_LEFT;
+            if (vertical == CURSOR_SCROLL_UP) return CURSOR_SCROLL_UP_LEFT;
+            return CURSOR_SCROLL_LEFT;
+        }
+        interface->view.scroll_x = 0;
+        if (vertical == CURSOR_END_DOWN) return CURSOR_END_DOWN_LEFT;
+        if (vertical == CURSOR_END_UP) return CURSOR_END_UP_LEFT;
+        if (vertical == CURSOR_SCROLL_UP || vertical == CURSOR_SCROLL_DOWN) return vertical;
+        return CURSOR_END_LEFT;
+    }
+    return vertical;
+}
+
+/* 0x42be8d: on the build page the held Down arrow moves both icon columns
+   one icon down while more icons follow, the Up arrow one icon up; every
+   frame and silently. Left and right arrows do nothing in the retail
+   game. */
+static void arrow_keys_scroll_sidebar(Interface *interface, const World *world, const InputState *input)
+{
+    if (interface->sidebar_page != PAGE_BUILD) return;
+    int list[TYPE_COUNT];
+    int buildings = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
+    int units = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
+    if (input->key_down) {
+        if (interface->building_scroll + ICON_COLUMN_SIZE < buildings) interface->building_scroll++;
+        if (interface->unit_scroll + ICON_COLUMN_SIZE < units) interface->unit_scroll++;
+    } else if (input->key_up) {
+        if (interface->building_scroll > 0) interface->building_scroll--;
+        if (interface->unit_scroll > 0) interface->unit_scroll--;
+    }
+}
+
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
 {
     interface->frame++;
@@ -1176,13 +1247,8 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     interface->hover_x = x;
     interface->hover_y = y;
 
-    /* scrolling: arrows and the screen edges */
-    int dx = 0, dy = 0;
-    if (input->key_left || x <= 0) dx -= SCROLL_STEP;
-    if (input->key_right || x >= SCREEN_WIDTH - 1) dx += SCROLL_STEP;
-    if (input->key_up || y <= 0) dy -= SCROLL_STEP;
-    if (input->key_down || y >= SCREEN_HEIGHT - 1) dy += SCROLL_STEP;
-    if (dx != 0 || dy != 0) scroll_view(interface, world, dx, dy);
+    int scroll_cursor = edge_scroll(interface, world, x, y);
+    arrow_keys_scroll_sidebar(interface, world, input);
 
     handle_keys(interface, world, input);
 
@@ -1231,6 +1297,9 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
                                   && interface_placement_valid(world, interface->local_side, template_index, tile_x, tile_y);
     }
     choose_cursor(interface, world, input);
+    if (scroll_cursor >= 0 && interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->dragging) {
+        interface->cursor_id = scroll_cursor;
+    }
     /* the message log for the HUD */
     GameMessage message;
     while ((message = world_next_message(world)) != MESSAGE_NONE) {
