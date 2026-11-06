@@ -134,33 +134,63 @@ ObjectKind interface_object_at(const World *world, const MapView *view, int scre
 
 #define PLACEMENT_BLOCKING_MASK 0x13f8u
 
-bool interface_placement_valid(const World *world, int side, int template_index, int tile_x, int tile_y)
+uint16_t interface_placement_cells(const World *world, int side, int template_index, int tile_x, int tile_y, bool *valid)
 {
+    /* 0x40fda0 (buildings) / 0x4100b0 (concrete, its "any cell" mode):
+       first the whole mask must lie inside the map and near an own building
+       or own concrete (0x410410: within two tiles, row 0 never counts);
+       then each cell is free of units, buildings, crates and blooms
+       (0x13f8), buildable and not in row 0 - and for concrete not yet
+       slabbed. A building needs every cell, concrete any one of them: the
+       cells under units are simply left out when the slab is laid. */
     const BuildingTemplate *template = &world->data->templates.buildings[template_index];
+    bool concrete = template->kind == BUILDING_KIND_CONCRETE;
     uint32_t mask = building_placement_mask(template);
-    bool adjacent = false;
+    bool outside = false, near = false;
     for (int row = 0; row < 4; row++) {
         for (int column = 0; column < 4; column++) {
             if (!((mask >> (row * 4 + column)) & 1u)) continue;
             int cx = tile_x + column, cy = tile_y + row;
-            if (!map_contains(&world->map, cx, cy) || cy < 1) return false;
-            const MapCell *cell = map_cell((Map *)&world->map, cx, cy);
-            /* the placement cursor rule (0x40fda0), concrete included: no unit, building,
-               crate or bloom entry (0x13f8) and buildable ground */
-            if ((cell->flags & PLACEMENT_BLOCKING_MASK) || !(cell->flags & CELL_BUILD_ON)) return false;
-            for (int dy = -2; dy <= 2 && !adjacent; dy++) {
-                for (int dx = -2; dx <= 2 && !adjacent; dx++) {
-                    int nx = cx + dx, ny = cy + dy;
-                    if (!map_contains(&world->map, nx, ny)) continue;
-                    const MapCell *near = map_cell((Map *)&world->map, nx, ny);
-                    bool own_building = (near->flags & CELL_BUILDING) && (int)(near->flags & CELL_OCCUPANT_SIDE_MASK) == side;
-                    bool own_concrete = (near->flags & CELL_CONCRETE) && (int)((near->flags >> CELL_CONCRETE_SIDE_SHIFT) & 7) == side;
-                    if (own_building || own_concrete) adjacent = true;
+            if (!map_contains(&world->map, cx, cy)) {
+                outside = true;
+                continue;
+            }
+            for (int ny = cy - 2; ny <= cy + 2; ny++) {
+                for (int nx = cx - 2; nx <= cx + 2; nx++) {
+                    if (ny < 1 || !map_contains(&world->map, nx, ny)) continue;
+                    const MapCell *cell = map_cell((Map *)&world->map, nx, ny);
+                    if ((cell->flags & CELL_BUILDING) && (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK) == side) near = true;
+                    if ((cell->flags & CELL_CONCRETE) && (int)((cell->flags >> CELL_CONCRETE_SIDE_SHIFT) & 7) == side) near = true;
                 }
             }
         }
     }
-    return adjacent;
+    near = near && !outside;
+    uint16_t ok = 0;
+    bool all = true;
+    for (int row = 0; row < 4; row++) {
+        for (int column = 0; column < 4; column++) {
+            int bit = row * 4 + column;
+            if (!((mask >> bit) & 1u)) continue;
+            int cx = tile_x + column, cy = tile_y + row;
+            bool cell_ok = false;
+            if (near && cy >= 1 && map_contains(&world->map, cx, cy)) {
+                uint32_t flags = map_cell((Map *)&world->map, cx, cy)->flags;
+                cell_ok = !(flags & PLACEMENT_BLOCKING_MASK) && (flags & CELL_BUILD_ON) && !(concrete && (flags & CELL_CONCRETE));
+            }
+            if (cell_ok) ok |= (uint16_t)(1u << bit);
+            else all = false;
+        }
+    }
+    *valid = concrete ? ok != 0 : all;
+    return ok;
+}
+
+bool interface_placement_valid(const World *world, int side, int template_index, int tile_x, int tile_y)
+{
+    bool valid;
+    interface_placement_cells(world, side, template_index, tile_x, tile_y, &valid);
+    return valid;
 }
 
 /* ---- order helpers ---- */

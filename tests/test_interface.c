@@ -276,6 +276,37 @@ static void test_sidebar(void)
     free(data);
 }
 
+/* Placement with a unit in the area (0x40fda0 / 0x4100b0 / 0x43dc40): a
+   building is refused, a concrete slab is accepted and laid around the unit,
+   with that cell left bare. */
+static void test_placement_around_units(void)
+{
+    GameData *data = make_data();
+    enum { CONCRETE = 2 };
+    data->templates.building_count = 3;
+    BuildingTemplate *slab = &data->templates.buildings[CONCRETE];
+    *slab = data->templates.buildings[WINDTRAP];
+    slab->kind = BUILDING_KIND_CONCRETE;
+    slab->type_id = 1;
+    slab->power = 0;
+    World *world = make_world(data);
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    unit_spawn(world, 0, HARVESTER, 5, 3, 5, 3, 0, 0);    /* one cell of the 2 x 2 area at (4, 2) */
+    bool valid;
+    uint16_t cells = interface_placement_cells(world, 0, WINDTRAP, 4, 2, &valid);
+    EXPECT(!valid && cells == (0x0033 & ~(1u << 5)));      /* only the unit's cell is red */
+    cells = interface_placement_cells(world, 0, CONCRETE, 4, 2, &valid);
+    EXPECT(valid && cells == (0x0033 & ~(1u << 5)));
+    building_lay_concrete(world, 0, slab->solid_mask, 4, 2);
+    EXPECT((map_cell(&world->map, 4, 2)->flags & CELL_CONCRETE) && (map_cell(&world->map, 5, 2)->flags & CELL_CONCRETE));
+    EXPECT((map_cell(&world->map, 4, 3)->flags & CELL_CONCRETE) && !(map_cell(&world->map, 5, 3)->flags & CELL_CONCRETE));
+    /* the rest is slabbed now and the bare cell holds the unit: nothing left to lay */
+    cells = interface_placement_cells(world, 0, CONCRETE, 4, 2, &valid);
+    EXPECT(!valid && cells == 0);
+    free(world);
+    free(data);
+}
+
 /* Tooltips (0x4333a0): sidebar icons at once with name and price, the map
    and the buttons after the pointer rested 18 frames, hidden when it moves. */
 static void test_tooltips(void)
@@ -355,5 +386,6 @@ int main(void)
     test_selection_and_clicks();
     test_sidebar();
     test_tooltips();
+    test_placement_around_units();
     return 0;
 }

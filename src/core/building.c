@@ -144,7 +144,9 @@ void building_lay_concrete(World *world, int side, uint32_t mask, int x, int y)
             int cx = x + column, cy = y + row;
             if (!map_contains(&world->map, cx, cy)) continue;
             MapCell *cell = map_cell(&world->map, cx, cy);
-            if ((cell->flags & CONCRETE_FREE_MASK) || !(cell->flags & CELL_BUILD_ON) || (cell->flags & CELL_CONCRETE)) {
+            /* cells under units, buildings, crates or blooms are left out,
+               and so is row 0 of the map (0x43dd01) */
+            if ((cell->flags & CONCRETE_FREE_MASK) || !(cell->flags & CELL_BUILD_ON) || (cell->flags & CELL_CONCRETE) || cy == 0) {
                 continue;
             }
             cell->concrete_damage = 0;

@@ -253,18 +253,20 @@ void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const Wo
             const BuildingTemplate *template = &data->templates.buildings[template_index];
             int tile_x = (interface->hover_x + interface->view.scroll_x) / TILE_PIXELS;
             int tile_y = (interface->hover_y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+            /* each cell shows its own fitness (0x410039): green on bare
+               ground, the concrete mark on own slab, red where it cannot go */
             uint32_t mask = building_placement_mask(template);
+            bool valid;
+            uint16_t ok = interface_placement_cells(world, interface->local_side, template_index, tile_x, tile_y, &valid);
             for (int row = 0; row < 4; row++) {
                 for (int column = 0; column < 4; column++) {
                     if (!((mask >> (row * 4 + column)) & 1u)) continue;
                     int cx = tile_x + column, cy = tile_y + row;
                     int sprite = data->sprite_index.placement_blocked;
-                    if (map_contains(&world->map, cx, cy)) {
+                    if ((ok >> (row * 4 + column)) & 1u) {
                         const MapCell *cell = &world->map.cells[cy * world->map.width + cx];
-                        bool free = (cell->flags & 0x13f8u) == 0 && (cell->flags & CELL_BUILD_ON);
-                        if (free) sprite = (cell->flags & CELL_CONCRETE) ? data->sprite_index.placement_concrete : data->sprite_index.placement_ok;
+                        sprite = (cell->flags & CELL_CONCRETE) ? data->sprite_index.placement_concrete : data->sprite_index.placement_ok;
                     }
-                    if (!interface->placement_valid) sprite = data->sprite_index.placement_blocked;
                     blit_sprite(buffer, &VIEW_CLIP, data, sprite,
                                 cx * TILE_PIXELS - interface->view.scroll_x, cy * TILE_PIXELS - interface->view.scroll_y + VIEW_TOP);
                 }

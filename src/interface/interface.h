@@ -116,9 +116,14 @@ ObjectKind interface_object_at(const World *world, const MapView *view, int scre
 int interface_buildable_buildings(const World *world, int side, int *types, int capacity);
 int interface_buildable_units(const World *world, int side, int *templates, int capacity);
 
-/* Placement validity of the pending building at a tile (0x40fda0): every
-   footprint cell free, build-on, inside the map and adjacent to an own
-   building or concrete within the 5 x 5 neighbourhood. */
+/* Placement of a building template at a tile (0x40fda0, concrete 0x4100b0):
+   returns the mask cells (bit row * 4 + column) that are fit to build on -
+   inside the map, near an own building or own concrete, free of 0x13f8,
+   buildable, not in row 0, and for concrete not slabbed yet - and sets
+   *valid: every cell for a building, any cell for concrete. */
+uint16_t interface_placement_cells(const World *world, int side, int template_index, int tile_x, int tile_y, bool *valid);
+
+/* The *valid result of interface_placement_cells. */
 bool interface_placement_valid(const World *world, int side, int template_index, int tile_x, int tile_y);
 
 #endif

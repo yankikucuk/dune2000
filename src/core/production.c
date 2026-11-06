@@ -285,10 +285,10 @@ bool production_place_building(World *world, Side *side, int type_id, int x, int
         building_lay_concrete(world, side->index, template->solid_mask, x, y);
         world_sound_at(world, SOUND_BUILD_CONCRETE, x, y);    /* S_BUILDCONC, 0x44020a */
     } else {
-        if (!building_footprint_free(world, template_index, x, y)) {
-            world_announce(world, side->index, MESSAGE_CANT_BUILD);
-            return false;
-        }
+        /* order 38 (0x440220): a footprint that filled up in the meantime
+           leaves the finished building waiting, silently; "can't build" is
+           the interface's answer to an invalid click (0x42cce2) */
+        if (!building_footprint_free(world, template_index, x, y)) return false;
         if (building_spawn(world, side->index, template_index, x, y, false, false, false) == NO_OBJECT) return false;
         /* the place order plays S_BUILDUP for the local side (0x440260) */
         if (side->index == world->local_side) world_sound_at(world, SOUND_BUILD_UP, x, y);
