@@ -28,10 +28,11 @@ the port does not have, the substitution is explicit:
   `colours.uib` at fixed entries 1..63 and a median-cut reduction of the
   pictures of the open pages in the rest, rebuilt whenever a page opens
   or closes. Pages opened over a running game use the in-game palette.
-- **Movies.** No VQA player exists yet. A `MOVIE` widget shows a black
-  box for one frame and then runs its commands, so the page flow
-  (intro, house choice, briefing films, mission end) continues exactly
-  along the scripts' navigation.
+- **Movies.** A `MOVIE` widget asks the application to play its film
+  (`src/data/vqa.c`, the block commands of `0x488c20`) and runs its
+  commands when the film ends or is skipped. Films are shown in full
+  colour outside the 8-bit frame buffer; without the file the page goes
+  on at once.
 - **Animations without a mode.** The main menu's logo and eye strips
   carry no `GetValueECInit`; the original's default mode is not
   recorded. They cycle forward.

@@ -16,6 +16,7 @@
 #include "data/map_file.h"
 #include "data/mission_file.h"
 #include "data/ui_resource.h"
+#include "data/vqa.h"
 #include "interface/hud.h"
 #include "interface/interface.h"
 #include "interface/menu.h"
@@ -48,6 +49,7 @@ typedef struct Options {
     const char *mission_path;         /* a .MIS file for a single mission */
     const char *missions_directory;   /* the CD's MISSIONS directory for --campaign */
     const char *music_directory;      /* the CD's MUSIC directory (the .aud tracks) */
+    const char *movies_directory;     /* the CD's MOVIES directory (the .vqa films) */
     char campaign_house;              /* 'A', 'H', 'O' or 0 */
     int mission_number;               /* 1..9 */
     const char *save_path;            /* F5 writes it, F8 reads it */
@@ -64,7 +66,7 @@ static void print_usage(void)
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
             "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU]]\n"
-            "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC directory>]   (the menus)\n");
+            "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
 static bool parse_options(int argc, char **argv, Options *options)
@@ -91,6 +93,8 @@ static bool parse_options(int argc, char **argv, Options *options)
         } else if (strcmp(argv[i], "--mission") == 0 && has_value) {
             options->mission_path = argv[++i];
             mission_given = true;
+        } else if (strcmp(argv[i], "--movies") == 0 && has_value) {
+            options->movies_directory = argv[++i];
         } else if (strcmp(argv[i], "--music") == 0 && has_value) {
             options->music_directory = argv[++i];
         } else if (strcmp(argv[i], "--missions") == 0 && has_value) {
@@ -175,6 +179,24 @@ static void discover_directories(Options *options)
             if (directory_exists(music)) options->music_directory = music;
         }
     }
+    /* movies: the CD's MOVIES directory (RESOURCE.CFG: data\movies\ on the CD) */
+    if (options->movies_directory == NULL) {
+        static char movies[1024];
+        const char *env = getenv("DUNE2000_MOVIES");
+        const char *candidates[6][2] = {
+            {env, ""},
+            {options->missions_directory, "/../MOVIES"},
+            {options->data_directory, "/movies"},
+            {options->data_directory, "/../MOVIES"},
+            {base, "MOVIES"},
+            {pref, "MOVIES"},
+        };
+        for (int i = 0; i < 6 && options->movies_directory == NULL; i++) {
+            if (candidates[i][0] == NULL || candidates[i][0][0] == 0) continue;
+            snprintf(movies, sizeof movies, "%s%s", candidates[i][0], candidates[i][1]);
+            if (directory_exists(movies)) options->movies_directory = movies;
+        }
+    }
 }
 
 /* Everything a session owns: the tables, the interface assets, the current mission and the simulation. */
@@ -196,6 +218,10 @@ typedef struct Session {
     Audio audio;
     MenuSystem menu;
     SkirmishOptions skirmish;  /* the game-setup options of a skirmish (3.1 step 4) */
+    VqaMovie movie;            /* the film a MOVIE widget asked for */
+    bool movie_playing;
+    unsigned movie_start_ms;
+    int movie_frames_shown;
     bool in_game;              /* a world is running (the menus may sit above it) */
     GameClock clock;
     char house;                /* campaign house letter or 0 for skirmish */
@@ -211,6 +237,7 @@ static int house_index(char house)
 }
 
 static void use_palette(Session *session, const Palette *palette);
+static void start_movie(Session *session, const char *stem);
 
 /* Resolve a campaign mission by stem: "<MISSIONS>/_<STEM>.MIS" (or without the underscore) and "<MISSIONS>/<STEM>.MAP". */
 static bool campaign_paths_for_stem(const Options *options, const char *stem, Session *session)
@@ -794,6 +821,9 @@ static bool handle_requests(Session *session, bool *quit)
             break;
         case MENU_REQUEST_RESUME:
             break;
+        case MENU_REQUEST_MOVIE:
+            start_movie(session, request->text);
+            break;
         case MENU_REQUEST_MUSIC:
             audio_set_music_rotation(&session->audio, -1);    /* menu tracks loop */
             audio_play_music(&session->audio, request->text);
@@ -810,6 +840,83 @@ static bool handle_requests(Session *session, bool *quit)
     return true;
 }
 
+/* ---- movies (PlayMovie 0x4421c0) ---- */
+
+/* Open <MOVIES>/<stem>.vqa; without the file the page goes on at once. */
+static void start_movie(Session *session, const char *stem)
+{
+    const char *directory = session->options->movies_directory;
+    char name[64], path[1200];
+    snprintf(name, sizeof name, "%s.vqa", stem);
+    if (stem[0] == 0 || directory == NULL || !file_find_nocase(directory, name, path, sizeof path) ||
+        !vqa_open(path, &session->movie)) {
+        menu_movie_finished(&session->menu);
+        return;
+    }
+    audio_play_music(&session->audio, "");     /* the film brings its own sound */
+    session->movie_playing = true;
+    session->movie_start_ms = platform_ticks_ms();
+    session->movie_frames_shown = 0;
+}
+
+static void stop_movie(Session *session)
+{
+    vqa_close(&session->movie);
+    session->movie_playing = false;
+    menu_movie_finished(&session->menu);
+}
+
+/* One frame of the loop while a film plays: decode the frames that are due at
+   the film's rate, queue their sound, show the latest picture. Escape, Enter
+   or a click skips (the skip flag 0x79403b). */
+static void play_movie(Session *session, Platform *platform, const InputState *input, bool sound)
+{
+    if (input->pressed[KEY_ESCAPE] || input->pressed[KEY_RETURN] || input->left_pressed) {
+        stop_movie(session);
+        return;
+    }
+    VqaMovie *movie = &session->movie;
+    int due = (int)((platform_ticks_ms() - session->movie_start_ms) * (unsigned)movie->fps / 1000u) + 1;
+    static int16_t stereo[2 * 8192];
+    while (session->movie_frames_shown < due) {
+        if (!vqa_next_frame(movie)) {
+            stop_movie(session);
+            return;
+        }
+        session->movie_frames_shown++;
+        if (sound && movie->audio_samples > 0) {
+            int count = movie->audio_samples < 8192 ? movie->audio_samples : 8192;
+            for (int i = 0; i < count; i++) stereo[i * 2] = stereo[i * 2 + 1] = movie->audio[i];
+            platform_audio_push(platform, stereo, count);
+        }
+    }
+    platform_present_rgb15(platform, movie->pixels, movie->width, movie->height);
+}
+
+/* Start-up (main 0x432650): the introduction MVE_INTRO1 on the first run (it
+   leads to the house choice), the title film MVE_INTRO3 afterwards; both end
+   at the main menu. The first run is remembered next to the saved games. */
+static void open_start_pages(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    if (session->options->movies_directory == NULL) {
+        menu_open(menu, "MAINMENU");
+        return;
+    }
+    char marker[1100];
+    snprintf(marker, sizeof marker, "%s/IntroSeen", session->save_directory);
+    FILE *seen = fopen(marker, "rb");
+    if (seen != NULL) {
+        fclose(seen);
+        menu_open(menu, "MVE_INTRO3");
+        return;
+    }
+    ensure_save_directory(session);
+    FILE *mark = fopen(marker, "wb");
+    if (mark != NULL) fclose(mark);
+    menu_open(menu, "MVE_INTRO1");
+}
+
 static int run_game(Session *session)
 {
     const Options *options = session->options;
@@ -824,7 +931,7 @@ static int run_game(Session *session)
         audio_set_music_rotation(&session->audio, session->house ? house_index(session->house) : -1);
         audio_play_music(&session->audio, mission_music(session));
     }
-    else menu_open(menu, "MAINMENU");
+    else open_start_pages(session);
     refresh_save_slots(session);
     InputState input = {0};
     unsigned second_start = platform_ticks_ms();
@@ -838,6 +945,10 @@ static int run_game(Session *session)
         frame_start = platform_ticks_ms();
         platform_poll(platform, &input);
         unsigned now = platform_ticks_ms();
+        if (session->movie_playing) {
+            play_movie(session, platform, &input, sound);
+            continue;
+        }
         bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;
         if (menus_open) {
             menu_update(menu, &input, now);

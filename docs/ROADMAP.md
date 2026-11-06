@@ -71,11 +71,14 @@ platforms and passing tests.
     skirmish page, the score page with the 11.6 formulas and `hs.dat`
     high scores, the globe with the 27 region outlines, the skirmish
     set-up from the practice mission (start flags, MCV, TECHPOS starting
-    units, option overrides, computer sides). Left: a VQA
-    movie player for the `MOVIE` widget (the CD image used here ships no
-    `.VQA` files), the jukebox, the credits scroller.
-13. **macOS bundle** (done): `Dune 2000.app` with the icon, SDL3 in
+    units, option overrides, computer sides). Left: the jukebox and the credits scroller.
+13. **Movies and music** (done): the VQA reader (LCW, hicolor 4 x 2 /
+    4 x 4 codebooks with VQFL replacements, the 0x488c20 block commands,
+    IMA sound), full-colour playback with skip, the intro films at
+    start-up, music from the CD's MUSIC directory with the campaign
+    rotation.
+14. **macOS bundle** (done): `Dune 2000.app` with the icon, SDL3 in
     Contents/Frameworks, the data in Contents/Resources, data discovery
     and per-user saves (`packaging/macos/`). Windows and Linux packaging
     later.
-14. Network play (deferred).
+15. Network play (deferred).

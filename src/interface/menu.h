@@ -99,6 +99,7 @@ typedef struct MenuWidget {
     int direction;
     unsigned frame_time_ms;
     bool finished;               /* movies: their commands run once */
+    bool movie_requested;        /* movies: the application is playing it */
 } MenuWidget;
 
 typedef struct MenuPage {
@@ -138,7 +139,8 @@ typedef enum MenuRequestType {
     MENU_REQUEST_RESUME,               /* the in-game menu closed */
     MENU_REQUEST_MUSIC,                /* text = stem */
     MENU_REQUEST_SAMPLE,               /* text = samples.uib key */
-    MENU_REQUEST_LANGUAGE
+    MENU_REQUEST_LANGUAGE,
+    MENU_REQUEST_MOVIE                 /* text = movie file stem (text.uib value of the MOVIE widget), "" none */
 } MenuRequestType;
 
 typedef struct MenuRequest {
@@ -217,6 +219,10 @@ bool menu_is_open(const MenuSystem *menu, const char *name);
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms);
 /* Draw every page from the bottom up (0x424630). `over_game` pages leave the background alone. */
 void menu_draw(MenuSystem *menu, Framebuffer *buffer);
+
+/* The movie asked for by MENU_REQUEST_MOVIE ended or was skipped: the MOVIE
+   widget's commands run (CMovie 0x475c70 then the page's navigation). */
+void menu_movie_finished(MenuSystem *menu);
 
 /* Requests raised since the last call; returns the count and clears the queue. */
 int menu_take_requests(MenuSystem *menu, MenuRequest *out, int capacity);

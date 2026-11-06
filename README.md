@@ -49,11 +49,13 @@ cmake --build --preset default
 cp -R "build/Dune 2000.app" ~/Applications/
 ```
 
-The original music is streamed from the CD's `MUSIC` directory (the
-installer never copies it). Pass `--music <MUSIC directory>`, set
-`DUNE2000_MUSIC`, configure with `-DDUNE2000_MUSIC_DIR=...` to bundle it, or
-put it next to `MISSIONS`; without it the game is silent apart from effects
-and voices.
+The original music and films are read from the CD's `MUSIC` and `MOVIES`
+directories (the installer never copies them). They are found next to
+`MISSIONS`, through `--music` / `--movies`, `DUNE2000_MUSIC` /
+`DUNE2000_MOVIES`, or bundled with `-DDUNE2000_MUSIC_DIR=...` and
+`-DDUNE2000_MOVIES_DIR=...`. Films play in full colour; Escape, Enter or a
+click skips one. The first start shows the introduction, later starts the
+short title film.
 
 Without the configure options the application looks for `Data` and
 `MISSIONS` in `DUNE2000_DATA` / `DUNE2000_MISSIONS`, next to its own

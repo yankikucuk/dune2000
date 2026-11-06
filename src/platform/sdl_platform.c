@@ -180,6 +180,30 @@ void platform_sleep_ms(unsigned milliseconds)
     SDL_Delay(milliseconds);
 }
 
+void platform_present_rgb15(Platform *platform, const uint16_t *pixels, int width, int height)
+{
+    void *target;
+    int pitch;
+    if (!SDL_LockTexture(platform->texture, NULL, &target, &pitch)) return;
+    int left = (SCREEN_WIDTH - width) / 2, top = (SCREEN_HEIGHT - height) / 2;
+    for (int y = 0; y < SCREEN_HEIGHT; y++) {
+        uint8_t *row = (uint8_t *)target + y * pitch;
+        for (int x = 0; x < SCREEN_WIDTH; x++) {
+            int sx = x - left, sy = y - top;
+            uint16_t value = (sx >= 0 && sy >= 0 && sx < width && sy < height) ? pixels[sy * width + sx] : 0;
+            int red = (value >> 10) & 31, green = (value >> 5) & 31, blue = value & 31;
+            row[x * 4] = (uint8_t)((red << 3) | (red >> 2));
+            row[x * 4 + 1] = (uint8_t)((green << 3) | (green >> 2));
+            row[x * 4 + 2] = (uint8_t)((blue << 3) | (blue >> 2));
+            row[x * 4 + 3] = 255;
+        }
+    }
+    SDL_UnlockTexture(platform->texture);
+    SDL_RenderClear(platform->renderer);
+    SDL_RenderTexture(platform->renderer, platform->texture, NULL, NULL);
+    SDL_RenderPresent(platform->renderer);
+}
+
 unsigned platform_ticks_ms(void)
 {
     return (unsigned)SDL_GetTicks();

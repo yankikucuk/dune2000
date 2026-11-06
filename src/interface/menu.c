@@ -1056,6 +1056,31 @@ static void main_menu_animations(MenuSystem *menu, MenuPage *page)
     }
 }
 
+/* The file of a MOVIE widget: text.uib maps its name to the stem; mve_lost
+   takes the player's house letter (CMovie 0x475ab0). */
+static const char *movie_stem(MenuSystem *menu, const char *name)
+{
+    char key[MENU_NAME_LENGTH];
+    if (strcmp(name, "mve_lost") == 0) snprintf(key, sizeof key, "mve_lost%c", "AHO"[menu_get_int(menu, "gSideId") % 3]);
+    else snprintf(key, sizeof key, "%s", name);
+    int id = menu_text_id(menu, key);
+    return id >= 0 ? menu_text(menu, id) : "";
+}
+
+void menu_movie_finished(MenuSystem *menu)
+{
+    MenuPage *page = menu_top(menu);
+    if (page == NULL) return;
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *widget = &page->widgets[i];
+        if (widget->type == WIDGET_MOVIE && !widget->finished) {
+            widget->finished = true;
+            menu_execute(menu, page, widget, false);
+            return;
+        }
+    }
+}
+
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
 {
     menu->now_ms = now_ms;
@@ -1065,12 +1090,14 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     MenuPage *page = menu_top(menu);
     if (page == NULL) return;
     if (menu->page_count > 0) main_menu_animations(menu, menu->pages[0]);
-    /* movies have no player: their commands run as soon as the page shows (ADR 0004) */
+    /* a movie page asks the application to play its film and waits for it */
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
         if (widget->type == WIDGET_MOVIE && !widget->finished) {
-            widget->finished = true;
-            menu_execute(menu, page, widget, false);
+            if (!widget->movie_requested) {
+                widget->movie_requested = true;
+                menu_request(menu, MENU_REQUEST_MOVIE, movie_stem(menu, widget->name), 0);
+            }
             return;
         }
         (void)0;

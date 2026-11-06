@@ -41,6 +41,10 @@ void platform_poll(Platform *platform, InputState *input);
 /* Convert the frame buffer through the palette and present it. */
 void platform_present(Platform *platform, const Framebuffer *buffer, const Palette *palette);
 
+/* Present a full-colour picture (a movie frame): 15-bit pixels 0RRRRRGGGGGBBBBB,
+   width x height at most the screen size, centred. */
+void platform_present_rgb15(Platform *platform, const uint16_t *pixels, int width, int height);
+
 /* Open the 22,050 Hz stereo 16-bit output; false when no device exists (the game stays silent). */
 bool platform_audio_open(Platform *platform);
 
