@@ -113,6 +113,12 @@ void framebuffer_blit_image(Framebuffer *buffer, const ClipRect *clip, const str
 /* Write one pixel of the 8-bit palette in the current mode. */
 void framebuffer_put(Framebuffer *buffer, int x, int y, uint8_t colour);
 
+/* The sonic wave (bullet flag 0x800): the size x size square at (x, y)
+   shows the frame under it magnified 1.5 times inside a circle (the
+   offsets of 0x4124b0, the copy of SetLensImage 0x412570), drawn back as
+   the bullet sprite would be. */
+void framebuffer_blit_lens(Framebuffer *buffer, const ClipRect *clip, int x, int y, int size, const uint8_t half[256]);
+
 /* The final copy's screen shake (0x417920): the whole frame moves by `rows`
    (positive down), the uncovered rows turn black. */
 void framebuffer_shift_rows(Framebuffer *buffer, int rows);

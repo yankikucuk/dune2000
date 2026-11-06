@@ -10,6 +10,7 @@
 #include "core/side.h"
 #include "core/sound.h"
 #include "core/specials.h"
+#include "core/particles.h"
 #include "core/trig.h"
 #include "data/game_data.h"
 #include "data/mission_file.h"
@@ -67,6 +68,7 @@ typedef struct World {
     uint32_t reveal_counter;          /* 0x540bac, selects the eighth of units revealed per tick */
     int screen_shake;                 /* 0x510440: ticks the screen still shakes (10 when a building with +0x08 dies) */
     int shake_offset;                 /* 0x51043c: rows the frame is shifted by this tick, -2..2 */
+    ParticleList particles;           /* the sandworm's sand specks (0x6b2460) */
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
     bool worms_option;                /* 0x6b2378 */
     Opponent opponents[SIDE_COUNT];

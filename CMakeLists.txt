@@ -22,6 +22,7 @@ add_library(dune2000_core STATIC
   src/core/credits.c
   src/core/shroud.c
   src/core/radar.c
+  src/core/particles.c
   src/core/specials.c
   src/core/explosion.c
   src/core/bullet.c

@@ -109,6 +109,7 @@ platforms and passing tests.
     firing geometry, building guard and destruction, unit deaths and
     damage, special units and carriers, the whole harvester cycle
     (search, docking, unloading, leaving, refinery choice) checked
-    against the disassembly. Not reproduced yet: the sonic lens, the
-    worm's sand particles and the joint Y-sorting of units and buildings.
+    against the disassembly, then the sonic wave's lens, the worm's sand
+    particles and the joint display list of buildings and ground units
+    (sorted by screen y, infantry under vehicles first).
 20. Network play (deferred).

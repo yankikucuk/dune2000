@@ -347,6 +347,7 @@ void world_tick(World *world)
         credits_update_capacity(side, &world->data->templates);
     }
     units_reveal_shroud(world);
+    particles_tick(&world->particles);    /* 0x445770 */
     /* 0x42e500: while the shake runs the frame moves by rand % 5 - 2 rows */
     if (world->screen_shake > 0) {
         world->screen_shake--;

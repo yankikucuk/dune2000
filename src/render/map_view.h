@@ -28,10 +28,14 @@ void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *ma
 void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *map,
                           const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
 
-/* Draw the buildings (foundations 0x40f540 and the display list of 4.8):
-   base image, animation frame or damaged frame, build-up frames. */
-void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const World *world,
-                             const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
+/* The ground layer of the view hub (0x410480 .. 0x41051f and the display
+   list of BlitVehicles): infantry under vehicles (0x4126d0), the building
+   foundations (0x40f540), the sand specks (0x4457d0), then the buildings
+   and ground units sorted together by their screen y (AddToDisplayList
+   0x412260). `tiles` is the tileset shown, for the specks' colours. */
+void map_view_draw_ground(Framebuffer *buffer, const MapView *view, const World *world,
+                          const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
+                          const Resource *tiles);
 
 /* Draw one unit layer of every side (BlitVehicles 0x410600, air pass
    0x411da0): 0 the ground units, 1 the aircraft shadows, carried units and

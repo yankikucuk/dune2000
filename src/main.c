@@ -536,11 +536,11 @@ static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cu
     const Resource *tiles = buffer->true_colour && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset;
     framebuffer_clear(buffer, 0);
     map_view_draw_tiles(buffer, view, &session->world.map, tiles, true);
-    map_view_draw_buildings(buffer, view, &session->world, sprites, &session->data.sprite_index, &session->shade);
+
     /* BlitVehicles order (0x410600 .. 0x411d8e): ground units, low explosions,
        aircraft, high explosions; then the bullets (0x40f850) */
     const SpriteIndex *sprite_index = &session->data.sprite_index;
-    map_view_draw_units(buffer, view, &session->world, sprites, sprite_index, &session->shade, 0);
+    map_view_draw_ground(buffer, view, &session->world, sprites, sprite_index, &session->shade, tiles);
     map_view_draw_explosions(buffer, view, &session->world, sprites, sprite_index, &session->shade, false);
     map_view_draw_units(buffer, view, &session->world, sprites, sprite_index, &session->shade, 1);
     map_view_draw_explosions(buffer, view, &session->world, sprites, sprite_index, &session->shade, true);
@@ -602,7 +602,18 @@ static int run_dump(Session *session, const char *path)
                 explosions += session->world.sides[s].lists[OBJECT_EXPLOSION].count;
                 bullets += session->world.sides[s].lists[OBJECT_BULLET].count;
             }
-            fprintf(stderr, "dump: %d explosions, %d bullets\n", explosions, bullets);
+            int worms = 0, hunting = 0;
+            for (int s = 0; s < SIDE_COUNT; s++) {
+                const Side *side = &session->world.sides[s];
+                for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+                    const Unit *unit = &side_object_const(side, i)->as.unit;
+                    if (session->data.templates.units[unit->template_index].special_kind != KIND_SANDWORM) continue;
+                    worms++;
+                    hunting += unit->state == UNIT_STATE_WORM_HUNT;
+                }
+            }
+            fprintf(stderr, "dump: %d explosions, %d bullets, %d sand specks, %d worms (%d hunting)\n", explosions, bullets,
+                    session->world.particles.count, worms, hunting);
             /* centre the view on the first explosion over explored ground */
             bool centred = false;
             for (int s = 0; s < SIDE_COUNT && !centred; s++) {

@@ -172,12 +172,16 @@ static void test_sandworm_and_thumper(void)
     uint16_t tank = unit_spawn(world, 0, TANK, 20, 20, 20, 20, 0, 0);
     Unit *worm_unit = &side_object(&world->sides[7], worm)->as.unit;
     EXPECT(worm_unit->state == UNIT_STATE_WORM_SLEEP && (worm_unit->flags & UNIT_NOT_DRAWN));
-    int ticks = 0;
+    int ticks = 0, most_specks = 0;
     while (ticks < 4000 && world->sides[0].lists[OBJECT_UNIT].count > 0) {
         world_tick(world);
         ticks++;
+        if (world->particles.count > most_specks) most_specks = world->particles.count;
     }
     EXPECT(world->sides[0].lists[OBJECT_UNIT].count == 0 && ticks < 4000);    /* the vehicle on sand was eaten */
+    EXPECT(most_specks > 0);    /* the hunting worm threw up sand (0x4459b0) */
+    run(world, 200);
+    EXPECT(world->particles.count < PARTICLE_COUNT);
     EXPECT(worm_unit->cargo == 1 && world->sides[0].units_lost == 1);
     (void)tank;
     /* a thumper on sand attracts the worm ahead of a vehicle */

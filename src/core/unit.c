@@ -1580,6 +1580,11 @@ static void state_worm_hunt(World *world, Side *side, GameObject *object)
             unit->destination_y = (uint8_t)y;
         }
     }
+    /* sand thrown up while the worm moves (0x483004): when it has no step or
+       less than two half steps are left */
+    if (unit->half_step == 0 || unit->steps_left < unit->half_step * 2) {
+        particles_spawn_sand(&world->particles, &world->rng, &world->map, unit->x >> 16, unit->y >> 16);
+    }
     if ((rng_next(&world->rng) % 80) == 0) {
         /* a worm sign; seen by the player it says WORMSIGN and plays the
            sign's sound unless that is already playing (0x4830c0) */

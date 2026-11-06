@@ -69,3 +69,7 @@ add_executable(test_real_data test_real_data.c)
 target_link_libraries(test_real_data PRIVATE dune2000_core)
 add_test(NAME real_data COMMAND test_real_data)
 set_tests_properties(real_data PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(test_render test_render.c)
+target_link_libraries(test_render PRIVATE dune2000_core)
+add_test(NAME render COMMAND test_render)

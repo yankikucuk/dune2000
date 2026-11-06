@@ -4,6 +4,7 @@
 #include "data/resource.h"
 
 #include <stdbool.h>
+#include <math.h>
 #include <string.h>
 
 /* Every 8-bit write goes through here: the index in 8-bit mode, its colour in 16-bit mode. */
@@ -487,5 +488,53 @@ void framebuffer_shift_rows(Framebuffer *buffer, int rows)
         memmove(buffer->rgb, buffer->rgb + up * SCREEN_WIDTH, (size_t)count * SCREEN_WIDTH * sizeof(uint16_t));
         memset(buffer->pixels + count * SCREEN_WIDTH, 0, (size_t)up * SCREEN_WIDTH);
         memset(buffer->rgb + count * SCREEN_WIDTH, 0, (size_t)up * SCREEN_WIDTH * sizeof(uint16_t));
+    }
+}
+
+/* ---- the sonic wave's lens (BuildLensOffsets 0x4124b0, SetLensImage 0x412570) ---- */
+
+void framebuffer_blit_lens(Framebuffer *buffer, const ClipRect *clip, int x, int y, int size, const uint8_t half[256])
+{
+    enum { LENS_MAX = 16 };
+    if (size <= 0 || size > LENS_MAX) return;
+    /* the lens must lie wholly on the frame, as SetLensImage requires */
+    if (x < 0 || y < 0 || x + size > SCREEN_WIDTH || y + size > SCREEN_HEIGHT) return;
+    /* source offsets: inside the circle of radius size / 2 a pixel reads
+       centre + trunc(offset * 2 / 3), a 1.5 times magnification; outside it
+       reads itself */
+    int centre = size / 2;
+    uint16_t samples15[LENS_MAX * LENS_MAX];
+    uint8_t samples8[LENS_MAX * LENS_MAX];
+    for (int row = 0; row < size; row++) {
+        for (int column = 0; column < size; column++) {
+            int dx = column - centre, dy = row - centre;
+            int source_x = column, source_y = row;
+            if (sqrt((double)(dx * dx + dy * dy)) <= (double)centre) {
+                source_x = centre - (int)((double)dx * (-2.0 / 3.0));
+                source_y = centre - (int)((double)dy * (-2.0 / 3.0));
+            }
+            int offset = (y + source_y) * SCREEN_WIDTH + x + source_x;
+            samples15[row * size + column] = buffer->rgb[offset];
+            samples8[row * size + column] = buffer->pixels[offset];
+        }
+    }
+    /* the lens image is then drawn as the bullet's sprite: transparent 0
+       (or the 5:5:5 key), the shadow index 1 halving the destination */
+    for (int row = 0; row < size; row++) {
+        int screen_y = y + row;
+        if (screen_y < clip->top || screen_y >= clip->bottom) continue;
+        for (int column = 0; column < size; column++) {
+            int screen_x = x + column;
+            if (screen_x < clip->left || screen_x >= clip->right) continue;
+            int offset = screen_y * SCREEN_WIDTH + screen_x;
+            if (buffer->true_colour) {
+                uint16_t value = samples15[row * size + column];
+                if (!is_key15(value)) buffer->rgb[offset] = value;
+            } else {
+                uint8_t value = samples8[row * size + column];
+                if (value == 0) continue;
+                buffer->pixels[offset] = value == 1 ? half[buffer->pixels[offset]] : value;
+            }
+        }
     }
 }

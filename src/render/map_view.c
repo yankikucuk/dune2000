@@ -183,103 +183,115 @@ static int fixed_to_int(int32_t value)
     return (value + (value < 0 ? 0xffff : 0)) >> 16;
 }
 
+/* One unit in one layer of BlitVehicles / the air pass: layer 0 the
+   ground units (display list), 1 the aircraft shadows, carried units and
+   aircraft below 20 px, 2 the aircraft from 20 px up (0x411da0 with 0 / 1). */
+static void draw_unit(Framebuffer *buffer, const ClipRect *clip, const MapView *view, const World *world,
+                      const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
+                      const SideColours *remap, int s, uint16_t i, int layer)
+{
+    const Templates *templates = &world->data->templates;
+    const Side *side = &world->sides[s];
+    const Unit *unit = &side_object_const(side, i)->as.unit;
+    if (unit->flags & UNIT_NOT_DRAWN) return;
+    bool air = (unit->flags & UNIT_AIR) != 0;
+    bool carried = (unit->flags & UNIT_CARRIED) != 0;
+    bool high = unit->altitude >= EXPLOSION_HIGH_LAYER;
+    bool shadow_only = false;
+    if (layer == 0) {
+        if (air || carried) return;
+    } else if (layer == 1) {
+        if (!air && !carried) return;
+        if (air && high) shadow_only = true;
+    } else {
+        if (!air || !high) return;
+    }
+    /* no shroud test here: like the display list (0x412260) and the air
+       pass (0x411da0) every unit is drawn and the shroud pass afterwards
+       hides or darkens it */
+    const UnitTemplate *template = &templates->units[unit->template_index];
+    int element = template->body_element;
+    if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) return;
+    int screen_x = (unit->x >> 16) - view->scroll_x;
+    int ground_y = (unit->y >> 16) - view->scroll_y + VIEW_TOP;
+    int screen_y = ground_y - (unit->altitude >> 16);
+    if (template->special_kind == KIND_HARVESTER && unit->animation_frame != 0) {
+        /* docking, unloading and leaving a refinery: the EX_HARV explosion
+           frame replaces the vehicle sprite (0x410a4c) */
+        int harvest = templates->special_ids[SPECIAL_ID_EX_HARV];
+        int frame = unit->animation_frame < EXPLOSION_FRAMES ? unit->animation_frame : EXPLOSION_FRAMES - 1;
+        if (harvest < MAX_EXPLOSION_TEMPLATES) {
+            blit_sprite(buffer, clip, sprites, index->explosion[harvest][frame], screen_x, screen_y, remap);
+        }
+        return;
+    }
+    int rotation = unit->animation_id >= ANIMATION_DEATH_FIRST
+                 ? unit->animation_id - ANIMATION_DEATH_FIRST : template->facing_frame[unit->facing & 31];
+    int row = unit->animation_frame;
+    if (row >= templates->unit_frames[element]) {
+        row = templates->unit_frames[element] > 0 ? templates->unit_frames[element] - 1 : 0;
+    }
+    if (rotation >= templates->unit_rotations[element]) rotation = 0;
+    int body = index->unit[element][row][rotation];
+    if (layer == 1 && air && !(unit->flags & UNIT_DEATH_HAND_FLIGHT)) {
+        /* the ground shadow of an aircraft (0x41c7a0), without altitude */
+        if (body != SPRITE_NONE && (size_t)body < sprites->count) {
+            const ResourceImage *image = &sprites->images[body];
+            framebuffer_blit_shadow(buffer, clip, image, screen_x - image->hot_spot_x, ground_y - image->hot_spot_y, shade->half);
+        }
+    }
+    if (layer == 1 && (unit->flags & UNIT_SINGLE_DELIVERY) && (unit->flags & UNIT_DELIVERY_FLIGHT)
+        && unit->ticks_stationary < DELIVERY_SLOTS) {
+        /* the unit a carryall delivers hangs 10 pixels below it: the delivery
+           record's first template, the carrier's frame and facing (0x411f71) */
+        int cargo = side->deliveries[unit->ticks_stationary].units[0];
+        if (cargo < templates->unit_count) {
+            const UnitTemplate *cargo_template = &templates->units[cargo];
+            int cargo_element = cargo_template->body_element;
+            if (cargo_element >= 0 && cargo_element < MAX_GRAPHICS_ELEMENTS) {
+                int cargo_rotation = cargo_template->facing_frame[unit->facing & 31];
+                if (cargo_rotation >= templates->unit_rotations[cargo_element]) cargo_rotation = 0;
+                int cargo_row = unit->animation_frame < templates->unit_frames[cargo_element] ? unit->animation_frame : 0;
+                int altitude = ((unit->altitude - (10 << 16)) >> 16) & 0xff;
+                blit_sprite(buffer, clip, sprites, index->unit[cargo_element][cargo_row][cargo_rotation], screen_x,
+                            ground_y - altitude, remap);
+            }
+        }
+    }
+    if (shadow_only) return;
+    blit_unit_sprite(buffer, clip, sprites, index, body, screen_x, screen_y, remap, shade, world, unit, s, i);
+    int turret = template->turret_element;
+    if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
+        int turret_rotation = template->facing_frame[unit->turret_facing & 31];
+        if (turret_rotation >= templates->unit_rotations[turret]) turret_rotation = 0;
+        int turret_x = screen_x, turret_y = screen_y;
+        if (unit->ticks_since_shot == 0) {
+            /* recoil in the tick of a shot: two pixels back along the turret
+               facing (0x41106d, tables at radius 64) */
+            turret_x -= fixed_to_int(world->trig.sine[unit->turret_facing & 31][64]);
+            turret_y += fixed_to_int(world->trig.cosine[unit->turret_facing & 31][64]);
+        }
+        blit_unit_sprite(buffer, clip, sprites, index, index->unit[turret][0][turret_rotation], turret_x, turret_y, remap,
+                         shade, world, unit, s, i);
+    }
+}
+
+static SideColours side_colours(const World *world, const ShadeTables *shade, int s)
+{
+    const Side *side = &world->sides[s];
+    SideColours colours = {shade->house[side->colour & 7], shade->half, world->data->house_colours[side->colour & 7]};
+    return colours;
+}
+
 void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *world,
                          const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade, int layer)
 {
     const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
-    const Templates *templates = &world->data->templates;
     for (int s = 0; s < SIDE_COUNT; s++) {
+        const SideColours colours = side_colours(world, shade, s);
         const Side *side = &world->sides[s];
-        const SideColours colours = {shade->house[side->colour & 7], shade->half, world->data->house_colours[side->colour & 7]};
-        const SideColours *remap = &colours;
         for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
-            const Unit *unit = &side_object_const(side, i)->as.unit;
-            if (unit->flags & UNIT_NOT_DRAWN) continue;
-            bool air = (unit->flags & UNIT_AIR) != 0;
-            bool carried = (unit->flags & UNIT_CARRIED) != 0;
-            bool high = unit->altitude >= EXPLOSION_HIGH_LAYER;
-            /* layer 0: the display list (ground units); layer 1: the first air
-               pass (shadows, carried units, aircraft below 20 px); layer 2:
-               aircraft from 20 px up (0x411da0 with 0 and 1) */
-            bool shadow_only = false;
-            if (layer == 0) {
-                if (air || carried) continue;
-            } else if (layer == 1) {
-                if (!air && !carried) continue;
-                if (air && high) shadow_only = true;
-            } else {
-                if (!air || !high) continue;
-            }
-            /* no shroud test here: like the display list (0x412260) and the
-               air pass (0x411da0) every unit is drawn and the shroud pass
-               afterwards hides or darkens it */
-            const UnitTemplate *template = &templates->units[unit->template_index];
-            int element = template->body_element;
-            if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) continue;
-            int screen_x = (unit->x >> 16) - view->scroll_x;
-            int ground_y = (unit->y >> 16) - view->scroll_y + VIEW_TOP;
-            int screen_y = ground_y - (unit->altitude >> 16);
-            if (template->special_kind == KIND_HARVESTER && unit->animation_frame != 0) {
-                /* docking, unloading and leaving a refinery: the EX_HARV
-                   explosion frame replaces the vehicle sprite (0x410a4c) */
-                int harvest = templates->special_ids[SPECIAL_ID_EX_HARV];
-                int frame = unit->animation_frame < EXPLOSION_FRAMES ? unit->animation_frame : EXPLOSION_FRAMES - 1;
-                if (harvest < MAX_EXPLOSION_TEMPLATES) {
-                    blit_sprite(buffer, &clip, sprites, index->explosion[harvest][frame], screen_x, screen_y, remap);
-                }
-                continue;
-            }
-            int rotation = unit->animation_id >= ANIMATION_DEATH_FIRST
-                         ? unit->animation_id - ANIMATION_DEATH_FIRST : template->facing_frame[unit->facing & 31];
-            int row = unit->animation_frame;
-            if (row >= templates->unit_frames[element]) {
-                row = templates->unit_frames[element] > 0 ? templates->unit_frames[element] - 1 : 0;
-            }
-            if (rotation >= templates->unit_rotations[element]) rotation = 0;
-            int body = index->unit[element][row][rotation];
-            if (layer == 1 && air && !(unit->flags & UNIT_DEATH_HAND_FLIGHT)) {
-                /* the ground shadow of an aircraft (0x41c7a0), without altitude */
-                if (body != SPRITE_NONE && (size_t)body < sprites->count) {
-                    const ResourceImage *image = &sprites->images[body];
-                    framebuffer_blit_shadow(buffer, &clip, image, screen_x - image->hot_spot_x, ground_y - image->hot_spot_y,
-                                            shade->half);
-                }
-            }
-            if (layer == 1 && (unit->flags & UNIT_SINGLE_DELIVERY) && (unit->flags & UNIT_DELIVERY_FLIGHT)
-                && unit->ticks_stationary < DELIVERY_SLOTS) {
-                /* the unit a carryall delivers hangs 10 pixels below it: the
-                   delivery record's first template, the carrier's frame and
-                   facing (0x411f71) */
-                int cargo = side->deliveries[unit->ticks_stationary].units[0];
-                if (cargo < templates->unit_count) {
-                    const UnitTemplate *cargo_template = &templates->units[cargo];
-                    int cargo_element = cargo_template->body_element;
-                    if (cargo_element >= 0 && cargo_element < MAX_GRAPHICS_ELEMENTS) {
-                        int cargo_rotation = cargo_template->facing_frame[unit->facing & 31];
-                        if (cargo_rotation >= templates->unit_rotations[cargo_element]) cargo_rotation = 0;
-                        int cargo_row = unit->animation_frame < templates->unit_frames[cargo_element] ? unit->animation_frame : 0;
-                        int altitude = ((unit->altitude - (10 << 16)) >> 16) & 0xff;
-                        blit_sprite(buffer, &clip, sprites, index->unit[cargo_element][cargo_row][cargo_rotation], screen_x,
-                                    ground_y - altitude, remap);
-                    }
-                }
-            }
-            if (shadow_only) continue;
-            blit_unit_sprite(buffer, &clip, sprites, index, body, screen_x, screen_y, remap, shade, world, unit, s, i);
-            int turret = template->turret_element;
-            if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
-                int turret_rotation = template->facing_frame[unit->turret_facing & 31];
-                if (turret_rotation >= templates->unit_rotations[turret]) turret_rotation = 0;
-                int turret_x = screen_x, turret_y = screen_y;
-                if (unit->ticks_since_shot == 0) {
-                    /* recoil in the tick of a shot: two pixels back along the
-                       turret facing (0x41106d, tables at radius 64) */
-                    turret_x -= fixed_to_int(world->trig.sine[unit->turret_facing & 31][64]);
-                    turret_y += fixed_to_int(world->trig.cosine[unit->turret_facing & 31][64]);
-                }
-                blit_unit_sprite(buffer, &clip, sprites, index, index->unit[turret][0][turret_rotation], turret_x, turret_y,
-                                 remap, shade, world, unit, s, i);
-            }
+            draw_unit(buffer, &clip, view, world, sprites, index, shade, &colours, s, i, layer);
         }
     }
 }
@@ -302,104 +314,253 @@ static void blit_building_sprite(Framebuffer *buffer, const ClipRect *clip, cons
     }
 }
 
-void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const World *world,
-                             const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade)
+/* The values a building's foundation and display record share. */
+typedef struct BuildingLook {
+    const BuildingTemplate *template;
+    int element;
+    int screen_x, screen_y;     /* the bottom-left corner on the screen */
+    bool damaged, flash, transforming;
+    int frames, transform_frame, transform_sprite;
+} BuildingLook;
+
+static bool building_look(const World *world, const MapView *view, const SpriteIndex *index, const Building *building,
+                          BuildingLook *look)
+{
+    const Templates *templates = &world->data->templates;
+    look->template = &templates->buildings[building->template_index];
+    if (look->template->kind == BUILDING_KIND_CONCRETE) return false;
+    look->element = look->template->element;
+    if (look->element < 0 || look->element >= MAX_GRAPHICS_ELEMENTS) return false;
+    /* drawn whatever the shroud: the shroud pass covers it; sprites are
+       anchored on the bottom edge of the building (hot spots point below) */
+    look->screen_x = (building->x >> 16) - view->scroll_x;
+    look->screen_y = (building->y >> 16) - view->scroll_y + VIEW_TOP;
+    look->damaged = building->hit_points < look->template->hit_points / 2;
+    look->flash = (building->flash_countdown & 2) != 0;
+    look->frames = templates->building_element_images[look->element];
+    look->transforming = (building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION)) != 0;
+    look->transform_frame = building->build_up_counter / 3;
+    if (look->transform_frame >= ANIMATION_SET_FRAMES) look->transform_frame = ANIMATION_SET_FRAMES - 1;
+    look->transform_sprite = index->buildup_set[look->template->buildup_set][look->transform_frame];
+    return true;
+}
+
+/* Foundations (0x40f540): the base image (the damaged base below half hit
+   points for elements without frames), hidden while building up or selling
+   until the frame reaches the one the body appears at (0x40f67f). */
+static void draw_foundation(Framebuffer *buffer, const ClipRect *clip, const World *world, const MapView *view,
+                            const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
+                            const SideColours *remap, const Building *building)
+{
+    BuildingLook look;
+    if (!building_look(world, view, index, building, &look)) return;
+    if (look.transforming && look.transform_frame < look.template->buildup_body_frame) return;
+    int base = look.frames == 0 && look.damaged ? index->building_damaged[look.element][0] : index->building_base[look.element];
+    blit_building_sprite(buffer, clip, sprites, base, look.screen_x, look.screen_y, remap, shade, look.flash, false);
+}
+
+/* A building's display record (0x4107c0 .. 0x41090c, drawn at 0x410c0b ..
+   0x411440): A the body frame, B the turret, C the overlay, then the
+   blinking repair spanner. */
+static void draw_building_record(Framebuffer *buffer, const ClipRect *clip, const World *world, const MapView *view,
+                                 const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
+                                 const SideColours *remap, const Side *side, uint16_t i)
+{
+    const Templates *templates = &world->data->templates;
+    const Building *building = &side_object_const(side, i)->as.building;
+    BuildingLook look;
+    if (!building_look(world, view, index, building, &look)) return;
+    const BuildingTemplate *template = look.template;
+    int element = look.element;
+    int body = SPRITE_NONE;
+    if (look.frames > 0) {
+        int frame = building->frame;
+        if (template->kind == BUILDING_KIND_SILO && side->spice_capacity > 0) {
+            frame = 3 * side->spice / side->spice_capacity;
+            if (frame > look.frames - 1) frame = look.frames - 1;
+        }
+        if (frame >= look.frames) frame = 0;
+        body = index->building_frame[element][frame];
+        if (look.damaged && !look.transforming && index->building_damaged[element][frame] != SPRITE_NONE) {
+            body = index->building_damaged[element][frame];
+        }
+    }
+    int turret_sprite = SPRITE_NONE;
+    int turret = template->turret_element;
+    if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
+        int facing_frame = template->turret_facing_frame[building->turret_facing & 31];
+        turret_sprite = index->building_frame[turret][facing_frame < BUILDING_FRAMES ? facing_frame : 0];
+    }
+    int overlay = SPRITE_NONE;
+    bool additive = false;
+    if (look.transforming) {
+        if (body == SPRITE_NONE || look.transform_frame < template->buildup_body_frame) {
+            body = look.transform_sprite;    /* the build-up / sell frame replaces body and turret */
+            turret_sprite = SPRITE_NONE;
+        } else {
+            overlay = look.transform_sprite; /* drawn over the body from that frame on */
+        }
+    } else if ((building->flags & (BUILDING_FACTORY_BUSY | BUILDING_ONE_SHOT_ACTIVITY))
+               && (building->flags & BUILDING_HAS_ACTIVITY) && !look.damaged) {
+        /* the activity overlay; its rate is read from the template whose index
+           equals the activity set (0x4108c6) */
+        int rate_template = template->activity_set;
+        int rate = rate_template < templates->building_count ? templates->buildings[rate_template].activity_rate : 1;
+        if (rate <= 0) rate = 1;
+        int frame = building->activity_counter / rate;
+        overlay = index->activity_set[template->activity_set][frame < ANIMATION_SET_FRAMES ? frame : 0];
+        additive = (template->initial_flags & BUILDING_DRAW_MODE) != 0;
+    }
+    /* with a turret the body and the turret move by (+0x60, +0x61) (0x410d1b) */
+    int shift_x = turret_sprite != SPRITE_NONE ? template->exit_x : 0;
+    int shift_y = turret_sprite != SPRITE_NONE ? template->exit_y : 0;
+    int x = look.screen_x, y = look.screen_y;
+    blit_building_sprite(buffer, clip, sprites, body, x + shift_x, y + shift_y, remap, shade, look.flash, false);
+    if (turret_sprite != SPRITE_NONE) {
+        blit_building_sprite(buffer, clip, sprites, turret_sprite, x + template->exit_x, y + template->exit_y, remap, shade,
+                             look.flash, false);
+    }
+    blit_building_sprite(buffer, clip, sprites, overlay, x, y, remap, shade, look.flash, additive);
+    if ((building->flags & BUILDING_REPAIR_ON) && ((i + world->ticks) & 0x20)) {
+        /* the repair spanner blinks on every repairing building, centred on
+           the body image, or the base image without one (0x411418) */
+        int centre_sprite = body != SPRITE_NONE ? body : index->building_base[element];
+        int spanner = index->spanner;
+        if (centre_sprite != SPRITE_NONE && (size_t)centre_sprite < sprites->count
+            && spanner != SPRITE_NONE && (size_t)spanner < sprites->count) {
+            const ResourceImage *centre = &sprites->images[centre_sprite];
+            const ResourceImage *mark = &sprites->images[spanner];
+            framebuffer_blit_image(buffer, clip, mark, x + centre->width / 2 - centre->hot_spot_x - mark->width / 2,
+                                   y + centre->height / 2 - centre->hot_spot_y - mark->height / 2, NULL);
+        }
+    }
+}
+
+/* One entry of the display list (0x4fcd40, 1,000 records of 52 bytes). */
+typedef struct DisplayRecord {
+    uint8_t kind;               /* OBJECT_BUILDING or OBJECT_UNIT */
+    uint8_t side;
+    uint16_t index;
+    int sort_y;
+    int next;                   /* -1 at the tail */
+} DisplayRecord;
+
+#define DISPLAY_LIST_SIZE 1000
+#define DISPLAY_MARGIN 128      /* objects this far outside the view still join the list */
+
+/* AddToDisplayList (0x412260): objects within 128 px of the view go in
+   before the first record whose key is greater or equal, so of equal keys
+   the one added last is drawn first. */
+static void display_add(DisplayRecord *records, int *count, int *head, uint8_t kind, int side, uint16_t index,
+                        int x, int y, int sort_y)
+{
+    if (x - DISPLAY_MARGIN >= VIEW_WIDTH || x + DISPLAY_MARGIN <= 0) return;
+    if (y - DISPLAY_MARGIN >= VIEW_TOP + VIEW_HEIGHT || y + DISPLAY_MARGIN <= VIEW_TOP) return;
+    if (*count >= DISPLAY_LIST_SIZE) return;    /* "Sort list too large" */
+    int slot = (*count)++;
+    records[slot] = (DisplayRecord){kind, (uint8_t)side, index, sort_y, -1};
+    int previous = -1, current = *head;
+    while (current >= 0 && records[current].sort_y < sort_y) {
+        previous = current;
+        current = records[current].next;
+    }
+    records[slot].next = current;
+    if (previous < 0) *head = slot;
+    else records[previous].next = slot;
+}
+
+/* The sand specks (0x4457d0): one pixel each inside the view and not on a
+   fully hidden cell; the colour is the tile pixel, darkened by row 2 of
+   the DARKEN table in 8-bit mode or scaled by 0.85 per channel in 16-bit
+   mode (0x4458d0). */
+static void draw_particles(Framebuffer *buffer, const MapView *view, const World *world, const Resource *tiles,
+                           const ShadeTables *shade)
+{
+    const ParticleList *list = &world->particles;
+    if (list->count == 0) return;
+    for (int i = 0; i < PARTICLE_COUNT; i++) {
+        const Particle *particle = &list->items[i];
+        if (!particle->active) continue;
+        int map_x = (int)particle->x, map_y = (int)particle->y;
+        int x = map_x - view->scroll_x, y = map_y + VIEW_TOP - view->scroll_y;
+        if (x <= 0 || x >= VIEW_WIDTH || y <= VIEW_TOP || y >= VIEW_TOP + VIEW_HEIGHT) continue;
+        int cell_x = map_x >> 5, cell_y = map_y >> 5;
+        if (map_contains(&world->map, cell_x, cell_y) && shroud_is_hidden(&world->map.cells[cell_y * world->map.width + cell_x])) {
+            continue;
+        }
+        if (particle->tile >= tiles->count) continue;
+        const ResourceImage *tile = &tiles->images[particle->tile];
+        if (tile->pixels == NULL || particle->tile_x >= tile->width || particle->tile_y >= tile->height) continue;
+        int offset = y * SCREEN_WIDTH + x;
+        int source = particle->tile_y * tile->width + particle->tile_x;
+        if (tile->depth == 16) {
+            uint16_t colour = ((const uint16_t *)(const void *)tile->pixels)[source];
+            int red = (int)(((colour >> 10) & 31) * 0.85f), green = (int)(((colour >> 5) & 31) * 0.85f);
+            int blue = (int)((colour & 31) * 0.85f);
+            if (buffer->true_colour) buffer->rgb[offset] = (uint16_t)((red << 10) | (green << 5) | blue);
+        } else {
+            uint8_t colour = shade->darken[2][tile->pixels[source]];
+            framebuffer_put(buffer, x, y, colour);
+        }
+    }
+}
+
+void map_view_draw_ground(Framebuffer *buffer, const MapView *view, const World *world,
+                          const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
+                          const Resource *tiles)
 {
     const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
+    /* infantry under a vehicle first (0x4126d0) */
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const SideColours colours = side_colours(world, shade, s);
+        const Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            if (side_object_const(side, i)->as.unit.flags & UNIT_UNDER_VEHICLE) {
+                draw_unit(buffer, &clip, view, world, sprites, index, shade, &colours, s, i, 0);
+            }
+        }
+    }
+    /* the foundations of every building (0x40f540) */
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const SideColours colours = side_colours(world, shade, s);
+        const Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            draw_foundation(buffer, &clip, world, view, sprites, index, shade, &colours, &side_object_const(side, i)->as.building);
+        }
+    }
+    /* the sand particles (0x4457d0) */
+    draw_particles(buffer, view, world, tiles, shade);
+    /* the display list: per side the buildings, then the ground units, sorted
+       by their screen y (skirted buildings 32 px higher) */
+    static DisplayRecord records[DISPLAY_LIST_SIZE];
+    int count = 0, head = -1;
     const Templates *templates = &world->data->templates;
     for (int s = 0; s < SIDE_COUNT; s++) {
         const Side *side = &world->sides[s];
-        const SideColours colours = {shade->house[side->colour & 7], shade->half, world->data->house_colours[side->colour & 7]};
-        const SideColours *remap = &colours;
         for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
             const Building *building = &side_object_const(side, i)->as.building;
             const BuildingTemplate *template = &templates->buildings[building->template_index];
             if (template->kind == BUILDING_KIND_CONCRETE) continue;
-            int element = template->element;
-            if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) continue;
-            /* drawn whatever the shroud: the shroud pass covers it (0x40f540) */
-            /* sprites are anchored on the bottom edge of the building (hot spots point below the image) */
-            int screen_x = (building->x >> 16) - view->scroll_x;
-            int screen_y = (building->y >> 16) - view->scroll_y + VIEW_TOP;
-            bool damaged = building->hit_points < template->hit_points / 2;
-            bool flash = (building->flash_countdown & 2) != 0;
-            int frames = templates->building_element_images[element];
-            bool transforming = (building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION)) != 0;
-            int transform_frame = building->build_up_counter / 3;
-            if (transform_frame >= ANIMATION_SET_FRAMES) transform_frame = ANIMATION_SET_FRAMES - 1;
-            int transform_sprite = index->buildup_set[template->buildup_set][transform_frame];
-
-            /* foundations (0x40f67f): hidden while building up or selling until
-               the frame reaches the one the body appears at */
-            if (!transforming || transform_frame >= template->buildup_body_frame) {
-                int base = frames == 0 && damaged ? index->building_damaged[element][0] : index->building_base[element];
-                blit_building_sprite(buffer, &clip, sprites, base, screen_x, screen_y, remap, shade, flash, false);
-            }
-
-            /* the display record (0x4107c0 .. 0x41090c): A the body frame,
-               B the turret, C the overlay */
-            int body = SPRITE_NONE;
-            if (frames > 0) {
-                int frame = building->frame;
-                if (template->kind == BUILDING_KIND_SILO && side->spice_capacity > 0) {
-                    frame = 3 * side->spice / side->spice_capacity;
-                    if (frame > frames - 1) frame = frames - 1;
-                }
-                if (frame >= frames) frame = 0;
-                body = index->building_frame[element][frame];
-                if (damaged && !transforming && index->building_damaged[element][frame] != SPRITE_NONE) {
-                    body = index->building_damaged[element][frame];
-                }
-            }
-            int turret_sprite = SPRITE_NONE;
-            int turret = template->turret_element;
-            if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
-                int facing_frame = template->turret_facing_frame[building->turret_facing & 31];
-                turret_sprite = index->building_frame[turret][facing_frame < BUILDING_FRAMES ? facing_frame : 0];
-            }
-            int overlay = SPRITE_NONE;
-            bool additive = false;
-            if (transforming) {
-                if (body == SPRITE_NONE || transform_frame < template->buildup_body_frame) {
-                    body = transform_sprite;    /* the build-up / sell frame replaces body and turret */
-                    turret_sprite = SPRITE_NONE;
-                } else {
-                    overlay = transform_sprite; /* drawn over the body from that frame on */
-                }
-            } else if ((building->flags & (BUILDING_FACTORY_BUSY | BUILDING_ONE_SHOT_ACTIVITY))
-                       && (building->flags & BUILDING_HAS_ACTIVITY) && !damaged) {
-                /* the activity overlay; its rate is read from the template whose
-                   index equals the activity set (0x4108c6) */
-                int rate_template = template->activity_set;
-                int rate = rate_template < templates->building_count ? templates->buildings[rate_template].activity_rate : 1;
-                if (rate <= 0) rate = 1;
-                int frame = building->activity_counter / rate;
-                overlay = index->activity_set[template->activity_set][frame < ANIMATION_SET_FRAMES ? frame : 0];
-                additive = (template->initial_flags & BUILDING_DRAW_MODE) != 0;
-            }
-            /* with a turret the body and the turret move by (+0x60, +0x61) (0x410d1b) */
-            int shift_x = turret_sprite != SPRITE_NONE ? template->exit_x : 0;
-            int shift_y = turret_sprite != SPRITE_NONE ? template->exit_y : 0;
-            blit_building_sprite(buffer, &clip, sprites, body, screen_x + shift_x, screen_y + shift_y, remap, shade, flash, false);
-            if (turret_sprite != SPRITE_NONE) {
-                blit_building_sprite(buffer, &clip, sprites, turret_sprite, screen_x + template->exit_x, screen_y + template->exit_y,
-                                     remap, shade, flash, false);
-            }
-            blit_building_sprite(buffer, &clip, sprites, overlay, screen_x, screen_y, remap, shade, flash, additive);
-            if ((building->flags & BUILDING_REPAIR_ON) && ((i + world->ticks) & 0x20)) {
-                /* the repair spanner blinks on every repairing building, centred
-                   on the body image, or the base image without one (0x411418) */
-                int centre_sprite = body != SPRITE_NONE ? body : index->building_base[element];
-                int spanner = index->spanner;
-                if (centre_sprite != SPRITE_NONE && (size_t)centre_sprite < sprites->count
-                    && spanner != SPRITE_NONE && (size_t)spanner < sprites->count) {
-                    const ResourceImage *centre = &sprites->images[centre_sprite];
-                    const ResourceImage *mark = &sprites->images[spanner];
-                    int x = screen_x + centre->width / 2 - centre->hot_spot_x - mark->width / 2;
-                    int y = screen_y + centre->height / 2 - centre->hot_spot_y - mark->height / 2;
-                    framebuffer_blit_image(buffer, &clip, mark, x, y, NULL);
-                }
-            }
+            int x = (building->x >> 16) - view->scroll_x;
+            int y = (building->y >> 16) - view->scroll_y + VIEW_TOP;
+            int sort_y = (template->initial_flags & BUILDING_HAS_SKIRT) ? y - 32 : y;
+            display_add(records, &count, &head, OBJECT_BUILDING, s, i, x, y, sort_y);
+        }
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            const Unit *unit = &side_object_const(side, i)->as.unit;
+            if (unit->flags & (UNIT_AIR | UNIT_CARRIED | UNIT_NOT_DRAWN | UNIT_UNDER_VEHICLE)) continue;
+            int x = (unit->x >> 16) - view->scroll_x;
+            int y = (unit->y >> 16) - (unit->altitude >> 16) - view->scroll_y + VIEW_TOP;
+            display_add(records, &count, &head, OBJECT_UNIT, s, i, x, y, y);
+        }
+    }
+    for (int r = head; r >= 0; r = records[r].next) {
+        const SideColours colours = side_colours(world, shade, records[r].side);
+        const Side *side = &world->sides[records[r].side];
+        if (records[r].kind == OBJECT_BUILDING) {
+            draw_building_record(buffer, &clip, world, view, sprites, index, shade, &colours, side, records[r].index);
+        } else {
+            draw_unit(buffer, &clip, view, world, sprites, index, shade, &colours, records[r].side, records[r].index, 0);
         }
     }
 }
@@ -472,9 +633,13 @@ void map_view_draw_bullets(Framebuffer *buffer, const MapView *view, const World
             int ground_y = (bullet->y >> 16) - view->scroll_y + VIEW_TOP;
             int y = ground_y - (bullet->height >> 16);
             const ResourceImage *image = &sprites->images[sprite];
-            /* 0x40f850: the ground shadow (flag 0x02), then the bullet at its
-               height, additive with flag 0x200; the sonic lens (0x800) is not
-               reproduced and the wave draws plain */
+            /* 0x40f850: the sonic wave (0x800) turns its sprite into a lens over
+               the frame; otherwise the ground shadow (flag 0x02), then the bullet
+               at its height, additive with flag 0x200 */
+            if (bullet->flags & 0x800) {
+                framebuffer_blit_lens(buffer, &clip, x - image->hot_spot_x, y - image->hot_spot_y, image->width, shade->half);
+                continue;
+            }
             if (bullet->flags & 0x02) {
                 framebuffer_blit_shadow(buffer, &clip, image, x - image->hot_spot_x, ground_y - image->hot_spot_y, shade->half);
             }
