@@ -1,6 +1,9 @@
-/* The 640 x 400 software frame buffer (spec 4.8). Pixels are 8-bit palette
-   indexes like the original 8-bit path; the platform layer converts them
-   to RGBA when presenting. */
+/* The 640 x 400 software frame buffer (spec 4.7, 4.8). The original runs in
+   8-bit (palette indexes) or 16-bit colour (the retail default); the buffer
+   holds both planes and `true_colour` selects which one the blits write:
+   8-bit sources become `lut[index]` in 16-bit mode, 16-bit sources (tiles,
+   interface pictures) and paletted sprites only draw in 16-bit mode. Colours
+   of the 16-bit plane are 5:5:5 (0RRRRRGGGGGBBBBB). */
 #ifndef DUNE2000_RENDER_FRAMEBUFFER_H
 #define DUNE2000_RENDER_FRAMEBUFFER_H
 
@@ -17,8 +20,21 @@
 #define TILE_SIZE 32
 
 typedef struct Framebuffer {
-    uint8_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    uint8_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];   /* 8-bit mode */
+    uint16_t rgb[SCREEN_WIDTH * SCREEN_HEIGHT];     /* 16-bit mode */
+    bool true_colour;
+    uint16_t lut[256];                              /* the shown palette in 5:5:5, for 8-bit sources in 16-bit mode */
 } Framebuffer;
+
+/* 5:5:5 of 8-bit channels. */
+static inline uint16_t rgb15(int red, int green, int blue)
+{
+    return (uint16_t)(((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3));
+}
+
+/* Load `lut` from a palette (8-bit channels). */
+struct Palette;
+void framebuffer_set_palette(Framebuffer *buffer, const struct Palette *palette);
 
 typedef struct ClipRect {
     int left, top, right, bottom;   /* right and bottom are exclusive */
@@ -60,5 +76,41 @@ void framebuffer_blit_mono(Framebuffer *buffer, const ClipRect *clip, int x, int
    (shaded glyphs, greyed icons). */
 void framebuffer_blit_remap(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                             const uint8_t *pixels, int width, int height, const uint8_t remap[256]);
+
+/* An 8-bit sprite through a remap (house colours) with the index-1 shadow:
+   R[1] = HALF[dest] (BlitTImage 8 -> 8 with `shadow`). */
+void framebuffer_blit_remap_shadow(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                                   const uint8_t *pixels, int width, int height, const uint8_t remap[256],
+                                   const uint8_t half[256]);
+
+/* 16-bit sources (16-bit mode only): opaque, or skipping the magenta key
+   (0x7c1f / 0xf81f) and pixels with bit 15 set (transparent menu pixels). */
+void framebuffer_blit_rgb15(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                            const uint16_t *pixels, int width, int height, bool transparent);
+
+/* An 8-bit sprite with its own 5:5:5 palette (16-bit mode, BlitTImage 8 -> 16):
+   index 0 transparent, index 1 halves the destination when `shadow`. */
+void framebuffer_blit_paletted(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                               const uint8_t *pixels, int width, int height, const uint16_t palette[256], bool shadow);
+
+/* The same picture in grey: g = (R + G + B) / 3 + 3 on every channel (0x41a810). */
+void framebuffer_blit_paletted_grey(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                                    const uint8_t *pixels, int width, int height, const uint16_t palette[256]);
+
+/* Copy a full-screen 16-bit picture's rectangle (the interface background UIBB.R16). */
+void framebuffer_copy_rect15(Framebuffer *buffer, const uint16_t *source, int x, int y, int width, int height);
+
+/* A picture from a .R8 / .R16 resource at (x, y) (its hot spot is the caller's
+   business), whatever its depth: 16-bit pictures (16-bit mode only) skip the
+   magenta key; 8-bit pictures with their own palette (DATA.R16, MOUSE.R16) use
+   it in 16-bit mode, with `house` (16 colours, or NULL) in entries 240..255 and
+   index 1 as the half-darkening shadow; other 8-bit pictures go through the
+   shown palette, index 0 transparent. */
+struct ResourceImage;
+void framebuffer_blit_image(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
+                            const uint16_t *house);
+
+/* Write one pixel of the 8-bit palette in the current mode. */
+void framebuffer_put(Framebuffer *buffer, int x, int y, uint8_t colour);
 
 #endif

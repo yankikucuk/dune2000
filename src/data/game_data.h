@@ -28,6 +28,8 @@ typedef struct GameData {
     Resource sprites;          /* DATA.R8 */
     SpriteIndex sprite_index;
     Resource cursors;          /* MOUSE.R8 */
+    Resource sprites16;        /* DATA.R16: the same pictures with their own 5:5:5 palettes (16-bit mode); may be empty */
+    Resource cursors16;        /* MOUSE.R16 */
     UibTable text;
     UibTable samples;
     UibTable menus;
@@ -39,6 +41,11 @@ typedef struct GameData {
    file that could not be read (error buffer of error_size bytes). */
 bool game_data_load(GameData *data, const char *directory, char *error, size_t error_size);
 void game_data_free(GameData *data);
+
+/* The sprite and cursor sets of a colour depth: the 16-bit ones when asked
+   for and present, else the 8-bit ones. */
+const Resource *game_data_sprites(const GameData *data, bool true_colour);
+const Resource *game_data_cursors(const GameData *data, bool true_colour);
 
 /* Build "<directory>/<relative>" into out. */
 void game_data_path(const GameData *data, const char *relative, char *out, size_t out_size);

@@ -305,19 +305,56 @@ static void centre_view(Interface *interface, const World *world, int map_x, int
 
 /* ---- the sidebar ---- */
 
+/* A house voice raised by the interface itself (0x458840), played with the world's announcements. */
+static void announce(Interface *interface, GameMessage message)
+{
+    if (interface->new_message_count < 16) interface->new_messages[interface->new_message_count++] = message;
+}
+
+static void ui_sample(Interface *interface, const char *key)
+{
+    if (interface->ui_sample_count < 8) interface->ui_samples[interface->ui_sample_count++] = key;
+}
+
+/* A column scroll (0x42c3a4..0x42c469): S_ICONSCROLL when it moved, S_ENDSCROLL at either end. */
+static void scroll_column(Interface *interface, int *scroll, int step, int count)
+{
+    int limit = count > ICON_COLUMN_SIZE ? count - ICON_COLUMN_SIZE : 0;
+    int target = *scroll + step;
+    if (target < 0 || target > limit) {
+        ui_sample(interface, "S_ENDSCROLL");
+        return;
+    }
+    *scroll = target;
+    ui_sample(interface, "S_ICONSCROLL");
+}
+
 static void press_button(Interface *interface, World *world, int button)
 {
     Side *side = &world->sides[interface->local_side];
+    int buildings = interface_buildable_buildings(world, interface->local_side, NULL, 0);
+    int units = interface_buildable_units(world, interface->local_side, NULL, 0);
     switch (button) {
-    case UI_BUTTON_SCROLL_BUILDINGS_UP: if (interface->building_scroll > 0) interface->building_scroll--; break;
-    case UI_BUTTON_SCROLL_BUILDINGS_DOWN: interface->building_scroll++; break;
-    case UI_BUTTON_SCROLL_UNITS_UP: if (interface->unit_scroll > 0) interface->unit_scroll--; break;
-    case UI_BUTTON_SCROLL_UNITS_DOWN: interface->unit_scroll++; break;
-    case UI_BUTTON_REPAIR: interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_REPAIR ? CURSOR_MODE_NORMAL : CURSOR_MODE_REPAIR; break;
-    case UI_BUTTON_SELL: interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_SELL ? CURSOR_MODE_NORMAL : CURSOR_MODE_SELL; break;
+    case UI_BUTTON_SCROLL_BUILDINGS_UP: scroll_column(interface, &interface->building_scroll, -1, buildings); break;
+    case UI_BUTTON_SCROLL_BUILDINGS_DOWN: scroll_column(interface, &interface->building_scroll, 1, buildings); break;
+    case UI_BUTTON_SCROLL_UNITS_UP: scroll_column(interface, &interface->unit_scroll, -1, units); break;
+    case UI_BUTTON_SCROLL_UNITS_DOWN: scroll_column(interface, &interface->unit_scroll, 1, units); break;
+    case UI_BUTTON_REPAIR:
+        interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_REPAIR ? CURSOR_MODE_NORMAL : CURSOR_MODE_REPAIR;
+        ui_sample(interface, "BUTTON");    /* 0x42c24f */
+        break;
+    case UI_BUTTON_SELL:
+        interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_SELL ? CURSOR_MODE_NORMAL : CURSOR_MODE_SELL;
+        ui_sample(interface, "BUTTON");
+        break;
     case UI_BUTTON_MAP: interface->map_toggle = !interface->map_toggle; break;
     case UI_BUTTON_OPTIONS: interface->menu_requested = true; break;    /* the top-left Options button: the in-game menu */
-    case UI_BUTTON_GUARD: queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT); break;
+    case UI_BUTTON_GUARD:
+        if (interface->selection.unit_count > 0) {
+            queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT);
+            announce(interface, MESSAGE_GUARDING);     /* the house's "Guarding", 0x42c2ea */
+        }
+        break;
     case UI_BUTTON_RETREAT: {
         /* the retreat point (0x457310): the own base centre, else the first ground unit */
         int x = 0, y = 0, count = 0;
@@ -326,8 +363,9 @@ static void press_button(Interface *interface, World *world, int button)
             y += side_object(side, i)->as.building.origin_y;
             count++;
         }
-        if (count > 0) {
+        if (count > 0 && interface->selection.unit_count > 0) {
             queue_selection_order(interface, world, ORDER_RETREAT, x / count, y / count, 0, NO_OBJECT);
+            announce(interface, MESSAGE_RETREAT);      /* the house's "Retreat", 0x42c356 */
         }
         break;
     }
@@ -338,6 +376,7 @@ static void press_button(Interface *interface, World *world, int button)
     case UI_BUTTON_PAGE_UPGRADE: interface->sidebar_page = PAGE_BUILD; break;
     case UI_BUTTON_STARPORT_CANCEL:
         queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
+        announce(interface, MESSAGE_CANCELLED);          /* leaving the starport page, 0x42c69f */
         interface->sidebar_page = PAGE_BUILD;
         break;
     case UI_BUTTON_STARPORT_ORDER: queue_parameter_order(interface, world, ORDER_STARPORT_PURCHASE, 0, 0, 0); break;
@@ -493,6 +532,7 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         }
         if (interface->selection.building == index) {
             queue_building_order(interface, world, ORDER_SET_PRIMARY, index, side, index);
+            announce(interface, MESSAGE_PRIMARY);
             return;
         }
         select_building(interface, world, index);
@@ -584,12 +624,13 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
         }
     }
     if (input->pressed[KEY_X]) queue_selection_order(interface, world, ORDER_SCATTER, 0, 0, 0, NO_OBJECT);
-    if (input->pressed[KEY_G]) queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT);
+    if (input->pressed[KEY_G]) press_button(interface, world, UI_BUTTON_GUARD);    /* 0x42d9d6: the same voice as the button */
     if (input->pressed[KEY_R]) press_button(interface, world, UI_BUTTON_RETREAT);
     if (input->pressed[KEY_T]) press_button(interface, world, UI_BUTTON_REPAIR);
     if (input->pressed[KEY_Y]) press_button(interface, world, UI_BUTTON_SELL);
     if (input->pressed[KEY_P] && interface->selection.building != NO_OBJECT) {
         queue_building_order(interface, world, ORDER_SET_PRIMARY, interface->selection.building, 0, NO_OBJECT);
+        announce(interface, MESSAGE_PRIMARY);         /* "Primary building selected", 0x42d692 */
     }
     if (input->pressed[KEY_H] || input->pressed[KEY_HOME]) {
         int yard = mine->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
@@ -709,6 +750,8 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
 {
     interface->frame++;
     interface->response_count = 0;
+    interface->ui_sample_count = 0;
+    interface->new_message_count = 0;
     if ((interface->frame % 3) == 0) interface->cursor_frame = (interface->cursor_frame + 1) & 7;
     prune_selection(interface, world);
     int x = input->mouse_x, y = input->mouse_y;
@@ -772,7 +815,6 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     choose_cursor(interface, world, input);
     /* the message log for the HUD */
     GameMessage message;
-    interface->new_message_count = 0;
     while ((message = world_next_message(world)) != MESSAGE_NONE) {
         if (interface->new_message_count < 16) interface->new_messages[interface->new_message_count++] = message;
         for (int i = 3; i > 0; i--) {

@@ -20,7 +20,13 @@ the command table with the original ids, the deferred navigation and the
 event rules of the specification. Where the original relies on something
 the port does not have, the substitution is explicit:
 
-- **Colour.** The port keeps one 8-bit frame buffer. Menu art is read
+- **Colour depth.** Like the original, the game runs in 16-bit colour by
+  default and in 8-bit colour when the settings page asks for it
+  (`gGameBitsPerPixel`). The frame buffer holds both planes; 16-bit mode
+  draws the `.R16` tiles and interface, the `DATA.R16` / `MOUSE.R16`
+  sprites with their own palettes (house colours in 240..255, index 1 the
+  half-darkening shadow) and the menu pictures in their source colours.
+- **Colour in 8-bit mode.** The port keeps one 8-bit frame buffer. Menu art is read
   from the 16-bit TGA files the retail menus show (the 8-bit BMP copies
   and the development `TITLE-8.BMP` are fallbacks only), with its source
   colours kept. While no game is on screen the pages are shown with their

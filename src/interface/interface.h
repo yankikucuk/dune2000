@@ -80,6 +80,8 @@ typedef struct Interface {
     int hover_x, hover_y;
     bool menu_requested;                    /* Escape or the Options button: open the in-game menu */
     GameMessage new_messages[16];           /* announcements drained this frame, for the audio layer */
+    const char *ui_samples[8];              /* interface sounds of this frame (samples.uib keys), queued like 0x458760 */
+    int ui_sample_count;
     int new_message_count;
     int response_count;                     /* unit responses requested this frame */
     bool response_confirm;                  /* confirmation (order) rather than selection */

@@ -15,6 +15,7 @@
 typedef struct HudAssets {
     const UiResource *ui;
     const uint8_t *background;       /* UIBB.R8: a 640 x 400 frame */
+    const uint16_t *background16;    /* UIBB.R16: the same in 5:5:5 (16-bit mode), or NULL */
     const Font *font;                /* FONT.FNT, monochrome */
     const Font *font_colour;         /* FONTCOL.FNT with its palette */
     uint8_t font_map[256];           /* FONT.BIN */

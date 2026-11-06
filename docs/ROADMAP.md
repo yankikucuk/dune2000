@@ -77,8 +77,13 @@ platforms and passing tests.
     IMA sound), full-colour playback with skip, the intro films at
     start-up, music from the CD's MUSIC directory with the campaign
     rotation.
-14. **macOS bundle** (done): `Dune 2000.app` with the icon, SDL3 in
+14. **Colour depths** (done): 16-bit mode (the retail default) with the
+    .R16 pictures and per-sprite palettes beside the 8-bit mode, switched
+    live from the settings page; interface voices and sounds of the
+    sidebar (BUTTON, S_ICONSCROLL / S_ENDSCROLL, Guarding, Retreat,
+    Primary, Cancelled).
+15. **macOS bundle** (done): `Dune 2000.app` with the icon, SDL3 in
     Contents/Frameworks, the data in Contents/Resources, data discovery
     and per-user saves (`packaging/macos/`). Windows and Linux packaging
     later.
-15. Network play (deferred).
+16. Network play (deferred).

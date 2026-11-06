@@ -17,6 +17,7 @@ typedef struct UiImage {
     int width, height;
     uint8_t *pixels;        /* palette indexes, row major, 0 transparent */
     uint8_t *rgba;          /* the source colours, alpha 0 where transparent */
+    uint16_t *rgb15;        /* the source colours in 5:5:5 for 16-bit mode, bit 15 set where transparent */
 } UiImage;
 
 /* The nearest-colour cache of a palette: 15-bit RGB -> index, filled on demand. */

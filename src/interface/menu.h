@@ -259,6 +259,10 @@ void menu_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_
 /* Draw text in a box; `wrap` splits it into lines (text boxes), otherwise one centred line (buttons). */
 void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
                            const char *text, MenuColour colour, MenuTextAlign align, bool underline, MenuColour underline_colour);
+/* A menu picture at (x, y) inside `clip`: its palette indexes in 8-bit mode, its
+   own colours in 16-bit mode; `opaque` draws transparent pixels too. */
+void menu_blit_image(Framebuffer *buffer, const ClipRect *clip, const UiImage *image, int x, int y, bool opaque);
+
 void menu_draw_text_line(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
                          const char *text, MenuColour colour, MenuTextAlign align);
 

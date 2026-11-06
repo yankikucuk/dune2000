@@ -21,19 +21,19 @@ static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
 #define CURSOR_CELL_HALF 24
 static const ClipRect VIEW_CLIP = {0, VIEW_TOP, VIEW_WIDTH, SCREEN_HEIGHT};
 
+/* Interface pictures (UI_ENG.R8 / .R16) in either depth. */
 static void blit_image(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y)
 {
-    if (image->pixels == NULL || image->depth != 8) return;
-    framebuffer_blit_transparent(buffer, clip, x, y, image->pixels, image->width, image->height);
+    framebuffer_blit_image(buffer, clip, image, x, y, NULL);
 }
 
-static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const Resource *sprites, int sprite, int x, int y)
+/* A DATA sprite (selection marks, digits, icons): the set of the frame's depth. */
+static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const GameData *data, int sprite, int x, int y)
 {
+    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
     if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) return;
     const ResourceImage *image = &sprites->images[sprite];
-    if (image->pixels == NULL || image->depth != 8) return;
-    framebuffer_blit_transparent(buffer, clip, x - image->hot_spot_x, y - image->hot_spot_y, image->pixels,
-                                 image->width, image->height);
+    framebuffer_blit_image(buffer, clip, image, x - image->hot_spot_x, y - image->hot_spot_y, NULL);
 }
 
 /* ---- text ---- */
@@ -117,11 +117,11 @@ static void draw_selection_box(Framebuffer *buffer, const GameData *data, int cx
     int w = SELECTION_WIDTH[class], h = SELECTION_HEIGHT[class];
     int left = cx - w / 2, top = cy - h / 2;
     const SpriteIndex *index = &data->sprite_index;
-    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[0], left, top);
-    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[1], left + w, top);
-    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[2], left, top + h);
-    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->selection_corner[3], left + w, top + h);
-    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, index->health_bar[class], left, top - 3);
+    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[0], left, top);
+    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[1], left + w, top);
+    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[2], left, top + h);
+    blit_sprite(buffer, &VIEW_CLIP, data, index->selection_corner[3], left + w, top + h);
+    blit_sprite(buffer, &VIEW_CLIP, data, index->health_bar[class], left, top - 3);
     draw_health_line(buffer, data, left, top - 2, w, hp, max_hp);
 }
 
@@ -138,11 +138,11 @@ void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const W
         draw_selection_box(buffer, data, cx, cy, template->selection_class, unit->hit_points, template->hit_points);
         if (template->special_kind == KIND_HARVESTER) {
             for (int blob = 0; blob < unit->cargo && blob < 7; blob++) {
-                blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.blob[0], cx - 12 + blob * 4, cy + 10);
+                blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.blob[0], cx - 12 + blob * 4, cy + 10);
             }
         }
         if (unit->group != 0xff) {
-            blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.small_digit[unit->group % 10], cx + 8, cy - 8);
+            blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.small_digit[unit->group % 10], cx + 8, cy - 8);
         }
     }
     if (interface->selection.building != NO_OBJECT) {
@@ -154,10 +154,10 @@ void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const W
             int cy = (building->y >> 16) - template->height_px / 2 - interface->view.scroll_y + VIEW_TOP;
             draw_selection_box(buffer, data, cx, cy, template->selection_class, building->hit_points, template->hit_points);
             if (building->flags & BUILDING_PRIMARY) {
-                blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.digit[1], cx, cy);
+                blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.digit[1], cx, cy);
             }
             if (building->flags & BUILDING_REPAIR_ON && (world->ticks & 32)) {
-                blit_sprite(buffer, &VIEW_CLIP, &data->sprites, data->sprite_index.spanner, cx, cy);
+                blit_sprite(buffer, &VIEW_CLIP, data, data->sprite_index.spanner, cx, cy);
             }
         }
     }
@@ -186,7 +186,7 @@ void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const Wo
                         if (free) sprite = (cell->flags & CELL_CONCRETE) ? data->sprite_index.placement_concrete : data->sprite_index.placement_ok;
                     }
                     if (!interface->placement_valid) sprite = data->sprite_index.placement_blocked;
-                    blit_sprite(buffer, &VIEW_CLIP, &data->sprites, sprite,
+                    blit_sprite(buffer, &VIEW_CLIP, data, sprite,
                                 cx * TILE_PIXELS - interface->view.scroll_x, cy * TILE_PIXELS - interface->view.scroll_y + VIEW_TOP);
                 }
             }
@@ -222,10 +222,11 @@ void hud_build_grey_remap(HudAssets *assets, const Palette *palette)
 static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, const HudAssets *assets, int icon, int x, int y,
                                     int progress)
 {
-    const Resource *sprites = &data->sprites;
+    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
     if (icon == SPRITE_NONE || (size_t)icon >= sprites->count) return;
     const ResourceImage *image = &sprites->images[icon];
     if (image->pixels == NULL) return;
+    bool paletted = buffer->true_colour && image->palette != NULL;
     double sweep = (double)progress * 360.0 / PROGRESS_COMPLETE;
     for (int row = 0; row < image->height; row++) {
         for (int column = 0; column < image->width; column++) {
@@ -234,20 +235,34 @@ static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, c
             if (angle < 0) angle += 360.0;
             bool revealed = progress >= PROGRESS_COMPLETE || (progress > 0 && angle <= sweep);
             uint8_t value = image->pixels[row * image->width + column];
-            if (!revealed) value = assets->grey_remap[value];
             int sx = x + column, sy = y + row;
-            if (sx >= 0 && sx < SCREEN_WIDTH && sy >= 0 && sy < SCREEN_HEIGHT) buffer->pixels[sy * SCREEN_WIDTH + sx] = value;
+            if (sx < 0 || sx >= SCREEN_WIDTH || sy < 0 || sy >= SCREEN_HEIGHT) continue;
+            if (paletted) {
+                /* 16-bit: the icon's own palette, greyed per channel where not yet revealed (0x41a810) */
+                uint16_t colour = image->palette[value] & 0x7fff;
+                if (!revealed) {
+                    int grey = (((colour >> 10) & 31) + ((colour >> 5) & 31) + (colour & 31)) / 3 + 3;
+                    if (grey > 31) grey = 31;
+                    colour = (uint16_t)((grey << 10) | (grey << 5) | grey);
+                }
+                buffer->rgb[sy * SCREEN_WIDTH + sx] = colour;
+            } else {
+                framebuffer_put(buffer, sx, sy, revealed ? value : assets->grey_remap[value]);
+            }
         }
     }
 }
 
 static void draw_icon(Framebuffer *buffer, const GameData *data, const HudAssets *assets, int icon, int x, int y, bool greyed)
 {
-    const Resource *sprites = &data->sprites;
+    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
     if (icon == SPRITE_NONE || (size_t)icon >= sprites->count) return;
     const ResourceImage *image = &sprites->images[icon];
     if (image->pixels == NULL) return;
-    if (greyed) {
+    if (buffer->true_colour && image->palette != NULL) {
+        if (greyed) framebuffer_blit_paletted_grey(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, image->palette);
+        else framebuffer_blit_paletted(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, image->palette, false);
+    } else if (greyed) {
         framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, assets->shade->darken[16]);
     } else {
         framebuffer_blit_opaque(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
@@ -259,7 +274,7 @@ static void draw_icon(Framebuffer *buffer, const GameData *data, const HudAssets
    leading zeros drawn with the blank cell, the value capped at 9,999,999. */
 static void draw_credits(Framebuffer *buffer, const GameData *data, int value)
 {
-    const Resource *sprites = &data->sprites;
+    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
     if (value < 0) value = 0;
     if (value > 9999999) value = 9999999;
     int x = CREDITS_X;
@@ -270,8 +285,7 @@ static void draw_credits(Framebuffer *buffer, const GameData *data, int value)
         if (digit != 0) started = true;
         int sprite = (started || divisor == 1) ? data->sprite_index.small_digit[digit] : data->sprite_index.small_digit[10];
         if (sprite != SPRITE_NONE && (size_t)sprite < sprites->count && sprites->images[sprite].pixels != NULL) {
-            const ResourceImage *image = &sprites->images[sprite];
-            framebuffer_blit_transparent(buffer, &SCREEN_CLIP, x, CREDITS_Y, image->pixels, image->width, image->height);
+            framebuffer_blit_image(buffer, &SCREEN_CLIP, &sprites->images[sprite], x, CREDITS_Y, NULL);
         }
         x += CREDITS_DIGIT_PITCH;
     }
@@ -350,7 +364,7 @@ static void draw_starport_page(Framebuffer *buffer, const Interface *interface, 
         bool available = side->starport_stock[template_index] > 0 && !side->starport_order_pending && ordered < 6;
         draw_icon(buffer, data, assets, data->sprite_index.unit_icon[template_index], x, y, !available);
         if (side->starport_ordered[template_index] > 0) {
-            blit_sprite(buffer, &SCREEN_CLIP, &data->sprites, data->sprite_index.digit[side->starport_ordered[template_index] % 10], x + 4, y + 4);
+            blit_sprite(buffer, &SCREEN_CLIP, data, data->sprite_index.digit[side->starport_ordered[template_index] % 10], x + 4, y + 4);
         }
         char price[16];
         snprintf(price, sizeof price, "%d", side->starport_price[template_index]);
@@ -443,7 +457,7 @@ static void draw_radar(Framebuffer *buffer, const Interface *interface, const Wo
     int offset_y = RADAR_Y + (RADAR_SIZE - radar->height) / 2;
     for (int y = 0; y < radar->height; y++) {
         for (int x = 0; x < radar->width; x++) {
-            buffer->pixels[(offset_y + y) * SCREEN_WIDTH + offset_x + x] = radar->visible[y * radar->width + x];
+            framebuffer_put(buffer, offset_x + x, offset_y + y, radar->visible[y * radar->width + x]);
         }
     }
     for (int s = 0; s < SIDE_COUNT; s++) {
@@ -453,7 +467,7 @@ static void draw_radar(Framebuffer *buffer, const Interface *interface, const Wo
             if (!map_contains(&world->map, unit->tile_x, unit->tile_y)) continue;
             if (!shroud_is_revealed(&world->map.cells[unit->tile_y * world->map.width + unit->tile_x])) continue;
             if ((unit->flags & UNIT_AIR) && data->templates.units[unit->template_index].special_kind != KIND_ORNITHOPTER) continue;
-            buffer->pixels[(offset_y + unit->tile_y) * SCREEN_WIDTH + offset_x + unit->tile_x] = radar->colours.side[s];
+            framebuffer_put(buffer, offset_x + unit->tile_x, offset_y + unit->tile_y, radar->colours.side[s]);
         }
     }
     int view_x = offset_x + interface->view.scroll_x / TILE_PIXELS, view_y = offset_y + interface->view.scroll_y / TILE_PIXELS;
@@ -481,7 +495,7 @@ static void draw_power_bar(Framebuffer *buffer, const World *world, const Interf
     if (bar->pixels == NULL) return;
     int height = ratio < bar->height ? ratio : bar->height;
     ClipRect clip = {POWER_BAR_X, POWER_BAR_Y + bar->height - height, POWER_BAR_X + bar->width, POWER_BAR_Y + bar->height};
-    framebuffer_blit_transparent(buffer, &clip, POWER_BAR_X, POWER_BAR_Y, bar->pixels, bar->width, bar->height);
+    framebuffer_blit_image(buffer, &clip, bar, POWER_BAR_X, POWER_BAR_Y, NULL);
 }
 
 static const char *message_text(GameMessage message)
@@ -518,8 +532,14 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
 {
     const Side *side = &world->sides[interface->local_side];
     /* the interface frame: sidebar and top bar from the background image */
-    framebuffer_copy_rect(buffer, assets->background, VIEW_WIDTH, 0, SCREEN_WIDTH - VIEW_WIDTH, SCREEN_HEIGHT);
-    framebuffer_copy_rect(buffer, assets->background, 0, 0, VIEW_WIDTH, VIEW_TOP);
+    if (buffer->true_colour && assets->background16 != NULL) {
+        /* UIBB.R16: the 16-bit frame */
+        framebuffer_copy_rect15(buffer, assets->background16, VIEW_WIDTH, 0, SCREEN_WIDTH - VIEW_WIDTH, SCREEN_HEIGHT);
+        framebuffer_copy_rect15(buffer, assets->background16, 0, 0, VIEW_WIDTH, VIEW_TOP);
+    } else {
+        framebuffer_copy_rect(buffer, assets->background, VIEW_WIDTH, 0, SCREEN_WIDTH - VIEW_WIDTH, SCREEN_HEIGHT);
+        framebuffer_copy_rect(buffer, assets->background, 0, 0, VIEW_WIDTH, VIEW_TOP);
+    }
     draw_radar(buffer, interface, world, data, assets);
     draw_power_bar(buffer, world, interface, assets);
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
@@ -575,17 +595,19 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
 void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data, const uint8_t *remap)
 {
     size_t sprite = (size_t)interface->cursor_id * 8 + (size_t)interface->cursor_frame;
-    if (sprite >= data->cursors.count) return;
-    const ResourceImage *image = &data->cursors.images[sprite];
+    const Resource *cursors = game_data_cursors(data, buffer->true_colour);
+    if (sprite >= cursors->count) return;
+    const ResourceImage *image = &cursors->images[sprite];
     if (image->pixels == NULL) {
         sprite = (size_t)interface->cursor_id * 8;
-        image = &data->cursors.images[sprite];
+        image = &cursors->images[sprite];
     }
     if (image->pixels == NULL) return;
     /* MOUSE.R8 cursors are cropped from 48 x 48 cells centred on the pointer: the hot
        spot is the crop offset (negative), so the cell's origin is the pointer minus 24 */
     int x = interface->hover_x - CURSOR_CELL_HALF - image->hot_spot_x;
     int y = interface->hover_y - CURSOR_CELL_HALF - image->hot_spot_y;
-    if (remap != NULL) framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, remap);
+    if (buffer->true_colour) framebuffer_blit_image(buffer, &SCREEN_CLIP, image, x, y, NULL);
+    else if (remap != NULL) framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, remap);
     else framebuffer_blit_transparent(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
 }

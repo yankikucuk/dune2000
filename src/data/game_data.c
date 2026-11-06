@@ -78,6 +78,12 @@ bool game_data_load(GameData *data, const char *directory, char *error, size_t e
             return false;
         }
     }
+    /* the 16-bit sets are optional: without them the 16-bit mode uses the 8-bit pictures */
+    char path[1100];
+    game_data_path(data, "DATA.R16", path, sizeof path);
+    if (!resource_load_file(path, &data->sprites16) || data->sprites16.count != data->sprites.count) resource_free(&data->sprites16);
+    game_data_path(data, "MOUSE.R16", path, sizeof path);
+    if (!resource_load_file(path, &data->cursors16) || data->cursors16.count != data->cursors.count) resource_free(&data->cursors16);
     if (!sprite_index_build(&data->sprite_index, &data->templates, &data->sprites)) {
         snprintf(error, error_size, "DATA.R8 has fewer entries than Templates.bin requires");
         game_data_free(data);
@@ -90,8 +96,20 @@ void game_data_free(GameData *data)
 {
     resource_free(&data->sprites);
     resource_free(&data->cursors);
+    resource_free(&data->sprites16);
+    resource_free(&data->cursors16);
     uib_free(&data->text);
     uib_free(&data->samples);
     uib_free(&data->menus);
     uib_free(&data->colours);
+}
+
+const Resource *game_data_sprites(const GameData *data, bool true_colour)
+{
+    return true_colour && data->sprites16.count > 0 ? &data->sprites16 : &data->sprites;
+}
+
+const Resource *game_data_cursors(const GameData *data, bool true_colour)
+{
+    return true_colour && data->cursors16.count > 0 ? &data->cursors16 : &data->cursors;
 }

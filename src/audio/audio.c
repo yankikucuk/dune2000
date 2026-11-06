@@ -197,6 +197,9 @@ static const char *message_key(GameMessage message)
     case MESSAGE_REINFORCE: return "REINFORCE";
     case MESSAGE_PORT_ORDER: return "PORTORDER";
     case MESSAGE_SELL: return "SELL";
+    case MESSAGE_GUARDING: return "GUARDING";
+    case MESSAGE_RETREAT: return "RETREAT";
+    case MESSAGE_PRIMARY: return "PRIMARY";
     case MESSAGE_REPAIR_UNIT: return "REPAIRUNIT";
     case MESSAGE_UNIT_REPAIRED: return "UNITREPAIRED";
     case MESSAGE_BUILDING_LOST: return "BUILDINGLOST";

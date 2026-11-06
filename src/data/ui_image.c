@@ -66,7 +66,8 @@ static bool allocate(UiImage *out, int width, int height)
     out->height = height;
     out->rgba = malloc((size_t)width * (size_t)height * 4);
     out->pixels = malloc((size_t)width * (size_t)height);
-    return out->rgba != NULL && out->pixels != NULL;
+    out->rgb15 = malloc((size_t)width * (size_t)height * sizeof *out->rgb15);
+    return out->rgba != NULL && out->pixels != NULL && out->rgb15 != NULL;
 }
 
 static bool parse_bmp(const uint8_t *bytes, size_t size, UiImage *out)
@@ -175,6 +176,11 @@ bool ui_image_parse(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, 
         ui_image_free(out);
         return false;
     }
+    size_t count = (size_t)out->width * (size_t)out->height;
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *c = out->rgba + i * 4;
+        out->rgb15[i] = c[3] == 0 ? 0x8000 : (uint16_t)(((c[0] >> 3) << 10) | ((c[1] >> 3) << 5) | (c[2] >> 3));
+    }
     ui_image_requantize(out, matcher);
     return true;
 }
@@ -216,7 +222,9 @@ void ui_image_free(UiImage *image)
 {
     free(image->pixels);
     free(image->rgba);
+    free(image->rgb15);
     image->rgba = NULL;
+    image->rgb15 = NULL;
     image->pixels = NULL;
     image->width = image->height = 0;
 }

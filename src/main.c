@@ -55,6 +55,7 @@ typedef struct Options {
     const char *save_path;            /* F5 writes it, F8 reads it */
     const char *dump_path;
     const char *dump_page;            /* with --dump: draw this menu page instead of the map */
+    int depth;                        /* --depth 8 | 16: the starting colour depth (gGameBitsPerPixel), 16 by default */
     bool self_test;
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
 } Options;
@@ -65,7 +66,7 @@ static void print_usage(void)
             "usage: dune2000 --data <Data directory> [--map 2PLAY1 | --map path/to/file.MAP]\n"
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
-            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU]]\n"
+            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU]] [--depth 8|16]\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
@@ -107,6 +108,9 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->save_path = argv[++i];
         } else if (strcmp(argv[i], "--dump") == 0 && has_value) {
             options->dump_path = argv[++i];
+        } else if (strcmp(argv[i], "--depth") == 0 && has_value) {
+            options->depth = atoi(argv[++i]);
+            if (options->depth != 8 && options->depth != 16) return false;
         } else if (strcmp(argv[i], "--dump-page") == 0 && has_value) {
             options->dump_page = argv[++i];
         } else if (strcmp(argv[i], "--self-test") == 0) {
@@ -204,6 +208,7 @@ typedef struct Session {
     const Options *options;
     GameData data;
     Resource tileset;
+    Resource tileset16;        /* <tileset>.R16 for 16-bit mode, may be empty */
     TileAttributes attributes;
     MissionFile mission;
     bool has_mission;
@@ -211,6 +216,8 @@ typedef struct Session {
     ShadeTables shade;
     Palette game_palette;      /* PALETTE.BIN with the house colour blocks in 128..255 (0x44ace0) */
     UiResource ui;
+    UiResource ui16;           /* UI_ENG.R16 */
+    FileBytes background16;    /* UIBB.R16: 640 x 400 words */
     FileBytes background;      /* UIBB.R8, a raw 640 x 400 frame */
     Font font, font_colour;
     HudAssets hud;
@@ -319,6 +326,13 @@ static bool start_mission(Session *session)
         fprintf(stderr, "cannot load %s\n", path);
         return false;
     }
+    /* the 16-bit tiles; without them 16-bit mode draws the 8-bit ones through the palette */
+    resource_free(&session->tileset16);
+    snprintf(name, sizeof name, "%s.R16", tileset);
+    file_path_join(path, sizeof path, options->data_directory, name);
+    if (!resource_load_file(path, &session->tileset16) || session->tileset16.count != session->tileset.count) {
+        resource_free(&session->tileset16);
+    }
     snprintf(name, sizeof name, "bin/%s.BIN", attributes);
     file_path_join(path, sizeof path, options->data_directory, name);
     if (!tile_attributes_load(path, &session->attributes)) {
@@ -424,6 +438,14 @@ static bool load_session(Session *session)
         fprintf(stderr, "cannot load %s\n", path);
         return false;
     }
+    /* 16-bit interface (optional) */
+    file_path_join(path, sizeof path, options->data_directory, "UI_ENG.R16");
+    if (!ui_resource_load(path, &session->ui16)) memset(&session->ui16, 0, sizeof session->ui16);
+    file_path_join(path, sizeof path, options->data_directory, "UIBB.R16");
+    if (!file_bytes_read(path, &session->background16) || session->background16.size < (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * 2) {
+        file_bytes_free(&session->background16);
+    }
+    session->hud.background16 = session->background16.bytes != NULL ? (const uint16_t *)(const void *)session->background16.bytes : NULL;
     char fpl[1024];
     file_path_join(path, sizeof path, options->data_directory, "FONT.FNT");
     if (!font_load(path, NULL, &session->font)) {
@@ -449,6 +471,7 @@ static bool load_session(Session *session)
     if (options->music_directory != NULL) audio_set_music_directory(&session->audio, options->music_directory);
     if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
     if (!options->menu_mode) menu_set_game_palette(&session->menu, &session->game_palette);
+    menu_set_int(&session->menu, "gGameBitsPerPixel", options->depth != 0 ? options->depth : 16);
     char base[1024];
     platform_base_path(base, sizeof base);
     if (strstr(base, ".app/") != NULL) {
@@ -467,7 +490,10 @@ static void free_session(Session *session)
 {
     menu_free(&session->menu);
     resource_free(&session->tileset);
+    resource_free(&session->tileset16);
     ui_resource_free(&session->ui);
+    if (session->ui16.bytes != NULL) ui_resource_free(&session->ui16);
+    file_bytes_free(&session->background16);
     file_bytes_free(&session->background);
     font_free(&session->font);
     font_free(&session->font_colour);
@@ -475,13 +501,25 @@ static void free_session(Session *session)
     game_data_free(&session->data);
 }
 
+/* Prepare a frame in the chosen depth (gGameBitsPerPixel, spec 4.7): the
+   16-bit plane and the .R16 pictures, or the 8-bit plane and the .R8 ones;
+   `palette` is the palette the frame is shown with. */
+static void begin_frame(Framebuffer *buffer, Session *session, const Palette *palette)
+{
+    buffer->true_colour = menu_get_int(&session->menu, "gGameBitsPerPixel") == 16;
+    framebuffer_set_palette(buffer, palette);
+    session->hud.ui = buffer->true_colour && session->ui16.bytes != NULL ? &session->ui16 : &session->ui;
+}
+
 static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cursor)
 {
     const MapView *view = &session->interface.view;
+    const Resource *sprites = game_data_sprites(&session->data, buffer->true_colour);
+    const Resource *tiles = buffer->true_colour && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset;
     framebuffer_clear(buffer, 0);
-    map_view_draw_tiles(buffer, view, &session->world.map, &session->tileset, true);
-    map_view_draw_buildings(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index, &session->shade);
-    map_view_draw_units(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index, &session->shade);
+    map_view_draw_tiles(buffer, view, &session->world.map, tiles, true);
+    map_view_draw_buildings(buffer, view, &session->world, sprites, &session->data.sprite_index, &session->shade);
+    map_view_draw_units(buffer, view, &session->world, sprites, &session->data.sprite_index, &session->shade);
     hud_draw_selection(buffer, &session->interface, &session->world, &session->data);
     hud_draw_overlays(buffer, &session->interface, &session->world, &session->data);
     map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
@@ -497,8 +535,18 @@ static bool write_ppm(const char *path, const Framebuffer *buffer, const Palette
     if (stream == NULL) return false;
     fprintf(stream, "P6\n%d %d\n255\n", SCREEN_WIDTH, SCREEN_HEIGHT);
     for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) {
-        uint8_t index = buffer->pixels[i];
-        uint8_t rgb[3] = {palette->red[index], palette->green[index], palette->blue[index]};
+        uint8_t rgb[3];
+        if (buffer->true_colour) {
+            uint16_t v = buffer->rgb[i];
+            rgb[0] = (uint8_t)(((v >> 10) & 31) << 3);
+            rgb[1] = (uint8_t)(((v >> 5) & 31) << 3);
+            rgb[2] = (uint8_t)((v & 31) << 3);
+        } else {
+            uint8_t index = buffer->pixels[i];
+            rgb[0] = palette->red[index];
+            rgb[1] = palette->green[index];
+            rgb[2] = palette->blue[index];
+        }
         fwrite(rgb, 1, 3, stream);
     }
     fclose(stream);
@@ -516,9 +564,11 @@ static int run_dump(Session *session, const char *path)
         if (strcmp(page, "MAINMENU") != 0 && !menu_open(menu, page)) return 1;
         InputState input = {0};
         for (unsigned t = 0; t < 2000; t += 16) menu_update(menu, &input, t);
+        begin_frame(frame, session, &session->menu.palette);
         framebuffer_clear(frame, 0);
         menu_draw(menu, frame);
     } else {
+        begin_frame(frame, session, &session->game_palette);
         draw_frame(frame, session, false);
     }
     bool written = write_ppm(path, frame, page != NULL ? &session->menu.palette : &session->game_palette);
@@ -997,10 +1047,18 @@ static int run_game(Session *session)
         } else {
             quit = true;    /* nothing to show */
         }
+        /* the game palette while a world is shown, the menu palette otherwise */
+        bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
+        const Palette *shown = game_shown ? &session->game_palette : &menu->palette;
+        begin_frame(buffer, session, shown);
         if (session->in_game) {
             draw_frame(buffer, session, !menus_open);
             for (int i = 0; i < session->interface.new_message_count; i++) {
                 audio_announce(&session->audio, session->interface.new_messages[i]);
+            }
+            for (int i = 0; i < session->interface.ui_sample_count; i++) {
+                /* sidebar clicks and scrolls go through the voice queue like 0x458760 */
+                audio_queue_voice(&session->audio, audio_sound_id(&session->audio, session->interface.ui_samples[i]), false, 0, 0);
             }
             if (session->interface.response_count > 0) {
                 audio_unit_response(&session->audio, &session->world, session->interface.selection.units,
@@ -1014,9 +1072,8 @@ static int run_game(Session *session)
             menu_draw(menu, buffer);
             hud_draw_cursor(buffer, &session->interface, &session->data, menu->over_game ? NULL : menu->cursor_remap);
         }
-        /* the game palette while a world is shown, the menu palette otherwise */
-        bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
-        platform_present(platform, buffer, game_shown ? &session->game_palette : &menu->palette);
+        if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
+        else platform_present(platform, buffer, shown);
         if (sound) {
             int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
             if (wanted > 0) {

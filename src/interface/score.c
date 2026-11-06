@@ -247,9 +247,9 @@ static void draw_bar(Framebuffer *buffer, const UiImage *image, int x, int y, in
     if (width <= 0) return;
     if (image != NULL) {
         int w = width < image->width ? width : image->width;
-        for (int row = 0; row < image->height; row++) {
-            framebuffer_blit_transparent(buffer, &clip, x, y + row, image->pixels + (size_t)row * (size_t)image->width, w, 1);
-        }
+        ClipRect bar_clip = {x, y, x + w, y + image->height};
+        (void)clip;
+        menu_blit_image(buffer, &bar_clip, image, x, y, false);
     } else if (fallback != COLOUR_NONE) {
         framebuffer_fill(buffer, &clip, x, y, width, 10, (uint8_t)fallback);
     }
@@ -261,8 +261,7 @@ void score_draw(MenuSystem *menu, MenuPage *page, Framebuffer *buffer)
     ScoreScreen *screen = menu->score;
     if (screen == NULL) return;
     if (screen->house_picture != NULL) {
-        framebuffer_blit_transparent(buffer, &clip, 20, 40, screen->house_picture->pixels,
-                                     screen->house_picture->width, screen->house_picture->height);
+        menu_blit_image(buffer, &clip, screen->house_picture, 20, 40, false);
     }
     MenuColour red = menu_colour(menu, "Red");
     for (int i = 0; i < 3; i++) {

@@ -604,7 +604,8 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     menu_set_int(menu, "gNetWorms", 1);
     menu_set_int(menu, "gNetCrates", 1);
     menu_set_int(menu, "gUseCampaignSelection", 1);
-    menu_set_int(menu, "gBitsPerPixel", 8);
+    menu_set_int(menu, "gBitsPerPixel", 16);
+    menu_set_int(menu, "gGameBitsPerPixel", 16);     /* dword 0x4e6cdc: the retail build runs in 16-bit colour */
     menu_set_string(menu, "gNetPlayerName", menu->player_name);
     menu->cd_check_passed = true;
     return true;
@@ -1223,9 +1224,21 @@ static void bevel(Framebuffer *buffer, int x, int y, int w, int h, MenuColour hi
     }
 }
 
+void menu_blit_image(Framebuffer *buffer, const ClipRect *clip, const UiImage *image, int x, int y, bool opaque)
+{
+    if (image == NULL || image->pixels == NULL) return;
+    if (buffer->true_colour && image->rgb15 != NULL) {
+        framebuffer_blit_rgb15(buffer, clip, x, y, image->rgb15, image->width, image->height, !opaque);
+    } else if (opaque) {
+        framebuffer_blit_opaque(buffer, clip, x, y, image->pixels, image->width, image->height);
+    } else {
+        framebuffer_blit_transparent(buffer, clip, x, y, image->pixels, image->width, image->height);
+    }
+}
+
 static void blit(Framebuffer *buffer, const UiImage *image, int x, int y)
 {
-    if (image != NULL) framebuffer_blit_transparent(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
+    menu_blit_image(buffer, &SCREEN_CLIP, image, x, y, false);
 }
 
 static const char *widget_text(MenuSystem *menu, const MenuWidget *widget)
@@ -1287,8 +1300,7 @@ static void draw_listbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
         int offset = range > 0 ? (track - thumb) * w->top / range : 0;
         ClipRect thumb_clip = {column_x, w->y + 16 + offset, column_x + 16, w->y + 16 + offset + thumb};
         if (w->image[1] != NULL) {
-            framebuffer_blit_transparent(buffer, &thumb_clip, column_x, w->y + 16 + offset, w->image[1]->pixels,
-                                         w->image[1]->width, w->image[1]->height);
+            menu_blit_image(buffer, &thumb_clip, w->image[1], column_x, w->y + 16 + offset, false);
         } else {
             fill(buffer, column_x, w->y + 16 + offset, 16, thumb, w->colour[6]);
         }
@@ -1357,8 +1369,7 @@ static void draw_valuebar(MenuSystem *menu, Framebuffer *buffer, const MenuWidge
     int offset = range > 0 ? (w->width - knob) * (w->value - w->minimum) / range : 0;
     if (w->image[1] != NULL) {
         ClipRect knob_clip = {w->x + offset, w->y, w->x + offset + knob, w->y + w->height};
-        framebuffer_blit_transparent(buffer, &knob_clip, w->x + offset, w->y, w->image[1]->pixels,
-                                     w->image[1]->width, w->image[1]->height);
+        menu_blit_image(buffer, &knob_clip, w->image[1], w->x + offset, w->y, false);
     } else {
         fill(buffer, w->x + offset, w->y, knob, w->height, w->colour[1]);
         bevel(buffer, w->x + offset, w->y, knob, w->height, w->colour[2], w->colour[3]);
@@ -1378,18 +1389,19 @@ static void draw_animation(Framebuffer *buffer, const MenuWidget *w)
     const UiImage *strip = w->image[0];
     if (strip == NULL || w->frame_count <= 0) return;
     int frame = w->frame < w->frame_count ? w->frame : 0;
-    /* one frame of the strip: copy row by row from its column */
-    for (int row = 0; row < w->height && row < strip->height; row++) {
-        framebuffer_blit_transparent(buffer, &SCREEN_CLIP, w->x, w->y + row,
-                                     strip->pixels + (size_t)row * (size_t)strip->width + (size_t)frame * (size_t)w->width,
-                                     w->width, 1);
-    }
+    /* one frame of the strip: the whole strip shifted left, clipped to the widget */
+    ClipRect frame_clip = {w->x, w->y, w->x + w->width, w->y + w->height};
+    if (frame_clip.left < 0) frame_clip.left = 0;
+    if (frame_clip.top < 0) frame_clip.top = 0;
+    if (frame_clip.right > SCREEN_WIDTH) frame_clip.right = SCREEN_WIDTH;
+    if (frame_clip.bottom > SCREEN_HEIGHT) frame_clip.bottom = SCREEN_HEIGHT;
+    menu_blit_image(buffer, &frame_clip, strip, w->x - frame * w->width, w->y, false);
 }
 
 static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
 {
     if (page->has_background) {
-        framebuffer_blit_opaque(buffer, &SCREEN_CLIP, 0, 0, page->background.pixels, page->background.width, page->background.height);
+        menu_blit_image(buffer, &SCREEN_CLIP, &page->background, 0, 0, true);
     }
     /* CInterface::Draw (0x424630) draws by kind, not script order: group boxes,
        buttons, toggles, list boxes, check boxes, multistate boxes, edit boxes,

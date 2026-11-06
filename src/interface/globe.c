@@ -217,17 +217,17 @@ void globe_draw(MenuSystem *menu, MenuPage *page, Framebuffer *buffer)
             if (r->x[p] < left) left = r->x[p];
             if (r->y[p] < top) top = r->y[p];
         }
-        framebuffer_blit_transparent(buffer, &clip, left, top, image->pixels, image->width, image->height);
+        menu_blit_image(buffer, &clip, image, left, top, false);
     }
     if (globe->marker != NULL) {
         for (int i = 0; i < 2; i++) {
             if (globe->offered[i] < 1) continue;
-            for (int row = 0; row < globe->marker->height; row++) {
-                framebuffer_blit_transparent(buffer, &clip, globe->marker_x[i], globe->marker_y[i] + row,
-                                             globe->marker->pixels + (size_t)row * (size_t)globe->marker->width +
-                                                 (size_t)globe->marker_frame * MARKER_FRAME_WIDTH,
-                                             MARKER_FRAME_WIDTH, 1);
-            }
+            ClipRect marker_clip = {globe->marker_x[i], globe->marker_y[i], globe->marker_x[i] + MARKER_FRAME_WIDTH,
+                                    globe->marker_y[i] + globe->marker->height};
+            if (marker_clip.left < 0) marker_clip.left = 0;
+            if (marker_clip.top < 0) marker_clip.top = 0;
+            menu_blit_image(buffer, &marker_clip, globe->marker, globe->marker_x[i] - globe->marker_frame * MARKER_FRAME_WIDTH,
+                            globe->marker_y[i], false);
         }
     }
     /* the offered regions carry the mission names when hovered */

@@ -111,7 +111,8 @@ scroll, Escape quits. `--self-test` loads the map and every fixed
 table (`Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`, `BUILEXP`,
 `TECHPOS`, `COLOURS`, `FONT`, `CIRCLES`, `DATA.R8`, `MOUSE.R8`, the `.uib`
 tables) and exits;
-`--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid);
+`--depth 8|16` starts in 8-bit or 16-bit colour (16 by default, switchable
+from Game Options); `--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid);
 `--dump-page MAINMENU` draws a menu page instead of the map.
 Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
 an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).

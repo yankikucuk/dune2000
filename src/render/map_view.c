@@ -46,10 +46,16 @@ void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *ma
                 continue;
             }
             const ResourceImage *image = &tileset->images[cell->tile];
-            if (image->pixels == NULL || image->depth != 8) {
-                continue;
+            if (image->pixels == NULL) continue;
+            if (image->depth == 16) {
+                /* <tileset>.R16 in 16-bit mode (BlitTImageCopy 16 -> 16) */
+                if (buffer->true_colour) {
+                    framebuffer_blit_rgb15(buffer, &clip, x, y + VIEW_TOP, (const uint16_t *)(const void *)image->pixels,
+                                           image->width, image->height, false);
+                }
+            } else {
+                framebuffer_blit_opaque(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height);
             }
-            framebuffer_blit_opaque(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height);
         }
     }
 }
@@ -86,19 +92,31 @@ void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *m
     }
 }
 
-/* A sprite in a side's colour: index 0 transparent, 240..255 through the house remap. */
+/* The side whose colours the next sprites take (set per side by the draw loops). */
+typedef struct SideColours {
+    const uint8_t *remap;      /* 8-bit mode: 240..255 -> the side's palette block */
+    const uint8_t *half;       /* 8-bit mode: the shadow table HALF */
+    const uint16_t *house;     /* 16-bit mode: the side's 16 COLOURS.BIN entries for 240..255 */
+} SideColours;
+
+/* A sprite in a side's colour: index 0 transparent; in 8-bit mode through the
+   house remap, in 16-bit mode with its own palette (DATA.R16) and the side's
+   colours in entries 240..255 plus the index-1 shadow (spec 4.7). */
 static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const Resource *sprites, int sprite, int x, int y,
-                        const uint8_t remap[256])
+                        const SideColours *colours)
 {
     if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) {
         return;
     }
     const ResourceImage *image = &sprites->images[sprite];
-    if (image->pixels == NULL || image->depth != 8) {
+    if (image->pixels == NULL) return;
+    if (buffer->true_colour && (image->palette != NULL || image->depth == 16)) {
+        framebuffer_blit_image(buffer, clip, image, x - image->hot_spot_x, y - image->hot_spot_y, colours->house);
         return;
     }
-    framebuffer_blit_remap(buffer, clip, x - image->hot_spot_x, y - image->hot_spot_y, image->pixels,
-                           image->width, image->height, remap);
+    if (image->depth != 8) return;
+    framebuffer_blit_remap_shadow(buffer, clip, x - image->hot_spot_x, y - image->hot_spot_y, image->pixels,
+                                  image->width, image->height, colours->remap, colours->half);
 }
 
 void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *world,
@@ -109,7 +127,8 @@ void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *
     for (int pass = 0; pass < 2; pass++) {          /* ground units first, then air */
         for (int s = 0; s < SIDE_COUNT; s++) {
             const Side *side = &world->sides[s];
-            const uint8_t *remap = shade->house[side->colour & 7];
+            const SideColours colours = {shade->house[side->colour & 7], shade->half, world->data->house_colours[side->colour & 7]};
+            const SideColours *remap = &colours;
             for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
                 const Unit *unit = &side_object_const(side, i)->as.unit;
                 bool air = (unit->flags & UNIT_AIR) != 0;
@@ -155,7 +174,8 @@ void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const Wor
     const Templates *templates = &world->data->templates;
     for (int s = 0; s < SIDE_COUNT; s++) {
         const Side *side = &world->sides[s];
-        const uint8_t *remap = shade->house[side->colour & 7];
+        const SideColours colours = {shade->house[side->colour & 7], shade->half, world->data->house_colours[side->colour & 7]};
+        const SideColours *remap = &colours;
         for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
             const Building *building = &side_object_const(side, i)->as.building;
             const BuildingTemplate *template = &templates->buildings[building->template_index];
