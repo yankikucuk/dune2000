@@ -326,6 +326,9 @@ static void test_refinery_delivery(void)
         if (side_object(side, i)->as.unit.template_index == HARVESTER) harvester = &side_object(side, i)->as.unit;
     }
     EXPECT(harvester != NULL && harvester->refinery_index == refinery);
+    /* 0x486510 around the refinery dock (11, 12): the last free drivable
+       cell of the 3 x 3 box, row by row */
+    EXPECT(harvester->destination_x == 12 && harvester->destination_y == 13);
     EXPECT(abs(harvester->tile_x - 12) <= 1 && abs(harvester->tile_y - 11) <= 1);
     run(world, 600);
     /* the carryall has left the map and died; transports never count as built */

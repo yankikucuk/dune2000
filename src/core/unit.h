@@ -62,6 +62,12 @@ enum UnitAnimation {
 /* ModelAddUnit (0x43d2e0): create a unit of `template_index` on tile (x, y)
    with a pixel offset; a destination different from the tile sends it
    there. Returns the pool index or NO_OBJECT. */
+/** 0x4a2b80: the side's refinery whose far corner tile is nearest to
+    (x, y) (Manhattan, strictly less, starting from 0x4000), or NO_OBJECT.
+    Used for a harvester whose refinery has gone and for a harvester a
+    carryall has just delivered. */
+uint16_t unit_nearest_refinery(struct World *world, struct Side *side, int x, int y);
+
 uint16_t unit_spawn(struct World *world, int side, int template_index, int x, int y, int destination_x,
                     int destination_y, int offset_x, int offset_y);
 

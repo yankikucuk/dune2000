@@ -17,6 +17,43 @@
 #define OCCUPANCY_MASK 0x3f8u
 #define FRIGATE_OCCUPANCY_MASK 0x3e8u
 
+/* 0x486510: the cell a unit just set down by a carryall drives to. The
+   3 x 3 box around (x, y), clipped to the map, is scanned row by row and
+   the last cell that is unoccupied (0x3f8) and drivable wins, which
+   favours the lower right. With none, the last drivable cell whose
+   occupant side bits are the side's and that does not hold a building
+   alone (0x3f8 == 0x10) is written, but the scan still reports failure. */
+static bool landing_cell(const World *world, int side, int *x, int *y)
+{
+    int first_x = *x - 1 > 0 ? *x - 1 : 0;
+    int first_y = *y - 1 > 0 ? *y - 1 : 0;
+    int end_x = *x + 2 < world->map.width ? *x + 2 : world->map.width;
+    int end_y = *y + 2 < world->map.height ? *y + 2 : world->map.height;
+    bool found = false;
+    for (int row = first_y; row < end_y; row++) {
+        for (int column = first_x; column < end_x; column++) {
+            uint32_t flags = world->map.cells[row * world->map.width + column].flags;
+            if ((flags & OCCUPANCY_MASK) == 0 && (flags & CELL_DRIVE_ON)) {
+                *x = column;
+                *y = row;
+                found = true;
+            }
+        }
+    }
+    if (found) return true;
+    for (int row = first_y; row < end_y; row++) {
+        for (int column = first_x; column < end_x; column++) {
+            uint32_t flags = world->map.cells[row * world->map.width + column].flags;
+            if ((int)(flags & CELL_OCCUPANT_SIDE_MASK) == side && (flags & OCCUPANCY_MASK) != 0x10
+                && (flags & CELL_DRIVE_ON)) {
+                *x = column;
+                *y = row;
+            }
+        }
+    }
+    return false;
+}
+
 bool delivery_add(World *world, Side *side, int x, int y, int kind, int action, const uint8_t *units, int32_t due_tick)
 {
     (void)world;
@@ -211,18 +248,32 @@ bool delivery_unload(World *world, Side *side, GameObject *carrier)
             Unit *fresh = &object->as.unit;
             fresh->facing = unit->facing;
             const UnitTemplate *template = &world->data->templates.units[template_index];
+            /* 0x48683e: a harvester heads for spice afterwards; one set
+               down by a carryall belongs to the refinery nearest the drop
+               tile (0x4a2b80) and first drives next to that refinery's
+               dock, a frigate's to the least used refinery (unit_spawn,
+               0x4a2a80) */
+            int landing_x = x, landing_y = y;
             if (template->special_kind == KIND_HARVESTER) {
                 fresh->state = UNIT_STATE_HARVESTER_DRIVE;
                 fresh->previous_state = UNIT_STATE_HARVESTER_DRIVE;
+                if (delivery->kind == DELIVERY_CARRYALL) {
+                    uint16_t refinery = unit_nearest_refinery(world, side, x, y);
+                    if (refinery != NO_OBJECT) {
+                        const Building *building = &side_object(side, refinery)->as.building;
+                        const BuildingTemplate *dock = &world->data->templates.buildings[building->template_index];
+                        fresh->refinery_index = refinery;
+                        landing_x = building->origin_x + dock->exit_x;
+                        landing_y = building->origin_y + dock->exit_y;
+                    }
+                }
             } else {
                 fresh->previous_state = UNIT_STATE_IDLE;
             }
             if (delivery->kind == DELIVERY_CARRYALL) {
-                int fx, fy;
-                if (find_free_neighbour_of(world, object, side->index, &fx, &fy)) {
-                    fresh->destination_x = (uint8_t)fx;
-                    fresh->destination_y = (uint8_t)fy;
-                }
+                landing_cell(world, side->index, &landing_x, &landing_y);
+                fresh->destination_x = (uint8_t)landing_x;
+                fresh->destination_y = (uint8_t)landing_y;
                 unit_set_state(world, object, UNIT_STATE_TRAVEL);
             } else if (template->special_kind != KIND_CARRYALL) {
                 unit_set_state(world, object, UNIT_STATE_LEAVE_PAD);

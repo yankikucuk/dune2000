@@ -300,10 +300,7 @@ static uint16_t least_used_refinery(World *world, Side *side)
     return best;
 }
 
-/* 0x4a2b80: the refinery whose far corner tile is nearest (Manhattan,
-   strictly less, from 0x4000) to a tile, for a harvester whose refinery
-   has gone. */
-static uint16_t nearest_refinery_to_tile(World *world, Side *side, int x, int y)
+uint16_t unit_nearest_refinery(World *world, Side *side, int x, int y)
 {
     uint16_t best = NO_OBJECT;
     int best_distance = 0x4000;
@@ -692,11 +689,9 @@ static void state_travel(World *world, Side *side, GameObject *object)
             return;
         }
         if (!unit_fly_to_target(world, side, object, false)) {
-            if ((unit->flags & UNIT_DELIVERY_FLIGHT) && !(unit->flags & UNIT_LEAVING)) {
-                unit->state = UNIT_STATE_CARRYALL_JOB;
-            } else {
-                unit_set_state(world, object, UNIT_STATE_IDLE);
-            }
+            /* 0x4811ec: arrived aircraft always go idle; a delivery carrier
+               starts its descent from the idle state a tick later (0x48049b) */
+            unit_set_state(world, object, UNIT_STATE_IDLE);
         }
         return;
     }
@@ -922,7 +917,7 @@ static void state_return_to_refinery(World *world, Side *side, GameObject *objec
             }
         }
     } else {
-        uint16_t found = nearest_refinery_to_tile(world, side, unit->tile_x, unit->tile_y);
+        uint16_t found = unit_nearest_refinery(world, side, unit->tile_x, unit->tile_y);
         if (found != NO_OBJECT) {
             int dock_x, dock_y;
             building_dock(world, &side_object(side, found)->as.building, &dock_x, &dock_y);
@@ -1064,12 +1059,14 @@ static bool state_dying(World *world, Side *side, GameObject *object)
 
 static void state_rise(World *world, GameObject *object)
 {
+    /* 0x4806d4: the height test comes before the climb, so the carrier
+       turns idle one tick after reaching cruising height */
     Unit *unit = &object->as.unit;
-    unit->altitude += 1 << 16;
     if (unit->altitude >= AIR_ALTITUDE) {
-        unit->altitude = AIR_ALTITUDE;
         unit_set_state(world, object, UNIT_STATE_IDLE);
+        return;
     }
+    unit->altitude += 1 << 16;
 }
 
 /* 0x47d7d0: one facing step per delay for aircraft; true when facing. */
@@ -1085,16 +1082,24 @@ static bool air_turn(World *world, Unit *unit, int wanted)
     return false;
 }
 
+/* FlyToTarget converts 16.16 positions to pixels and pixels to tiles
+   rounding toward zero (cdq; and edx, mask; add; sar), unlike an
+   arithmetic shift, which matters 4 tiles outside the left / top edge. */
+static int32_t pixel_toward_zero(int32_t fixed) { return fixed / 65536; }
+static int tile_toward_zero(int32_t pixel) { return pixel / TILE_PIXELS; }
+
 bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruise)
 {
+    /* 0x47d2f0. A dying aircraft keeps its step and heading (0x47d309); a
+       cruising one flies at template speed and still turns towards its
+       turret facing (0x47d6e7); otherwise it steers to the target. */
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
     int32_t speed = unit->step;
-    bool done = cruise;
+    bool dying = unit->state == UNIT_STATE_DYING;
+    bool done = cruise || dying;
+    bool turn = !dying;
     (void)side;
-    if (unit->state == UNIT_STATE_DYING) {
-        done = true;
-    }
     if (!done) {
         int kind = template->special_kind;
         if (kind == KIND_ORNITHOPTER || kind == KIND_BIRD) {
@@ -1117,21 +1122,23 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
                 }
             }
         }
+        /* 0x47d378: the tile bytes are compared unsigned, so a carrier
+           leaves once a byte reaches width + 4 / height + 4 (a tile left of
+           or above the map wraps to 255) */
         int margin = 4;
-        bool outside = unit->next_tile_x >= world->map.width + margin || unit->next_tile_y >= world->map.height + margin
-                    || (int8_t)unit->next_tile_x < -margin || (int8_t)unit->next_tile_y < -margin;
+        bool outside = unit->next_tile_x >= world->map.width + margin || unit->next_tile_y >= world->map.height + margin;
         if (outside && (unit->flags & UNIT_DELIVERY_FLIGHT) && (unit->flags & UNIT_LEAVING)) {
             unit_set_state(world, object, UNIT_STATE_DYING);
             return true;
         }
         int32_t target_x = ((int32_t)(int8_t)unit->destination_x << 21) + 0x100000;
         int32_t target_y = ((int32_t)(int8_t)unit->destination_y << 21) + 0x100000;
-        int tile_x = (unit->x >> 16) >> 5, tile_y = (unit->y >> 16) >> 5;
-        int target_tile_x = (target_x >> 16) >> 5, target_tile_y = (target_y >> 16) >> 5;
+        int32_t px = pixel_toward_zero(unit->x), tx = pixel_toward_zero(target_x);
+        int32_t py = pixel_toward_zero(unit->y), ty = pixel_toward_zero(target_y);
+        int tile_x = tile_toward_zero(px), tile_y = tile_toward_zero(py);
+        int target_tile_x = tile_toward_zero(tx), target_tile_y = tile_toward_zero(ty);
         if (kind != KIND_ORNITHOPTER && tile_x == target_tile_x && tile_y == target_tile_y) {
             bool moved = false;
-            int32_t px = unit->x >> 16, tx = target_x >> 16;
-            int32_t py = unit->y >> 16, ty = target_y >> 16;
             if (px / 2 < tx / 2) { unit->x += 1 << 16; moved = true; }
             else if (px / 2 > tx / 2) { unit->x -= 1 << 16; moved = true; }
             if (py / 2 < ty / 2) { unit->y += 1 << 16; moved = true; }
@@ -1169,11 +1176,12 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
         }
         unit->turret_facing = (uint8_t)(trig_angle((unit->x - target_x) >> 16, (target_y - unit->y) >> 16) >> 7);
         unit->flags |= UNIT_ON_COURSE;
-    } else {
+        turn = !done;
+    } else if (!dying) {
         speed = template->speed;
     }
     unit->step = speed;
-    if (!done) {
+    if (turn) {
         air_turn(world, unit, unit->turret_facing);
     }
     int radius = (speed >> 11) & 511;
@@ -1182,8 +1190,8 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
     if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
         map_cell(&world->map, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_DEATH_MARK;
     }
-    unit->tile_x = unit->next_tile_x = (uint8_t)((unit->x >> 16) >> 5);
-    unit->tile_y = unit->next_tile_y = (uint8_t)((unit->y >> 16) >> 5);
+    unit->tile_x = unit->next_tile_x = (uint8_t)tile_toward_zero(pixel_toward_zero(unit->x));
+    unit->tile_y = unit->next_tile_y = (uint8_t)tile_toward_zero(pixel_toward_zero(unit->y));
     if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
         map_cell(&world->map, unit->tile_x, unit->tile_y)->flags |= CELL_DEATH_MARK;
     }

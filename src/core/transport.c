@@ -122,8 +122,10 @@ bool transport_carryall_idle(World *world, Side *side, GameObject *carrier)
     Unit *unit = &carrier->as.unit;
     if (unit->flags & UNIT_DELIVERY_FLIGHT) {
         if ((unit->flags & UNIT_CARRIED) && !(unit->flags & UNIT_LEAVING)) {
-            if (unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) {
-                unit->state = UNIT_STATE_CARRYALL_JOB;
+            /* 0x48049b: over the drop tile (next tile, +0x4c/+0x4d) the
+               descent starts through SetUnitState (0x486130) */
+            if (unit->next_tile_x == unit->destination_x && unit->next_tile_y == unit->destination_y) {
+                unit_set_state(world, carrier, UNIT_STATE_CARRYALL_JOB);
             } else {
                 unit_set_state(world, carrier, UNIT_STATE_TRAVEL);
             }
