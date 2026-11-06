@@ -22,4 +22,10 @@ void shade_tables_build(ShadeTables *tables, const Palette *palette)
         }
         tables->half[c] = palette_nearest_in_range(palette, red / 2, green / 2, blue / 2, 0, SEARCH_LIMIT);
     }
+    /* the sprites keep their house pixels at 240..255; each side colour owns the
+       palette block 128 + colour * 16 (0x44ace0 fills it from COLOURS.BIN) */
+    for (int colour = 0; colour < 8; colour++) {
+        for (int c = 0; c < 256; c++) tables->house[colour][c] = (uint8_t)c;
+        for (int i = 0; i < 16; i++) tables->house[colour][240 + i] = (uint8_t)(128 + colour * 16 + i);
+    }
 }

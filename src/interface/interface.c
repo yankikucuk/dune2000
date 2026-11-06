@@ -129,11 +129,12 @@ ObjectKind interface_object_at(const World *world, const MapView *view, int scre
     return OBJECT_FREE;
 }
 
+#define PLACEMENT_BLOCKING_MASK 0x13f8u
+
 bool interface_placement_valid(const World *world, int side, int template_index, int tile_x, int tile_y)
 {
     const BuildingTemplate *template = &world->data->templates.buildings[template_index];
     uint32_t mask = building_placement_mask(template);
-    bool concrete = template->kind == BUILDING_KIND_CONCRETE;
     bool adjacent = false;
     for (int row = 0; row < 4; row++) {
         for (int column = 0; column < 4; column++) {
@@ -141,8 +142,9 @@ bool interface_placement_valid(const World *world, int side, int template_index,
             int cx = tile_x + column, cy = tile_y + row;
             if (!map_contains(&world->map, cx, cy) || cy < 1) return false;
             const MapCell *cell = map_cell((Map *)&world->map, cx, cy);
-            /* LayConcrete skips occupied or unbuildable cells instead of refusing (0x43dce3) */
-            if (!concrete && ((cell->flags & OCCUPANCY_MASK) || !(cell->flags & CELL_BUILD_ON))) return false;
+            /* the placement cursor rule (0x40fda0), concrete included: no unit, building,
+               crate or bloom entry (0x13f8) and buildable ground */
+            if ((cell->flags & PLACEMENT_BLOCKING_MASK) || !(cell->flags & CELL_BUILD_ON)) return false;
             for (int dy = -2; dy <= 2 && !adjacent; dy++) {
                 for (int dx = -2; dx <= 2 && !adjacent; dx++) {
                     int nx = cx + dx, ny = cy + dy;
@@ -672,7 +674,15 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
     switch (interface->cursor_mode) {
     case CURSOR_MODE_REPAIR:
         kind = interface_object_at(world, &interface->view, x, y, &side, &index);
-        interface->cursor_id = (kind != OBJECT_FREE && side == interface->local_side) ? CURSOR_REPAIR_OK : CURSOR_REPAIR;
+        interface->cursor_id = CURSOR_REPAIR;    /* the crossed-out spanner */
+        if (kind == OBJECT_BUILDING && side == interface->local_side) {
+            /* the turning spanner only over an own building that a repair would help */
+            const Building *building = &side_object(&world->sides[side], index)->as.building;
+            const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+            if ((template->initial_flags & BUILDING_REAL) && building->hit_points < template->hit_points) {
+                interface->cursor_id = CURSOR_REPAIR_OK;
+            }
+        }
         break;
     case CURSOR_MODE_SELL:
         kind = interface_object_at(world, &interface->view, x, y, &side, &index);

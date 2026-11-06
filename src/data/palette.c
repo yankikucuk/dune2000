@@ -49,3 +49,17 @@ uint8_t palette_nearest_index(const Palette *palette, int red, int green, int bl
 {
     return palette_nearest_in_range(palette, red, green, blue, 2, 256);
 }
+
+void palette_apply_house_colours(Palette *out, const Palette *base, const uint16_t colours[8][16])
+{
+    *out = *base;
+    for (int colour = 0; colour < 8; colour++) {
+        for (int i = 0; i < 16; i++) {
+            uint16_t value = colours[colour][i];
+            int index = 128 + colour * 16 + i;
+            out->red[index] = (uint8_t)(((value >> 10) & 31) << 3);
+            out->green[index] = (uint8_t)(((value >> 5) & 31) << 3);
+            out->blue[index] = (uint8_t)((value & 31) << 3);
+        }
+    }
+}

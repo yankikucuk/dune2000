@@ -13,6 +13,7 @@ typedef struct ShadeTables {
     uint8_t darken[SHADE_LEVELS][256];   /* row i: nearest(c * (31 - i) / 32), row 0 identity */
     uint8_t lighten[SHADE_LEVELS][256];  /* nearest(c + (63 - c) * i / 32) */
     uint8_t half[256];                   /* nearest(c / 2), shadows */
+    uint8_t house[8][256];               /* identity, except 240..255 -> 128 + colour * 16 + i (DoPaletteStuff 0x6d1e90) */
 } ShadeTables;
 
 /* Build the tables; nearest-colour searches cover the first 240 entries. */

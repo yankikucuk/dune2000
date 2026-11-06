@@ -172,6 +172,13 @@ static void test_route_and_move(void)
     EXPECT(ticks > 60 && ticks < 400);
     EXPECT(!(map_cell(&world->map, 2, 5)->flags & CELL_VEHICLE_OR_BUILDING));
     EXPECT(map_cell(&world->map, 10, 5)->flags & CELL_VEHICLE_OR_BUILDING);
+    /* every cell the unit passed is free again (occupancy bits 0x3f8 and the owner side) */
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            if (x == 10 && y == 5) continue;
+            EXPECT((map_cell(&world->map, x, y)->flags & (0x3f8u | CELL_OCCUPANT_SIDE_MASK)) == 0);
+        }
+    }
     /* the unit revealed the shroud on its way */
     EXPECT(shroud_is_revealed(map_cell(&world->map, 10, 5)) && shroud_is_revealed(map_cell(&world->map, 2, 5)));
     EXPECT(!shroud_is_revealed(map_cell(&world->map, 15, 15)));
@@ -181,6 +188,33 @@ static void test_route_and_move(void)
     unit->hit_points = 20;
     EXPECT(unit_step_speed(world, unit, true) == (int32_t)(2 * 0.85 * 65536));
     free(path);
+    free(world);
+    free(data);
+}
+
+/* An infantry squad walking away leaves no stale slot or side bits behind:
+   concrete and buildings check those bits (0x13f8) before they go down. */
+static void test_infantry_leaves_cells_clean(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    GameObject *soldiers[5];
+    for (int i = 0; i < 5; i++) {
+        uint16_t index = unit_spawn(world, 1, i < 4 ? INFANTRY : TRIKE, 3 + i / 4, 3, 3 + i / 4, 3, 0, 0);
+        soldiers[i] = side_object(&world->sides[1], index);
+    }
+    for (int i = 0; i < 5; i++) unit_order_move(world, &world->sides[1], soldiers[i], 12, 12);
+    for (int t = 0; t < 3000; t++) world_tick(world);
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            bool occupied = false;
+            for (int i = 0; i < 5; i++) occupied |= soldiers[i]->as.unit.tile_x == x && soldiers[i]->as.unit.tile_y == y;
+            if (occupied) continue;
+            uint32_t flags = map_cell(&world->map, x, y)->flags;
+            if (flags & (0x3f8u | CELL_OCCUPANT_SIDE_MASK)) fprintf(stderr, "stale bits %#x at %d,%d\n", flags & 0x3ffu, x, y);
+            EXPECT((flags & (0x3f8u | CELL_OCCUPANT_SIDE_MASK)) == 0);
+        }
+    }
     free(world);
     free(data);
 }
@@ -246,6 +280,7 @@ int main(void)
     test_turning();
     test_passability();
     test_route_and_move();
+    test_infantry_leaves_cells_clean();
     test_harvesting();
     test_death();
     return 0;

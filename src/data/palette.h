@@ -22,6 +22,10 @@ bool palette_load_file(const char *path, Palette *out);
    distance over the entries first..limit-1, the first minimum wins. */
 uint8_t palette_nearest_in_range(const Palette *palette, int red, int green, int blue, int first, int limit);
 
+/* The in-game palette (0x44ace0): a copy of `base` whose entries 128..255 are the
+   eight house colour blocks of COLOURS.BIN (RGB555, dark to light). */
+void palette_apply_house_colours(Palette *out, const Palette *base, const uint16_t colours[8][16]);
+
 /* The search used by the colour constants of 0x432aa0: entries 2..255. */
 uint8_t palette_nearest_index(const Palette *palette, int red, int green, int blue);
 

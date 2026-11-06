@@ -20,6 +20,8 @@ typedef struct HudAssets {
     uint8_t font_map[256];           /* FONT.BIN */
     uint8_t font_colour_remap[16];   /* shade -> palette index for the white row of FONTCOL.FPL */
     const ShadeTables *shade;
+    const Palette *palette;          /* the palette the frame is shown with */
+    const char *player_name;         /* gNetPlayerName, shown on the score panel */
     uint8_t grey_remap[256];         /* BlitClipTImageColoured (0x41a810): palette index -> its grey */
 } HudAssets;
 

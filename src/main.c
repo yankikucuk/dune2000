@@ -165,6 +165,7 @@ typedef struct Session {
     bool has_mission;
     World world;
     ShadeTables shade;
+    Palette game_palette;      /* PALETTE.BIN with the house colour blocks in 128..255 (0x44ace0) */
     UiResource ui;
     FileBytes background;      /* UIBB.R8, a raw 640 x 400 frame */
     Font font, font_colour;
@@ -186,6 +187,8 @@ static int house_index(char house)
 {
     return house == 'H' ? 1 : house == 'O' ? 2 : 0;
 }
+
+static void use_palette(Session *session, const Palette *palette);
 
 /* Resolve a campaign mission by stem: "<MISSIONS>/_<STEM>.MIS" (or without the underscore) and "<MISSIONS>/<STEM>.MAP". */
 static bool campaign_paths_for_stem(const Options *options, const char *stem, Session *session)
@@ -285,6 +288,9 @@ static bool start_mission(Session *session)
     world_place_buildings(&session->world);
     world_place_units(&session->world);
     if (skirmish) skirmish_setup(&session->world, &session->skirmish);
+    palette_apply_house_colours(&session->game_palette, &session->data.palette, session->data.house_colours);
+    use_palette(session, &session->game_palette);
+    if (session->menu.data != NULL) menu_set_game_palette(&session->menu, &session->game_palette);
     /* computer control (ActivateAI for every record with byte +1, spec 3.1 step 12): the
        mission's opponent records, or every other side that owns something; never the
        player's side, whose record the practice and Harkonnen / Ordos missions also mark */
@@ -328,6 +334,21 @@ static const char *mission_music(const Session *session)
     return session->data.campaign[house_index(session->house) * 10 + session->mission_number].music;
 }
 
+/* Rebuild everything derived from the shown palette: shade tables, the grey
+   copy of icons and the colour font remap (white row 15 of FONTCOL.FPL). */
+static void use_palette(Session *session, const Palette *palette)
+{
+    shade_tables_build(&session->shade, palette);
+    session->hud.palette = palette;
+    hud_build_grey_remap(&session->hud, palette);
+    for (int shade = 0; shade < 16; shade++) {
+        int entry = 15 * 16 + shade;
+        session->hud.font_colour_remap[shade] = palette_nearest_in_range(palette,
+            session->font_colour.palette_red[entry] >> 2, session->font_colour.palette_green[entry] >> 2,
+            session->font_colour.palette_blue[entry] >> 2, 0, 240);
+    }
+}
+
 static bool load_session(Session *session)
 {
     const Options *options = session->options;
@@ -344,7 +365,6 @@ static bool load_session(Session *session)
         return false;
     }
     char path[1024];
-    shade_tables_build(&session->shade, &session->data.palette);
     file_path_join(path, sizeof path, options->data_directory, "UI_ENG.R8");
     if (!ui_resource_load(path, &session->ui)) {
         fprintf(stderr, "cannot load %s\n", path);
@@ -373,17 +393,12 @@ static bool load_session(Session *session)
     session->hud.font_colour = &session->font_colour;
     session->hud.shade = &session->shade;
     memcpy(session->hud.font_map, session->data.font_map, 256);
-    hud_build_grey_remap(&session->hud, &session->data.palette);
-    for (int shade = 0; shade < 16; shade++) {
-        /* the white row (15) of FONTCOL.FPL, 8-bit channels to 6-bit */
-        int entry = 15 * 16 + shade;
-        session->hud.font_colour_remap[shade] = palette_nearest_in_range(&session->data.palette,
-            session->font_colour.palette_red[entry] >> 2, session->font_colour.palette_green[entry] >> 2,
-            session->font_colour.palette_blue[entry] >> 2, 0, 240);
-    }
+    use_palette(session, &session->data.palette);
+    session->hud.player_name = session->menu.player_name;
     if (!options->menu_mode && !start_mission(session)) return false;
     audio_init(&session->audio, &session->data, options->data_directory, options->menu_mode ? 0 : session->world.sides[session->world.local_side].house);
     if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
+    if (!options->menu_mode) menu_set_game_palette(&session->menu, &session->game_palette);
     char base[1024];
     platform_base_path(base, sizeof base);
     if (strstr(base, ".app/") != NULL) {
@@ -415,8 +430,8 @@ static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cu
     const MapView *view = &session->interface.view;
     framebuffer_clear(buffer, 0);
     map_view_draw_tiles(buffer, view, &session->world.map, &session->tileset, true);
-    map_view_draw_buildings(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index);
-    map_view_draw_units(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index);
+    map_view_draw_buildings(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index, &session->shade);
+    map_view_draw_units(buffer, view, &session->world, &session->data.sprites, &session->data.sprite_index, &session->shade);
     hud_draw_selection(buffer, &session->interface, &session->world, &session->data);
     hud_draw_overlays(buffer, &session->interface, &session->world, &session->data);
     map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
@@ -456,9 +471,38 @@ static int run_dump(Session *session, const char *path)
     } else {
         draw_frame(frame, session, false);
     }
-    bool written = write_ppm(path, frame, &session->data.palette);
+    bool written = write_ppm(path, frame, page != NULL ? &session->data.palette : &session->game_palette);
     free(frame);
     return written ? 0 : 1;
+}
+
+/* Cells whose occupancy bits (0x3f8) no live unit or building explains: they
+   block concrete and placement although they look empty. */
+static int count_stale_cells(const World *world)
+{
+    static uint8_t claimed[MAP_MAX_SIZE * MAP_MAX_SIZE];
+    memset(claimed, 0, sizeof claimed);
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            const Unit *unit = &side_object_const(side, i)->as.unit;
+            if (unit->tile_x < world->map.width && unit->tile_y < world->map.height) {
+                claimed[unit->tile_y * world->map.width + unit->tile_x] = 1;
+                if (unit->flags & UNIT_BLOCK_TO_MARKED) claimed[unit->next_tile_y * world->map.width + unit->next_tile_x] = 1;
+            }
+        }
+    }
+    int stale = 0;
+    for (int y = 0; y < world->map.height; y++) {
+        for (int x = 0; x < world->map.width; x++) {
+            uint32_t flags = world->map.cells[y * world->map.width + x].flags;
+            if ((flags & 0x3e8u) && !(flags & CELL_BUILDING) && !claimed[y * world->map.width + x]) {
+                if (stale < 5) fprintf(stderr, "stale occupancy %#x at %d,%d\n", flags & 0x3ffu, x, y);
+                stale++;
+            }
+        }
+    }
+    return stale;
 }
 
 static int run_self_test(Session *session)
@@ -476,6 +520,7 @@ static int run_self_test(Session *session)
            units, buildings, world->local_side, credits_total(&world->sides[world->local_side]), world->sides[world->local_side].power_ratio,
            world->campaign.event_count,
            world->campaign.condition_count, world->won, world->lost);
+    printf("stale occupied cells: %d\n", count_stale_cells(world));
     printf("world: %d x %d, %d pre-placed objects, %d flags, %d specials, %d live objects after %d ticks\n",
            world->map.width, world->map.height, world->preplaced_count, world->flag_count, specials, objects, SELF_TEST_TICKS);
     printf("tables: %d units, %d buildings, %d bullets, %d explosions, %zu sprites, %zu texts\n",
@@ -829,7 +874,9 @@ static int run_game(Session *session)
             menu_draw(menu, buffer);
             hud_draw_cursor(buffer, &session->interface, &session->data);
         }
-        platform_present(platform, buffer, &session->data.palette);
+        /* the game palette while a world is shown, the menu palette otherwise */
+        bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
+        platform_present(platform, buffer, game_shown ? &session->game_palette : &session->data.palette);
         if (sound) {
             int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
             if (wanted > 0) {

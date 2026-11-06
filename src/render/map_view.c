@@ -86,7 +86,9 @@ void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *m
     }
 }
 
-static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const Resource *sprites, int sprite, int x, int y)
+/* A sprite in a side's colour: index 0 transparent, 240..255 through the house remap. */
+static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const Resource *sprites, int sprite, int x, int y,
+                        const uint8_t remap[256])
 {
     if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) {
         return;
@@ -95,18 +97,19 @@ static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const Resourc
     if (image->pixels == NULL || image->depth != 8) {
         return;
     }
-    framebuffer_blit_transparent(buffer, clip, x - image->hot_spot_x, y - image->hot_spot_y, image->pixels,
-                                 image->width, image->height);
+    framebuffer_blit_remap(buffer, clip, x - image->hot_spot_x, y - image->hot_spot_y, image->pixels,
+                           image->width, image->height, remap);
 }
 
 void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *world,
-                         const Resource *sprites, const SpriteIndex *index)
+                         const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade)
 {
     const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
     const Templates *templates = &world->data->templates;
     for (int pass = 0; pass < 2; pass++) {          /* ground units first, then air */
         for (int s = 0; s < SIDE_COUNT; s++) {
             const Side *side = &world->sides[s];
+            const uint8_t *remap = shade->house[side->colour & 7];
             for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
                 const Unit *unit = &side_object_const(side, i)->as.unit;
                 bool air = (unit->flags & UNIT_AIR) != 0;
@@ -133,12 +136,12 @@ void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *
                 if (rotation >= templates->unit_rotations[element]) {
                     rotation = 0;
                 }
-                blit_sprite(buffer, &clip, sprites, index->unit[element][row][rotation], screen_x, screen_y);
+                blit_sprite(buffer, &clip, sprites, index->unit[element][row][rotation], screen_x, screen_y, remap);
                 int turret = template->turret_element;
                 if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
                     int turret_rotation = template->facing_frame[unit->turret_facing & 31];
                     if (turret_rotation >= templates->unit_rotations[turret]) turret_rotation = 0;
-                    blit_sprite(buffer, &clip, sprites, index->unit[turret][0][turret_rotation], screen_x, screen_y);
+                    blit_sprite(buffer, &clip, sprites, index->unit[turret][0][turret_rotation], screen_x, screen_y, remap);
                 }
             }
         }
@@ -146,12 +149,13 @@ void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *
 }
 
 void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const World *world,
-                             const Resource *sprites, const SpriteIndex *index)
+                             const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade)
 {
     const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
     const Templates *templates = &world->data->templates;
     for (int s = 0; s < SIDE_COUNT; s++) {
         const Side *side = &world->sides[s];
+        const uint8_t *remap = shade->house[side->colour & 7];
         for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
             const Building *building = &side_object_const(side, i)->as.building;
             const BuildingTemplate *template = &templates->buildings[building->template_index];
@@ -170,14 +174,14 @@ void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const Wor
                 int frame = building->build_up_counter / 3;
                 if (frame < template->buildup_body_frame) {
                     blit_sprite(buffer, &clip, sprites, index->buildup_set[template->buildup_set][frame < ANIMATION_SET_FRAMES ? frame : 0],
-                                screen_x, screen_y);
+                                screen_x, screen_y, remap);
                     continue;
                 }
             }
             if (frames == 0 && damaged) {
-                blit_sprite(buffer, &clip, sprites, index->building_damaged[element][0], screen_x, screen_y);
+                blit_sprite(buffer, &clip, sprites, index->building_damaged[element][0], screen_x, screen_y, remap);
             } else {
-                blit_sprite(buffer, &clip, sprites, index->building_base[element], screen_x, screen_y);
+                blit_sprite(buffer, &clip, sprites, index->building_base[element], screen_x, screen_y, remap);
             }
             if (frames > 0) {
                 int frame = building->frame;
@@ -187,19 +191,19 @@ void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const Wor
                 }
                 if (frame >= frames) frame = 0;
                 int sprite = damaged ? index->building_damaged[element][frame] : index->building_frame[element][frame];
-                blit_sprite(buffer, &clip, sprites, sprite, screen_x, screen_y);
+                blit_sprite(buffer, &clip, sprites, sprite, screen_x, screen_y, remap);
             }
             int turret = template->turret_element;
             if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
                 int facing_frame = template->turret_facing_frame[building->turret_facing & 31];
                 blit_sprite(buffer, &clip, sprites, index->building_frame[turret][facing_frame < BUILDING_FRAMES ? facing_frame : 0],
-                            screen_x + template->exit_x, screen_y + template->exit_y);
+                            screen_x + template->exit_x, screen_y + template->exit_y, remap);
             }
             if ((building->flags & (BUILDING_FACTORY_BUSY | BUILDING_ONE_SHOT_ACTIVITY)) && (building->flags & BUILDING_HAS_ACTIVITY)) {
                 int rate = template->activity_rate > 0 ? template->activity_rate : 1;
                 int frame = building->activity_counter / rate;
                 blit_sprite(buffer, &clip, sprites, index->activity_set[template->activity_set][frame < ANIMATION_SET_FRAMES ? frame : 0],
-                            screen_x, screen_y);
+                            screen_x, screen_y, remap);
             }
         }
     }

@@ -75,14 +75,14 @@ void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, i
    0x4161d0). Its palette handle is rewritten every frame from the blink counter
    0x50b7c8 (0..40): entries 2..15 become (R, G, B) = (c + 20, c + 210, c + 20),
    a pulsing green; entry 1 keeps the black outline of FONTCOL.FPL. */
-static void draw_icon_label(Framebuffer *buffer, const GameData *data, const HudAssets *assets, const Interface *interface,
+static void draw_icon_label(Framebuffer *buffer, const HudAssets *assets, const Interface *interface,
                             int x, int y, const char *text)
 {
     const Font *font = assets->font_colour;
     int counter = (int)(interface->frame % 41);
     uint8_t remap[256] = {0};
-    remap[1] = palette_nearest_in_range(&data->palette, 0, 0, 0, 1, 240);
-    uint8_t green = palette_nearest_in_range(&data->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240);
+    remap[1] = palette_nearest_in_range(assets->palette, 0, 0, 0, 1, 240);
+    uint8_t green = palette_nearest_in_range(assets->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240);
     for (int i = 2; i < 16; i++) remap[i] = green;
     int width = font_string_width(font, assets->font_map, text);
     int left = x + (ICON_WIDTH - width) / 2;
@@ -296,10 +296,13 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
         if (side->building_build.type == type) {
             draw_icon_with_progress(buffer, data, assets, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
             if (side->building_build.on_hold) {
-                draw_icon_label(buffer, data, assets, interface, BUILDING_COLUMN_X, y, "Hold");
+                draw_icon_label(buffer, assets, interface, BUILDING_COLUMN_X, y, "Hold");
             } else if (side->building_build.progress >= PROGRESS_COMPLETE) {
-                draw_icon_label(buffer, data, assets, interface, BUILDING_COLUMN_X, y, "Ready");
+                draw_icon_label(buffer, assets, interface, BUILDING_COLUMN_X, y, "Ready");
             }
+        } else if (side->building_build.type >= 0) {
+            /* another building is in production: the greyscale copy (0x40ea62) */
+            draw_icon_with_progress(buffer, data, assets, icon, BUILDING_COLUMN_X, y, 0);
         } else {
             draw_icon(buffer, data, assets, icon, BUILDING_COLUMN_X, y, false);
         }
@@ -320,9 +323,9 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
         }
         if (record != NULL) {
             draw_icon_with_progress(buffer, data, assets, icon, UNIT_COLUMN_X, y, record->progress);
-            if (record->on_hold) draw_icon_label(buffer, data, assets, interface, UNIT_COLUMN_X, y, "Hold");
+            if (record->on_hold) draw_icon_label(buffer, assets, interface, UNIT_COLUMN_X, y, "Hold");
             else if (record->progress >= PROGRESS_COMPLETE) {
-                draw_icon_label(buffer, data, assets, interface, UNIT_COLUMN_X, y, "Ready");
+                draw_icon_label(buffer, assets, interface, UNIT_COLUMN_X, y, "Ready");
             }
         } else {
             draw_icon(buffer, data, assets, icon, UNIT_COLUMN_X, y, false);
@@ -372,13 +375,51 @@ static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, c
         int icon = data->sprite_index.building_icon[template_index];
         if (side->upgrade_build.type == type) {
             draw_icon_with_progress(buffer, data, assets, icon, x, y, side->upgrade_build.progress);
-            if (side->upgrade_build.on_hold) draw_icon_label(buffer, data, assets, interface, x, y, "Hold");
+            if (side->upgrade_build.on_hold) draw_icon_label(buffer, assets, interface, x, y, "Hold");
         } else if (production_can_upgrade(world, side, type)) {
             draw_icon(buffer, data, assets, icon, x, y, false);
         } else {
             /* not upgradeable now: the greyscale copy (0x41a810, the panel 0x40f090) */
             draw_icon_with_progress(buffer, data, assets, icon, x, y, 0);
         }
+    }
+}
+
+static const char *text_of(const GameData *data, const char *key, const char *fallback)
+{
+    int row = uib_find_key_nocase(&data->text, key);
+    return row >= 0 ? data->text.entries[row].value : fallback;
+}
+
+/* The score panel of the map toggle (0x40d460): the plain radar frame, the
+   headings UI_Name / UI_Score, then one row per listed side 12 pixels apart
+   from 20 below the top: the name on the left and the units plus buildings
+   it destroyed right-aligned to the frame's right edge, in the side's text
+   colour (palette 128 + colour * 16 + 9). Sides under computer control are
+   not listed in a single-player game. */
+static void draw_score_panel(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                             const HudAssets *assets)
+{
+    blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[UI_SINGLE_RADAR_FRAME_FIRST + 3], RADAR_X, RADAR_Y);
+    const Font *font = assets->font;
+    uint8_t heading = palette_nearest_in_range(assets->palette, 0xc8 >> 2, 0xc8 >> 2, 0xdc >> 2, 1, 128);
+    int right = RADAR_X + RADAR_SIZE - 4;
+    hud_draw_text(buffer, assets, RADAR_X + 4, RADAR_Y + 4, text_of(data, "UI_Name", "Name"), heading);
+    const char *score_heading = text_of(data, "UI_Score", "Score");
+    hud_draw_text(buffer, assets, right - font_string_width(font, assets->font_map, score_heading), RADAR_Y + 4, score_heading, heading);
+    int y = RADAR_Y + 20;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        const Side *side = &world->sides[s];
+        if (!side->active) continue;
+        if (s != interface->local_side && world->opponents[s].active) continue;
+        uint8_t colour = (uint8_t)(128 + (side->colour & 7) * 16 + 9);
+        const char *name = s == interface->local_side && assets->player_name != NULL && assets->player_name[0]
+                         ? assets->player_name : text_of(data, "UI_Computer", "Computer");
+        hud_draw_text(buffer, assets, RADAR_X + 4, y, name, colour);
+        char score[16];
+        snprintf(score, sizeof score, "%d", side->enemy_units_destroyed + side->enemy_buildings_destroyed);
+        hud_draw_text(buffer, assets, right - font_string_width(font, assets->font_map, score), y, score, colour);
+        y += 12;
     }
 }
 
@@ -389,6 +430,10 @@ static void draw_radar(Framebuffer *buffer, const Interface *interface, const Wo
     bool outpost = false;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
         if (data->templates.buildings[side_object_const(side, i)->as.building.template_index].kind == BUILDING_KIND_OUTPOST) outpost = true;
+    }
+    if (interface->map_toggle) {
+        draw_score_panel(buffer, interface, world, data, assets);
+        return;
     }
     int frame_index = UI_SINGLE_RADAR_FRAME_FIRST + (side->house < 3 ? side->house : 3);
     blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[frame_index], RADAR_X, RADAR_Y);

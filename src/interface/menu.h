@@ -163,7 +163,8 @@ typedef struct MenuSystem {
     const GameData *data;
     char data_directory[1024];
     char save_directory[1024];   /* GameSave: saves and hs.dat (set by the application) */
-    PaletteMatcher matcher;
+    PaletteMatcher matcher;        /* the menu palette (PALETTE.BIN) */
+    PaletteMatcher game_matcher;   /* the in-game palette, for pages opened over a running game */
     const HudAssets *hud;
     MenuPage *pages[MENU_PAGE_SLOTS];
     int page_count;
@@ -193,6 +194,9 @@ typedef struct MenuSystem {
 
 bool menu_init(MenuSystem *menu, const GameData *data, const char *data_directory, const HudAssets *hud);
 void menu_free(MenuSystem *menu);
+/* The palette shown while a world runs (house colours in 128..255); pages opened
+   over the game match their pictures and colours against it. */
+void menu_set_game_palette(MenuSystem *menu, const Palette *palette);
 
 /* Open a page by registry name on top of the stack (0x45b650). False when the script is missing. */
 bool menu_open(MenuSystem *menu, const char *name);

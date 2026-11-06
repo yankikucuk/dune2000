@@ -16,6 +16,17 @@ static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
 #define BUTTON_HOLD_MS 500
 #define LIST_TEXT_MARGIN 22      /* the scroll column (16) and the text inset */
 
+static PaletteMatcher *active_matcher(MenuSystem *menu)
+{
+    return menu->over_game ? &menu->game_matcher : &menu->matcher;
+}
+
+void menu_set_game_palette(MenuSystem *menu, const Palette *palette)
+{
+    palette_matcher_free(&menu->game_matcher);
+    palette_matcher_init(&menu->game_matcher, palette);
+}
+
 /* ---- variables ---- */
 
 static MenuVariable *find_variable(MenuSystem *menu, const char *name, bool create)
@@ -96,7 +107,7 @@ MenuColour menu_colour(MenuSystem *menu, const char *name)
     if (row <= 0) return COLOUR_NONE;                                      /* row 0 is Transparent */
     uint32_t packed = menu->data->colours.entries[row].extra[0];
     int blue = packed & 0xff, green = (packed >> 8) & 0xff, red = (packed >> 16) & 0xff;
-    return palette_matcher_index(&menu->matcher, red, green, blue);
+    return palette_matcher_index(active_matcher(menu), red, green, blue);
 }
 
 int menu_text_id(const MenuSystem *menu, const char *key)
@@ -120,7 +131,7 @@ const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *nam
     if (page->image_count == MENU_PAGE_IMAGES) return NULL;
     int slot = page->image_count++;
     snprintf(page->image_names[slot], MENU_NAME_LENGTH, "%s", name);
-    if (!ui_image_load(menu->data_directory, name, &menu->matcher, &page->images[slot])) {
+    if (!ui_image_load(menu->data_directory, name, active_matcher(menu), &page->images[slot])) {
         fprintf(stderr, "menu: no image %s\n", name);
         return NULL;
     }
@@ -231,12 +242,13 @@ static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block,
         widget->colour[5] = menu_colour(menu, a[base + 5]);    /* font down */
         widget->image[0] = menu_page_image(menu, page, a[base + 6]);
         widget->image[1] = menu_page_image(menu, page, a[base + 7]);
-        /* several scripts give a button a smaller box than its picture (in-game
-           "Briefing" / "Resume": 70 x 20 on 140 x 20 art); the picture is what the
-           player sees, so it sets the text centre and the clickable area */
+        /* several scripts give a button another box than its picture (in-game
+           "Briefing": 70 x 20 on 140 x 20 art, skirmish "Start": 90 x 15 on 72 x 22);
+           the picture is what the player sees, so it sets the text centre and
+           the clickable area */
         if (widget->image[0] != NULL) {
-            if (widget->image[0]->width > widget->width) widget->width = widget->image[0]->width;
-            if (widget->image[0]->height > widget->height) widget->height = widget->image[0]->height;
+            widget->width = widget->image[0]->width;
+            widget->height = widget->image[0]->height;
         }
         break;
     }
@@ -483,7 +495,7 @@ bool menu_open(MenuSystem *menu, const char *name)
         const UiBlock *block = &script.blocks[i];
         if (block->keyword == UI_KEYWORD_BACKGROUND) {
             if (strcmp(block->name, "NONE") != 0 &&
-                ui_image_load(menu->data_directory, block->name, &menu->matcher, &page->background)) {
+                ui_image_load(menu->data_directory, block->name, active_matcher(menu), &page->background)) {
                 page->has_background = true;
             }
             continue;
@@ -544,6 +556,7 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     menu->hud = hud;
     snprintf(menu->data_directory, sizeof menu->data_directory, "%s", data_directory);
     palette_matcher_init(&menu->matcher, &data->palette);
+    palette_matcher_init(&menu->game_matcher, &data->palette);
     snprintf(menu->player_name, sizeof menu->player_name, "Player");
     snprintf(menu->save_directory, sizeof menu->save_directory, "GameSave");
     /* defaults of dune2000.cfg (11.8) and the Init values the scripts expect */
@@ -574,6 +587,7 @@ void menu_free(MenuSystem *menu)
     score_close(menu);
     globe_close(menu);
     palette_matcher_free(&menu->matcher);
+    palette_matcher_free(&menu->game_matcher);
 }
 
 /* ---- requests and navigation ---- */
@@ -779,16 +793,42 @@ static void value_bar_from_mouse(MenuSystem *menu, MenuPage *page, MenuWidget *b
     }
 }
 
+/* The slider thumb of a list box: the visible share of the rows, at least 12 px. */
+static int list_thumb_height(const MenuSystem *menu, const MenuWidget *list)
+{
+    int rows = list_visible_rows(menu, list);
+    int track = list->height - 32;
+    int thumb = list->entry_count > rows ? track * rows / list->entry_count : track;
+    return thumb < 12 ? 12 : thumb;
+}
+
+/* Dragging the thumb: the pointer's place on the track sets the first visible row. */
+static void list_drag_thumb(const MenuSystem *menu, MenuWidget *list, int y)
+{
+    int rows = list_visible_rows(menu, list);
+    int range = list->entry_count - rows;
+    int track = list->height - 32;
+    int thumb = list_thumb_height(menu, list);
+    if (range <= 0 || track <= thumb) return;
+    int position = y - (list->y + 16) - thumb / 2;
+    if (position < 0) position = 0;
+    if (position > track - thumb) position = track - thumb;
+    list->top = (position * range + (track - thumb) / 2) / (track - thumb);
+}
+
 static void list_click(MenuSystem *menu, MenuPage *page, MenuWidget *list, int x, int y)
 {
     int rows = list_visible_rows(menu, list);
     int arrow = 16;
     if (x >= list->x + list->width - arrow) {
-        /* the scroll column: top arrow, bottom arrow, else the slider track */
+        /* the scroll column: top arrow, bottom arrow, else the slider track (drag) */
         if (y < list->y + arrow) {
             if (list->top > 0) list->top--;
         } else if (y >= list->y + list->height - arrow) {
             if (list->top + rows < list->entry_count) list->top++;
+        } else {
+            list->pressed = true;
+            list_drag_thumb(menu, list, y);
         }
         return;
     }
@@ -976,8 +1016,9 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     if (input->left_released) mouse_up(menu, page, input->mouse_x, input->mouse_y);
     if (input->left_held) {
         for (int i = 0; i < page->widget_count; i++) {
-            MenuWidget *bar = &page->widgets[i];
-            if (bar->type == WIDGET_VALUEBAR && bar->pressed) value_bar_from_mouse(menu, page, bar, input->mouse_x);
+            MenuWidget *widget = &page->widgets[i];
+            if (widget->type == WIDGET_VALUEBAR && widget->pressed) value_bar_from_mouse(menu, page, widget, input->mouse_x);
+            if (widget->type == WIDGET_LISTBOX && widget->pressed) list_drag_thumb(menu, widget, input->mouse_y);
         }
     }
     if (input->pressed[KEY_ESCAPE]) key_escape(menu, page);
@@ -1139,8 +1180,7 @@ static void draw_listbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
     int track = w->height - 32;
     if (track > 0) {
         bevel(buffer, column_x, w->y + 16, 16, track, w->colour[5], w->colour[4]);
-        int thumb = w->entry_count > rows ? track * rows / w->entry_count : track;
-        if (thumb < 12) thumb = 12;
+        int thumb = list_thumb_height(menu, w);
         int range = w->entry_count > rows ? w->entry_count - rows : 0;
         int offset = range > 0 ? (track - thumb) * w->top / range : 0;
         ClipRect thumb_clip = {column_x, w->y + 16 + offset, column_x + 16, w->y + 16 + offset + thumb};
