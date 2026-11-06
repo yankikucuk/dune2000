@@ -43,10 +43,11 @@ enum BuildingState {
 };
 
 /* MyVersionOfBuilding (0x455370): the side's house template of a building
-   type id, or -1. */
+   type id (the last one whose owner mask holds the house, else the first
+   of the type), or -1 when the type has no template. */
 int building_house_version(const struct World *world, const struct Side *side, int type_id);
 
-/* MyVersionOfUnit (0x455490). */
+/* MyVersionOfUnit (0x455490): the same choice among the unit templates. */
 int unit_house_version(const struct World *world, const struct Side *side, int type_id);
 
 /* Footprint check of order 38 (0x43f160): every footprint cell inside the

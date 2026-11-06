@@ -445,6 +445,15 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
 
 /* ---- helpers shared by the states ---- */
 
+/* 0x4854d0: the unit stands on a building cell, or reserved one as its
+   next tile while that reservation is marked. */
+static bool unit_on_building_cell(World *world, const Unit *unit)
+{
+    if (map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_BUILDING) return true;
+    return (unit->flags & UNIT_BLOCK_TO_MARKED)
+        && (map_cell(&world->map, unit->next_tile_x, unit->next_tile_y)->flags & CELL_BUILDING);
+}
+
 bool unit_can_be_displaced(const World *world, const GameObject *object)
 {
     const Unit *unit = &object->as.unit;
@@ -664,22 +673,46 @@ static void state_travel(World *world, Side *side, GameObject *object)
 
 static void state_move_to_tile(World *world, Side *side, GameObject *object)
 {
+    /* esMoveToTile (0x481240, spec 7.4): the occupant of the destination
+       decides first. Same-side infantry with a free slot (or the tile the
+       mover already reserved) and a hostile the mover may pass are
+       ignored; the mover itself is no obstacle; a friendly blocker is
+       asked to scatter; a hostile one is waited for. */
     Unit *unit = &object->as.unit;
-    const MapCell *cell = map_cell(&world->map, unit->destination_x, unit->destination_y);
-    uint32_t busy = cell->flags & 0x3f8u;
-    if (busy != 0 && !(unit->flags & UNIT_BLOCK_TO_MARKED)) {
-        int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
-        bool hostile = world->diplomacy[side->index][occupant] != 0;
-        if (!can_unit_use_square(world, unit->destination_x, unit->destination_y, object, side->index, ROUTE_STRICT)) {
-            if (hostile) {
-                return;    /* wait */
-            }
-            unit_scatter_on_tile(world, &world->sides[occupant], object, unit->destination_x, unit->destination_y);
+    const UnitTemplate *template = template_of(world, unit);
+    bool harvester = template->special_kind == KIND_HARVESTER;
+    if (template->special_kind == KIND_CARRYALL) {
+        unit_set_state(world, object, UNIT_STATE_IDLE);
+        return;
+    }
+    int dest_x = unit->destination_x, dest_y = unit->destination_y;
+    uint32_t flags = map_cell(&world->map, dest_x, dest_y)->flags;
+    int occupant_side = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
+    GameObject *blocker = (flags & 0x3f8u) ? movement_unit_on_tile(world, occupant_side, dest_x, dest_y) : NULL;
+    if (blocker != NULL && occupant_side == side->index) {
+        bool both_infantry = template->infantry && template_of(world, &blocker->as.unit)->infantry;
+        if (both_infantry && (free_infantry_slot_mask(flags) != 0
+                              || (unit->next_tile_x == dest_x && unit->next_tile_y == dest_y))) {
+            blocker = NULL;
+        }
+    } else if (blocker != NULL && world->diplomacy[side->index][occupant_side] != 0
+               && can_unit_use_square(world, dest_x, dest_y, object, side->index, ROUTE_STRICT)) {
+        blocker = NULL;
+    }
+    if (blocker == NULL || blocker == object) {
+        if (!move_unit_simple(world, side, object, true, true)) {
+            unit_set_state(world, object, harvester ? UNIT_STATE_HARVEST : UNIT_STATE_IDLE);
             return;
         }
+    } else if (world->diplomacy[side->index][occupant_side] == 0) {
+        unit_scatter_on_tile(world, &world->sides[occupant_side], object, dest_x, dest_y);
     }
-    if (!move_unit_simple(world, side, object, true, true)) {
-        bool harvester = template_of(world, unit)->special_kind == KIND_HARVESTER;
+    /* 0x4813b1: a unit that is not mid-step gives up unless it still stands
+       on a building cell (0x4854d0), so a unit leaving a factory keeps
+       waiting at the exit while one blocked in the open goes idle and stops
+       holding the tile it reserved (the barracks exit stayed shut for good
+       without this, which stalled the computer's unit production). */
+    if (unit->steps_left == 0 && !unit_on_building_cell(world, unit)) {
         unit_set_state(world, object, harvester ? UNIT_STATE_HARVEST : UNIT_STATE_IDLE);
     }
 }

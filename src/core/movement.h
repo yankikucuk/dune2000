@@ -39,6 +39,10 @@ void next_square_on_line(int x, int y, int tx, int ty, int *out_x, int *out_y);
    alternately clockwise and counter-clockwise; false when none is free. */
 bool find_free_neighbour(struct World *world, const GameObject *object, int side, int *out_x, int *out_y);
 
+/* UnitOnTile (0x4a1e70): the first unit of `side` standing on (x, y) or
+   reserving it as its next tile; NULL when there is none. */
+GameObject *movement_unit_on_tile(struct World *world, int side, int x, int y);
+
 /* First free infantry slot mask (0x435740): 0x200 .. 0x20, or 0 when full. */
 unsigned free_infantry_slot_mask(uint32_t cell_flags);
 

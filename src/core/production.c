@@ -9,6 +9,7 @@
 #include "core/world.h"
 
 #include <math.h>
+#include <string.h>
 
 #define OCCUPANCY_MASK 0x3e8u
 #define BUILDING_REPAIR_VALUE 12
@@ -105,15 +106,38 @@ int production_unit_factor(const World *world, const Side *side, int template_in
     return factor * credits_speed_percent(production_level(world, side)) / 100;
 }
 
-static bool prerequisite_met(const Side *side, int type_id, uint8_t houses, uint8_t level)
+/* Owner house masks (+0x04) of the side's buildings, OR-ed per type id
+   (0x454e27 .. 0x454f00). A type whose count already dropped to zero is
+   left out, so a building being removed no longer counts. */
+static void owned_house_masks(const World *world, const Side *side, uint8_t masks[TYPE_COUNT])
+{
+    const Templates *templates = templates_of(world);
+    memset(masks, 0, TYPE_COUNT);
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const BuildingTemplate *template = &templates->buildings[side_object_const(side, i)->as.building.template_index];
+        if (side->buildings_of_type[template->type_id] > 0) masks[template->type_id] |= template->house_mask;
+    }
+}
+
+/* A dependency is met when a building of the type is owned whose owner
+   house mask intersects `houses` and that type reached the upgrade
+   `level` (0x45501a .. 0x455076). */
+static bool dependency_met(const Side *side, const uint8_t masks[TYPE_COUNT], int type_id, uint8_t houses, uint8_t level)
 {
     if (type_id < 0 || type_id >= TYPE_COUNT) return true;
-    if (!(houses & (1u << side->house))) return true;
-    return side->buildings_of_type[type_id] > 0 && side->upgrade_level[type_id] >= level;
+    return (masks[type_id] & houses) != 0 && side->upgrade_level[type_id] >= level;
 }
 
 void production_recompute_buildable(World *world, Side *side)
 {
+    /* BuildableSet (0x454d70): every template is tested, not just the
+       side's own version; a template that passes makes its type buildable
+       and the side's own version of that type (MyVersionOfBuilding 0x455370,
+       MyVersionOfUnit 0x455490) goes into the sidebar. The house masks of
+       the dependencies are matched against the owners of the buildings the
+       side actually has, so a unit whose factory house mask (+0x2c) misses
+       every owned factory never appears (the computer otherwise chose it
+       and waited for it forever). */
     const Templates *templates = templates_of(world);
     int before = 0, after = 0;
     for (int t = 0; t < TYPE_COUNT; t++) {
@@ -124,32 +148,27 @@ void production_recompute_buildable(World *world, Side *side)
     }
     int yard_type = construction_yard_type(world);
     if (yard_type < 0 || side->buildings_of_type[yard_type] == 0) return;
+    uint8_t masks[TYPE_COUNT];
+    owned_house_masks(world, side, masks);
     for (int i = 0; i < templates->building_count; i++) {
         const BuildingTemplate *template = &templates->buildings[i];
-        int version = building_house_version(world, side, template->type_id);
-        if (version != i) continue;
         if (template->tech_level[0] > side->tech_level) continue;
-        if (!prerequisite_met(side, template->prerequisite1, template->prerequisite1_houses, template->prerequisite1_level)) continue;
-        if (!prerequisite_met(side, template->prerequisite2, template->prerequisite2_houses, template->prerequisite2_level)) continue;
-        side->buildable_building[template->type_id] = (int8_t)i;
+        if (!dependency_met(side, masks, template->prerequisite1, template->prerequisite1_houses, template->prerequisite1_level)) continue;
+        if (!dependency_met(side, masks, template->prerequisite2, template->prerequisite2_houses, template->prerequisite2_level)) continue;
+        int version = building_house_version(world, side, template->type_id);
+        if (version >= 0) side->buildable_building[template->type_id] = (int8_t)version;
     }
     for (int i = 0; i < templates->unit_count; i++) {
         const UnitTemplate *template = &templates->units[i];
-        int version = unit_house_version(world, side, template->type_id);
-        if (version != i) continue;
         if (template->tech_level > side->tech_level) continue;
         if (template->factory_type < 0 || template->factory_type >= TYPE_COUNT) continue;
-        if (template->factory_house_mask & (1u << side->house)) {
-            if (side->buildings_of_type[template->factory_type] == 0) continue;
-            if (side->upgrade_level[template->factory_type] < template->factory_level) continue;
-        } else if (side->buildings_of_type[template->factory_type] == 0) {
-            continue;
-        }
+        if (!dependency_met(side, masks, template->factory_type, template->factory_house_mask, template->factory_level)) continue;
         if (template->second_dependency >= 0 && template->second_dependency < TYPE_COUNT
-            && side->buildings_of_type[template->second_dependency] == 0) continue;
+            && masks[template->second_dependency] == 0) continue;
         if (template->multiplayer_only && world->game_type == GAME_CAMPAIGN) continue;
         if (template->special_kind == KIND_THUMPER && !world->worms_option) continue;
-        side->buildable_unit[template->type_id] = (int8_t)i;
+        int version = unit_house_version(world, side, template->type_id);
+        if (version >= 0) side->buildable_unit[template->type_id] = (int8_t)version;
     }
     for (int t = 0; t < TYPE_COUNT; t++) {
         after += side->buildable_building[t] >= 0;

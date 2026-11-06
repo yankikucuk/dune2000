@@ -60,7 +60,7 @@ static int slot_of_mask(unsigned mask)
 }
 
 /* UnitOnTile (0x4a1e70): the unit of `side` standing on or reserving (x, y). */
-static GameObject *unit_on_tile(World *world, int side, int x, int y)
+GameObject *movement_unit_on_tile(World *world, int side, int x, int y)
 {
     Side *owner = &world->sides[side];
     for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
@@ -77,7 +77,7 @@ static GameObject *unit_on_tile(World *world, int side, int x, int y)
 /* 0x4863c0: a blocker counts as moving when a step, a route or a flight is in progress. */
 static bool blocker_is_moving(World *world, int occupant, int x, int y)
 {
-    const GameObject *blocker = unit_on_tile(world, occupant, x, y);
+    const GameObject *blocker = movement_unit_on_tile(world, occupant, x, y);
     if (blocker == NULL) {
         return false;
     }
@@ -107,8 +107,14 @@ bool can_unit_use_square(World *world, int x, int y, const GameObject *object, i
     if (template->special_kind == KIND_SANDWORM) {
         return (flags & CELL_SAND) && !(flags & CELL_SANDWORM);
     }
-    if (infantry && busy == CELL_BUILDING && (flags & CELL_BUILDING_DRIVE_ON) && occupant == side) {
-        return true;    /* entering the own building through its entrance cell */
+    if (!infantry && busy == CELL_BUILDING && (flags & CELL_BUILDING_DRIVE_ON) && occupant == side) {
+        /* a vehicle may drive onto the drive-on cells of its own buildings
+           (repair pad ring, factory exits). The original skips this rule
+           for infantry (0x445f81 `test dl, dl; jne`, dl = template +0x11);
+           spec 10.4 rule 3 has it the wrong way round. Without it a
+           vehicle leaving the light factory never reached the exit
+           waypoint (2, 1) and blocked the factory for good. */
+        return true;
     }
     if (flags & CELL_BUILDING) {
         /* a building cell is passable only for the unit that may enter it:

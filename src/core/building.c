@@ -49,28 +49,32 @@ int building_tile_y(const World *world, const Building *building)
 
 int building_house_version(const World *world, const Side *side, int type_id)
 {
+    /* MyVersionOfBuilding (0x455370): the LAST template of the type whose owner mask
+       holds the side's house, else the first template of the type (both
+       carryall templates carry every house, so the second one is used) */
     const Templates *templates = &world->data->templates;
-    int fallback = -1;
+    int found = -1;
     for (int i = 0; i < templates->building_count; i++) {
         const BuildingTemplate *template = &templates->buildings[i];
         if (template->type_id != type_id) continue;
-        if (template->house_mask & (1u << side->house)) return i;
-        if (fallback < 0) fallback = i;
+        if ((template->house_mask & (1u << side->house)) || found < 0) found = i;
     }
-    return fallback;
+    return found;
 }
 
 int unit_house_version(const World *world, const Side *side, int type_id)
 {
+    /* MyVersionOfUnit (0x455490): the LAST template of the type whose owner mask
+       holds the side's house, else the first template of the type (both
+       carryall templates carry every house, so the second one is used) */
     const Templates *templates = &world->data->templates;
-    int fallback = -1;
+    int found = -1;
     for (int i = 0; i < templates->unit_count; i++) {
         const UnitTemplate *template = &templates->units[i];
         if (template->type_id != type_id) continue;
-        if (template->house_mask & (1u << side->house)) return i;
-        if (fallback < 0) fallback = i;
+        if ((template->house_mask & (1u << side->house)) || found < 0) found = i;
     }
-    return fallback;
+    return found;
 }
 
 static bool footprint_bit(uint32_t mask, int column, int row)
