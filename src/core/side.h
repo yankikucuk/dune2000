@@ -34,6 +34,7 @@ typedef struct ProductionRecord {
     int32_t paid;             /* credits paid so far */
     uint8_t on_hold;
     uint8_t placement_pending;/* order 38 queued but not executed */
+    uint8_t launched;         /* +0x11: a special weapon's order 48 has been sent (DoSpecialWeapons) */
 } ProductionRecord;
 
 /* A delivery queue record (spec 6.7, +0x262ec). */

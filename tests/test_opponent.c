@@ -207,10 +207,75 @@ static void test_attack_group(void)
     free(data);
 }
 
+
+/* DoSpecialWeapons (0x408d50): a complete Death Hand slot sends one order 48
+   at a target of the hostile side, and only once per slot. DoProtection
+   (0x402b50): a protected template hit recently gets the flag and, without
+   airlifts, a rampaging splinter group at its tile. */
+static void test_special_weapons_and_protection(void)
+{
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->unit_count = 4;
+    t->units[3] = t->units[TANK];
+    t->units[3].special_kind = KIND_DEATH_HAND;
+    t->units[3].type_id = 24;
+    t->units[3].primary_weapon = 0xff;
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 4, 4, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    side->buildable_unit[24] = 3;
+    side->unit_queue[0].type = 3;
+    side->unit_queue[0].progress = PROGRESS_COMPLETE;
+    /* phase ((tick + side) >> 5) & 7 == 4 at tick 128 for side 1 */
+    world->ticks = 127;
+    world->orders.count = 0;
+    world_tick(world);
+    int launches = 0;
+    for (int i = 0; i < world->orders.count; i++) {
+        if (world->orders.orders[i].type == ORDER_SPECIAL_WEAPON && world->orders.orders[i].list[0] == KIND_DEATH_HAND) launches++;
+    }
+    EXPECT(launches == 1 && side->unit_queue[0].launched == 1);
+    /* the next pass of the same phase comes 256 ticks later: by then the order
+       has run (latency 40) and consumed the slot, so nothing is queued again */
+    world->ticks = 127 + 256;
+    world_tick(world);
+    launches = 0;
+    for (int i = 0; i < world->orders.count; i++) launches += world->orders.orders[i].type == ORDER_SPECIAL_WEAPON;
+    EXPECT(launches == 0 && side->unit_queue[0].type == -1);
+
+    /* protection: tanks in the base group, one protected template freshly hit */
+    for (int i = 0; i < 4; i++) unit_spawn(world, 1, TANK, 26 + i, 34, 26 + i, 34, 0, 0);
+    run(world, 40);
+    uint16_t victim = unit_spawn(world, 1, TANK, 20, 20, 20, 20, 0, 0);
+    run(world, 40);
+    Unit *unit = &side_object(side, victim)->as.unit;
+    opponent->params[0x1cc8 + TANK] = 1;        /* ProtectUnit[TANK] */
+    opponent->params[0x1d1f] = 0;               /* AirliftPercentage 0: always the splinter group */
+    opponent->params[0xf3e] = 100;              /* ProtectStrength */
+    opponent->params[0xf43] = 4;                /* MaxProtectGroups */
+    unit->ticks_since_hit = 0;
+    run(world, 8);                              /* ProtectTicks (4) passes cover every unit index */
+    EXPECT(unit->flags & UNIT_PROTECTION_DONE);
+    int rampaging = 0;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        if (opponent->groups[g].active && opponent->groups[g].purpose == PURPOSE_RAMPAGING &&
+            opponent->groups[g].point_x == 20 && opponent->groups[g].point_y == 20) rampaging++;
+    }
+    EXPECT(rampaging == 1);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
     test_base_building_and_production();
     test_attack_group();
+    test_special_weapons_and_protection();
     return 0;
 }

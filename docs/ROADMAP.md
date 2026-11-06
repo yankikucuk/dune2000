@@ -60,8 +60,7 @@ platforms and passing tests.
     thumper attraction, worm signs), the Devastator self-destruct, the
     thumper, the Deviator side transfer and return, the repair pad states,
     the Death Hand flight and burst, ornithopter strikes and saboteur /
-    fremen launches through order 48. Left: the opponent's
-    DoSpecialWeapons and airlift protection.
+    fremen launches through order 48.
 12. **Menus and the widget engine** (done): the binary `.uil` parser,
     the eleven widget types, the command table with the original ids,
     the variable registry, deferred navigation with the page stack,
@@ -73,8 +72,8 @@ platforms and passing tests.
     high scores, the globe with the 27 region outlines, the skirmish
     set-up from the practice mission (start flags, MCV, TECHPOS starting
     units, option overrides, computer sides). Left: a VQA
-    movie player for the `MOVIE` widget, the jukebox, the credits
-    scroller, the opponent's DoSpecialWeapons / airlift.
+    movie player for the `MOVIE` widget (the CD image used here ships no
+    `.VQA` files), the jukebox, the credits scroller.
 13. **macOS bundle** (done): `Dune 2000.app` with the icon, SDL3 in
     Contents/Frameworks, the data in Contents/Resources, data discovery
     and per-user saves (`packaging/macos/`). Windows and Linux packaging

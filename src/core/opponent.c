@@ -4,6 +4,7 @@
 #include "core/credits.h"
 #include "core/orders.h"
 #include "core/production.h"
+#include "core/transport.h"
 #include "core/unit.h"
 #include "core/world.h"
 
@@ -18,7 +19,7 @@ enum {
     P_FREE_PERCENTAGE = 0xf0d, P_FIRST_ATTACK_DELAY = 0xf10, P_TIME_BETWEEN_ATTACKS = 0xf14,
     P_EMERGENCY_BUILD_RATE = 0xf28, P_ATTACK_BUILDING_STRENGTH = 0xf3d, P_PROTECT_STRENGTH = 0xf3e,
     P_DEFEND_STRENGTH = 0xf3f, P_GUARD_PERCENT = 0xf40, P_MAX_ATTACK_UNIT_GROUPS = 0xf41,
-    P_MAX_ATTACK_BUILDING_GROUPS = 0xf42, P_MAX_GUARD_GROUPS = 0xf45, P_ATTACK_CHANCE = 0xf47,
+    P_MAX_ATTACK_BUILDING_GROUPS = 0xf42, P_MAX_PROTECT_GROUPS = 0xf43, P_MAX_GUARD_GROUPS = 0xf45, P_ATTACK_CHANCE = 0xf47,
     P_MIN_BASE_STRENGTH = 0xf48, P_MAX_BASE_STRENGTH = 0xf4c, P_BASE_DEFENCE_RADIUS = 0xf50,
     P_GUARD_BUILDINGS = 0xf56, P_GUARD_GROUP_SIZE = 0xf5c, P_ATTACK_BUILDING_RANDOM = 0xf6c,
     P_BUILD_UNIT_RANDOM = 0xf6d, P_TIMING_RANDOM = 0xf6e, P_GROUP_SIZE_RANDOM = 0xf6f,
@@ -791,6 +792,182 @@ static void do_repairs(World *world, Opponent *opponent)
     }
 }
 
+
+/* ---- DoProtection and DoSpecialWeapons (9.6) ---- */
+
+static int groups_with_purpose(const Opponent *opponent, int purpose)
+{
+    int count = 0;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        if (opponent->groups[g].active && opponent->groups[g].purpose == purpose) count++;
+    }
+    return count;
+}
+
+/* DoProtection (0x402b50): a ProtectUnit template hit within ProtectTicks
+   is flagged once; with probability AirliftPercentage a carryall lifts it
+   home, otherwise (or with AirliftAndAttack as well) a splinter group of
+   ProtectStrength percent of the base goes rampaging at its tile. */
+static void do_protection(World *world, Opponent *opponent)
+{
+    Side *side = own_side(world, opponent);
+    int protect_ticks = opponent_param_i32(opponent, P_PROTECT_TICKS);
+    if (protect_ticks <= 0) return;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        GameObject *object = side_object(side, i);
+        Unit *unit = &object->as.unit;
+        if ((int)(world->ticks % (uint32_t)protect_ticks) != (int)(i % (uint16_t)protect_ticks)) continue;
+        if (opponent_param_u8(opponent, P_PROTECT_UNIT + unit->template_index) == 0) continue;
+        if (groups_with_purpose(opponent, PURPOSE_PROTECT) >= opponent_param_u8(opponent, P_MAX_PROTECT_GROUPS)) return;
+        if (unit->ticks_since_hit >= protect_ticks) continue;
+        if ((unit->flags & UNIT_PROTECTION_DONE) || unit->state == UNIT_STATE_WAIT_CARRYALL) continue;
+        unit->flags |= UNIT_PROTECTION_DONE;
+        bool airlifted = false;
+        if (rng_next(&world->rng) % 100 <= opponent_param_u8(opponent, P_AIRLIFT_PERCENTAGE)) {
+            int x, y;
+            base_position(world, opponent, &x, &y);
+            unit->destination_x = (uint8_t)x;
+            unit->destination_y = (uint8_t)y;
+            airlifted = transport_request(world, side, object, unit->state);
+        }
+        if (airlifted && opponent_param_u8(opponent, P_AIRLIFT_AND_ATTACK) == 0) continue;
+        int group = create_splinter_group(world, opponent, opponent->base_group, PURPOSE_RAMPAGING,
+                                          group_strength(world, opponent, opponent->base_group) *
+                                              opponent_param_u8(opponent, P_PROTECT_STRENGTH) / 100);
+        if (group < 0) continue;
+        OpponentGroup *record = &opponent->groups[group];
+        record->budget = RAMPAGE_BUDGET;
+        record->stage = STAGE_IDLE;
+        record->target_index = NO_OBJECT;
+        record->point_x = unit->tile_x;
+        record->point_y = unit->tile_y;
+    }
+}
+
+/* ItemReady (0x409210): the unit queue slot of a special kind that is complete; -1 when none. */
+static int item_ready(const World *world, const Side *side, int kind)
+{
+    const Templates *templates = &world->data->templates;
+    bool buildable = false;
+    for (int t = 0; t < TYPE_COUNT; t++) {
+        int template_index = side->buildable_unit[t];
+        if (template_index >= 0 && templates->units[template_index].special_kind == kind) buildable = true;
+    }
+    if (!buildable) return -1;
+    int slot = -1;
+    for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
+        int type = side->unit_queue[q].type;
+        if (type >= 0 && templates->units[type].special_kind == kind) slot = q;
+    }
+    if (slot < 0 || side->unit_queue[slot].progress < PROGRESS_COMPLETE) return -1;
+    return slot;
+}
+
+/* GetBestTarget (0x4092e0): a random building (walls excluded)
+   of the target side, else a random ground unit; the odds depend on the weapon. */
+static GameObject *best_target(World *world, int target_side, int kind, int *out_x, int *out_y)
+{
+    if (target_side < 0) return NULL;
+    Side *side = &world->sides[target_side];
+    int building_odds = 5, unit_odds = 5;
+    if (kind == KIND_ORNITHOPTER) { building_odds = 10; unit_odds = 5; }
+    if (kind == KIND_DEATH_HAND) { building_odds = 15; unit_odds = 1; }
+    const Templates *templates = &world->data->templates;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        GameObject *object = side_object(side, i);
+        if (templates->buildings[object->as.building.template_index].kind == BUILDING_KIND_WALL) continue;
+        if ((rng_next(&world->rng) & 0x7f) < building_odds) {
+            *out_x = object->as.building.origin_x;
+            *out_y = object->as.building.origin_y;
+            return object;
+        }
+    }
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        GameObject *object = side_object(side, i);
+        Unit *unit = &object->as.unit;
+        if ((rng_next(&world->rng) & 0x7f) >= unit_odds) continue;
+        if (unit->flags & (UNIT_AIR | UNIT_CARRIED | UNIT_CONSUMED)) continue;
+        if (templates->units[unit->template_index].special_kind == KIND_SANDWORM) continue;
+        *out_x = unit->tile_x;
+        *out_y = unit->tile_y;
+        return object;
+    }
+    return NULL;
+}
+
+/* Phase 0 of DoSpecialWeapons: an engineer of the base group with up to
+   seven random armed infantry forms a strike group against the best building. */
+static void do_engineer_strike(World *world, Opponent *opponent)
+{
+    Side *side = own_side(world, opponent);
+    const Templates *templates = &world->data->templates;
+    Unit *engineer = NULL;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        if (templates->units[unit->template_index].special_kind == KIND_ENGINEER && unit->group == opponent->base_group) {
+            engineer = unit;
+            break;
+        }
+    }
+    if (engineer == NULL) return;
+    int group = free_group(opponent);
+    if (group < 0) return;
+    group_reset(&opponent->groups[group], PURPOSE_STRIKE);
+    engineer->group = (uint8_t)group;
+    int escorts = rng_next(&world->rng) & 7;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && escorts > 0; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        const UnitTemplate *template = &templates->units[unit->template_index];
+        if (!template->infantry || unit->group != opponent->base_group || template->primary_weapon == 0xff) continue;
+        unit->group = (uint8_t)group;
+        escorts--;
+    }
+    OpponentGroup *record = &opponent->groups[group];
+    record->strength = record->initial_strength = group_strength(world, opponent, group);
+    int x, y;
+    if (!group_average(world, opponent, group, &x, &y)) {
+        return_to_base(world, opponent, group);
+        return;
+    }
+    int target_side = best_side_to_attack(world, opponent);
+    uint16_t target = target_side >= 0 ? best_building(world, opponent, target_side, x, y, 2.0f) : NO_OBJECT;
+    if (target == NO_OBJECT) {
+        return_to_base(world, opponent, group);
+        return;
+    }
+    const Building *building = &side_object(&world->sides[target_side], target)->as.building;
+    record->target_side = (uint8_t)target_side;
+    record->target_index = target;
+    record->point_x = building->origin_x;
+    record->point_y = building->origin_y;
+    record->stage = STAGE_MOVING;
+    commence_operation(world, opponent, group);
+}
+
+/* DoSpecialWeapons (0x408d50): every 32 ticks after SpecialWeaponDelay,
+   one weapon per pass: engineers, saboteur, fremen, ornithopters, Death Hand. */
+static void do_special_weapons(World *world, Opponent *opponent)
+{
+    if ((world->ticks & 31) != 0 || world->ticks < (uint32_t)opponent_param_i32(opponent, P_SPECIAL_WEAPON_DELAY)) return;
+    Side *side = own_side(world, opponent);
+    int phase = (int)(((world->ticks + opponent->side) >> 5) & 7);
+    if (phase == 0) {
+        do_engineer_strike(world, opponent);
+        return;
+    }
+    static const int KINDS[5] = {0, KIND_SABOTEUR, KIND_FREMEN, KIND_ORNITHOPTER, KIND_DEATH_HAND};
+    if (phase > 4) return;
+    int kind = KINDS[phase];
+    int slot = item_ready(world, side, kind);
+    if (slot < 0 || side->unit_queue[slot].launched) return;
+    int x = 0, y = 0;
+    if (kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND) {
+        if (best_target(world, best_side_to_attack(world, opponent), kind, &x, &y) == NULL) return;
+    }
+    parameter_order(world, opponent, ORDER_SPECIAL_WEAPON, kind, x, y);
+    side->unit_queue[slot].launched = 1;
+}
+
 /* MonitorHarvesters (0x408a80, every 32 ticks). */
 static void monitor_harvesters(World *world, Opponent *opponent)
 {
@@ -1386,6 +1563,8 @@ void opponent_tick(World *world, Opponent *opponent)
     do_build_units(world, opponent);
     do_overrides(world, opponent);
     do_attack_buildings(world, opponent);
+    do_protection(world, opponent);
+    do_special_weapons(world, opponent);
     do_defence(world, opponent);
     monitor_groups(world, opponent, 0);
     monitor_groups(world, opponent, 16);
