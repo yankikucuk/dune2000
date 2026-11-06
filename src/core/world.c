@@ -145,8 +145,11 @@ void world_place_units(World *world)
         if (!tile_data_is_unit(object->tile_data)) {
             continue;
         }
+        /* 0x452be6: the low byte is a unit type id; the side's own version
+           of it is placed (MyVersionOfUnit 0x455490) */
         int side = (int)(object->tile_data >> 16) & 7;
-        int template_index = (int)(object->tile_data & 0xff);
+        int template_index = unit_house_version(world, &world->sides[side], (int)(object->tile_data & 0xff));
+        if (template_index < 0) continue;
         unit_spawn(world, side, template_index, object->x, object->y, object->x, object->y, 0, 0);
     }
 }

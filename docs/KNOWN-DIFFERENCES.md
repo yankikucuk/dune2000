@@ -71,6 +71,19 @@ or a port-only behaviour; the owner decides whether it stays),
   port sorts them so every file system shows that order. The skirmish map
   list is not sorted and follows the file system's order.
 
+## Map set-up
+
+- **awaiting decision — duplicate sandworms in skirmish (original defect,
+  reproduced).** The skirmish set-up adds the map's sandworms after each
+  player's units while a worm count, kept across the players, stays within
+  the worms option (`0x4530b4`). With more worms allowed than the map
+  holds, the next player's pass adds the first worms again on the same
+  cells. The port does the same.
+- **open — concrete markers.** Map special values 60..62 place side-7
+  concrete slabs of 2 x 2, 3 x 3 and 4 x 4 in campaign missions
+  (`0x452ae0..0x452be4`, `0x43dc40`, template `0x6cec25` CONCRETE). The
+  port skips them; of the shipped maps only `TEST.MAP` uses them.
+
 ## Units and transport
 
 - **awaiting decision — stray frame under an empty carryall (original

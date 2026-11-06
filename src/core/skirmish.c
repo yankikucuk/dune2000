@@ -2,6 +2,7 @@
 
 #include "core/building.h"
 #include "core/map.h"
+#include "core/movement.h"
 #include "core/unit.h"
 #include "data/templates.h"
 
@@ -25,27 +26,6 @@ void skirmish_options_default(SkirmishOptions *options)
     options->difficulty = 1;
     options->crates = true;
     options->worms = 1;
-}
-
-/* 0x4a2ce0: the nearest free drivable cell within the radius, the centre first. */
-static bool free_square_near(World *world, int centre_x, int centre_y, int radius, int *out_x, int *out_y)
-{
-    for (int r = 0; r <= radius; r++) {
-        for (int dy = -r; dy <= r; dy++) {
-            for (int dx = -r; dx <= r; dx++) {
-                if (abs(dx) != r && abs(dy) != r) continue;     /* the ring only */
-                int x = centre_x + dx, y = centre_y + dy;
-                if (!map_contains(&world->map, x, y)) continue;
-                uint32_t flags = map_cell(&world->map, x, y)->flags;
-                if (flags & (CELL_VEHICLE_OR_BUILDING | CELL_BUILDING | CELL_INFANTRY_SLOTS)) continue;
-                if (!(flags & CELL_DRIVE_ON)) continue;
-                *out_x = x;
-                *out_y = y;
-                return true;
-            }
-        }
-    }
-    return false;
 }
 
 /* 0x452ded..0x452f15: the first player (the local side) takes a random
@@ -87,11 +67,16 @@ static void place_side(World *world, int side_index, int flag, const SkirmishOpt
     Side *side = &world->sides[side_index];
     const Templates *templates = &world->data->templates;
     int flag_x = world->flag_x[flag], flag_y = world->flag_y[flag];
-    int x, y;
-    /* the MCV at the flag (template 0x776d91 + side * 0x100 through the house version) */
+    /* 0x452efd: the MCV (template 0x776d91 + side * 0x100 through the house
+       version) on the first free cell of the square spiral around the flag
+       (0x4a2ce0, radius 6; the flag's own cell is never taken). The result
+       of the search is not checked: with no free cell the MCV is added on
+       the flag itself. */
     int mcv_type = templates_find_unit_type(templates, "MCV");
     int mcv = mcv_type >= 0 ? unit_house_version(world, side, mcv_type) : -1;
-    if (mcv >= 0 && free_square_near(world, flag_x, flag_y, PLACEMENT_RADIUS, &x, &y)) {
+    if (mcv >= 0) {
+        int x = flag_x, y = flag_y;
+        movement_free_cell_spiral(world, &x, &y, PLACEMENT_RADIUS);
         unit_spawn(world, side_index, mcv, x, y, x, y, 0, 0);
     }
     int tech = options->tech_level;
@@ -101,8 +86,9 @@ static void place_side(World *world, int side_index, int flag, const SkirmishOpt
     for (int i = 0; i < count; i++) {
         const StartingUnit *entry = &world->data->starting_units[tech][i];
         int house = side->house < 3 ? side->house : 0;    /* "Illegal side!" for the others */
+        /* 0x452fa4: an entry is empty when its first (Atreides) column is 0xff */
+        if (entry->template_by_house[0] == 0xff) continue;
         int template_index = entry->template_by_house[house];
-        if (template_index == 0xff) continue;
         int type_id = templates->units[template_index].type_id;
         int version = unit_house_version(world, side, type_id);
         if (version < 0) version = template_index;
@@ -111,9 +97,30 @@ static void place_side(World *world, int side_index, int flag, const SkirmishOpt
         if (target_y < 0) target_y = 0;
         if (target_x > world->map.width - 1) target_x = world->map.width - 1;
         if (target_y > world->map.height - 1) target_y = world->map.height - 1;
-        if (free_square_near(world, target_x, target_y, PLACEMENT_RADIUS, &x, &y)) {
-            unit_spawn(world, side_index, version, x, y, x, y, 0, 0);
-        }
+        /* 0x453066: the same spiral around flag + TECHPOS offset, again
+           without checking the result */
+        int x = target_x, y = target_y;
+        movement_free_cell_spiral(world, &x, &y, PLACEMENT_RADIUS);
+        unit_spawn(world, side_index, version, x, y, x, y, 0, 0);
+    }
+}
+
+/* 0x4530b4: after each player's units the map's sandworm units are added
+   where the map puts them, while the running count of worms met (kept
+   across the players) does not exceed the worms option. The count is not
+   reset per player, so with more worms allowed than the map holds the
+   next player's pass adds the first worms a second time on the same cells. */
+static void place_worms(World *world, int allowed, int *seen)
+{
+    for (int i = 0; i < world->preplaced_count; i++) {
+        const PreplacedObject *object = &world->preplaced[i];
+        if (!tile_data_is_unit(object->tile_data)) continue;
+        int side = (int)(object->tile_data >> 16) & 7;
+        int template_index = unit_house_version(world, &world->sides[side], (int)(object->tile_data & 0xff));
+        if (template_index < 0 || world->data->templates.units[template_index].special_kind != KIND_SANDWORM) continue;
+        (*seen)++;
+        if (*seen > allowed) continue;
+        unit_spawn(world, side, template_index, object->x, object->y, object->x, object->y, 0, 0);
     }
 }
 
@@ -158,10 +165,12 @@ void skirmish_setup(World *world, const SkirmishOptions *options)
     world->worms_option = (uint8_t)options->worms;
     int chosen[MAX_PLAYERS];
     assign_flags(world, players, chosen);
+    int worms_seen = 0;
     for (int p = 0; p < players; p++) {
         if (chosen[p] < 0) continue;
         world->sides[p].active = true;
         place_side(world, p, chosen[p], options);
+        place_worms(world, options->worms, &worms_seen);
     }
     /* computer control: the practice record of side 0 drives every computer side;
        the player's own record (marked active in _PRAC.MIS) stays off */

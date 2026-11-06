@@ -108,12 +108,14 @@ int main(void)
     for (uint16_t i = player->lists[OBJECT_UNIT].head; i != NO_OBJECT; i = player->pool[i].next) {
         if (player->pool[i].as.unit.template_index == MCV_TEMPLATE) mcv = &player->pool[i].as.unit;
     }
-    /* the player's flag is random (0x452df1), the MCV on or next to it */
-    bool on_flag = false;
+    /* the player's flag is random (0x452df1); the MCV stands on the first
+       cell of the square spiral around it, one step west, never on the
+       flag itself (0x4a2ce0) */
+    bool beside_flag = false;
     for (int f = 0; f < world->flag_count; f++) {
-        if (mcv != NULL && abs(mcv->tile_x - world->flag_x[f]) <= 1 && abs(mcv->tile_y - world->flag_y[f]) <= 1) on_flag = true;
+        if (mcv != NULL && mcv->tile_x == world->flag_x[f] - 1 && mcv->tile_y == world->flag_y[f]) beside_flag = true;
     }
-    EXPECT(on_flag);
+    EXPECT(beside_flag);
     const Side *second = &world->sides[1];
     const Unit *other = &second->pool[second->lists[OBJECT_UNIT].head].as.unit;
     EXPECT(abs(other->tile_x - mcv->tile_x) > 20 || abs(other->tile_y - mcv->tile_y) > 20);
@@ -128,7 +130,7 @@ int main(void)
             const Unit *unit = &me->pool[i].as.unit;
             if (unit->template_index != MCV_TEMPLATE) continue;
             for (int f = 0; f < 4; f++) {
-                if (abs(unit->tile_x - again->flag_x[f]) <= 1 && abs(unit->tile_y - again->flag_y[f]) <= 1) flag_seen[f] = true;
+                if (unit->tile_x == again->flag_x[f] - 1 && unit->tile_y == again->flag_y[f]) flag_seen[f] = true;
             }
         }
         free(again);

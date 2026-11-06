@@ -368,9 +368,15 @@ static bool start_mission(Session *session)
     int local_side = session->house ? house_index(session->house) : 0;
     world_start(&session->world, session->has_mission ? &session->mission : NULL, local_side, type,
                 skirmish ? session->skirmish.difficulty : session->campaign_difficulty);
-    world_place_buildings(&session->world);
-    world_place_units(&session->world);
-    if (skirmish) skirmish_setup(&session->world, &session->skirmish);
+    /* 0x452aa9: a campaign mission places every building and unit of the
+       map; a skirmish places none of them and sets the players up from the
+       flags instead (MCV, starting units and the map's sandworms) */
+    if (skirmish) {
+        skirmish_setup(&session->world, &session->skirmish);
+    } else {
+        world_place_buildings(&session->world);
+        world_place_units(&session->world);
+    }
     palette_apply_house_colours(&session->game_palette, &session->data.palette,
                                 (const uint16_t (*)[16])session->data.house_colours);
     use_palette(session, &session->game_palette);
