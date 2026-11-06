@@ -529,6 +529,14 @@ void unit_kill(World *world, int side_index, uint16_t index, int killer_side, ui
         int sound = uib_find_key(&world->data->samples, cry);
         if (sound >= 0) world_sound_at(world, sound, (unit->x >> 16) / TILE_PIXELS, (unit->y >> 16) / TILE_PIXELS);
     }
+    unit->flags |= UNIT_CONSUMED;
+    unit->selected = 0;
+    unit->state = UNIT_STATE_DYING;    /* forced, as 0x4863a0 */
+    unit->previous_state = 1;
+    unit->waypoint_count = 0;
+    /* the blast comes after the unit is marked dying (0x48535e before
+       0x4853a2), so it cannot hit the dying unit again; the other order
+       recursed without end when a saboteur or Sardaukar died */
     if (template->special_kind == KIND_SARDAUKAR || template->special_kind == KIND_SABOTEUR) {
         /* Sardaukar and saboteurs damage their tile as they die (SARDDEATH) */
         int blast = templates_of(world)->special_ids[SPECIAL_ID_SARDAUKAR_DEATH];
@@ -536,11 +544,6 @@ void unit_kill(World *world, int side_index, uint16_t index, int killer_side, ui
             combat_damage_tiles(world, unit->tile_x * TILE_PIXELS, unit->tile_y * TILE_PIXELS, 0, blast, killer_side, NO_OBJECT);
         }
     }
-    unit->flags |= UNIT_CONSUMED;
-    unit->selected = 0;
-    unit->state = UNIT_STATE_DYING;    /* forced, as 0x4863a0 */
-    unit->previous_state = 1;
-    unit->waypoint_count = 0;
 }
 
 /* ---- damage ---- */
