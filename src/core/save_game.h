@@ -22,7 +22,8 @@ typedef struct SaveHeader {
 
 bool save_game_write(const char *path, const World *world, const SaveHeader *header);
 
-/* Read only the header (the saved-game lists of the menus). */
+/* Read only the header (the saved-game lists of the menus); false for a
+   save of another version or World layout, which could not be loaded. */
 bool save_game_read_header(const char *path, SaveHeader *header);
 
 /* Read a save; the data pointer of the world is restored by the caller. */

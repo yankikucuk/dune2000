@@ -807,6 +807,7 @@ static bool load_from_slot(Session *session, int slot)
     if (!start_mission(session)) return false;     /* the tileset and tables of the mission */
     if (!save_game_read(path, &session->world, &header)) return false;
     session->world.data = &session->data;
+    session->campaign_difficulty = session->world.difficulty;    /* the next missions keep the saved difficulty */
     interface_init(&session->interface, &session->world, session->world.local_side);
     tooltip_init(&session->tooltip);
     session->interface.view.scroll_x = header.scroll_x;

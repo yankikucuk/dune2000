@@ -36,8 +36,10 @@ bool save_game_read_header(const char *path, SaveHeader *header)
 {
     FILE *stream = fopen(path, "rb");
     if (stream == NULL) return false;
+    /* a save written by a build with a different World layout cannot be
+       read back, so it is not offered either */
     bool ok = fread(header, sizeof *header, 1, stream) == 1 && memcmp(header->magic, MAGIC, 8) == 0 &&
-              header->version == SAVE_GAME_VERSION;
+              header->version == SAVE_GAME_VERSION && header->world_size == sizeof(World);
     fclose(stream);
     return ok;
 }

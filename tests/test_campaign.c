@@ -145,6 +145,22 @@ static void test_outcome_and_save(void)
     SaveHeader read_header;
     EXPECT(save_game_read(path, copy, &read_header) && read_header.scroll_x == 123 && copy->ticks == world->ticks);
     EXPECT(memcmp(&copy->sides[0], &world->sides[0], sizeof(Side)) == 0 && copy->data == data);
+    EXPECT(memcmp(copy, world, sizeof *world) == 0);           /* the whole image */
+    /* the loaded game goes on exactly like the one it was saved from */
+    World *ahead = calloc(1, sizeof *ahead);
+    memcpy(ahead, world, sizeof *world);
+    for (int i = 0; i < 300; i++) { world_tick(ahead); world_tick(copy); }
+    EXPECT(memcmp(copy, ahead, sizeof *ahead) == 0);
+    free(ahead);
+    /* a save of another World layout is not offered */
+    FILE *stream = fopen(path, "r+b");
+    SaveHeader stale = header;
+    EXPECT(stream != NULL && fread(&stale, sizeof stale, 1, stream) == 1);
+    stale.world_size += 4;
+    fseek(stream, 0, SEEK_SET);
+    fwrite(&stale, sizeof stale, 1, stream);
+    fclose(stream);
+    EXPECT(!save_game_read_header(path, &read_header));
     remove(path);
     unit_kill(world, 1, enemy, 0, NO_OBJECT, 13);
     for (int i = 0; i < 200 && !world->won; i++) world_tick(world);
