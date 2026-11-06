@@ -50,6 +50,11 @@ cmake --build --preset default
 cp -R "build/Dune 2000.app" ~/Applications/
 ```
 
+The icon (`packaging/macos/Dune2000.icns`) is the Fremen eye of the
+original executable's icon, taken at a higher resolution from the title
+picture and fitted to the macOS icon grid. Rebuild it with
+`packaging/macos/make_icon.sh /path/to/Data`.
+
 The original music and films are read from the CD's `MUSIC` and `MOVIES`
 directories (the installer never copies them). They are found next to
 `MISSIONS`, through `--music` / `--movies`, `DUNE2000_MUSIC` /
