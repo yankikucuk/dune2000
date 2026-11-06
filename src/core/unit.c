@@ -1424,7 +1424,7 @@ static void state_worm_hunt(World *world, Side *side, GameObject *object)
                 victim->flags |= UNIT_NOT_DRAWN;
                 unit_kill(world, s, i, side->index, object->index, ANIMATION_DEATH_LAST);
                 if (template->death_explosion != 0xff) {
-                    explosion_spawn(world, side->index, template->death_explosion, unit->x, unit->y, 0, 0, 0, 0, 0);
+                    explosion_spawn_audible(world, side->index, template->death_explosion, unit->x, unit->y, 0, 0, 0, 0, 0);
                     explosion_spawn(world, side->index, template->death_explosion + 1, unit->x, unit->y, 0, 0, 0, 0, 0);
                 }
                 unit->cargo++;
@@ -1444,7 +1444,7 @@ static void state_worm_hunt(World *world, Side *side, GameObject *object)
     }
     if ((rng_next(&world->rng) % 80) == 0) {
         int sign = world->data->templates.special_ids[73 + rng_next(&world->rng) % 6];   /* EX_WORMSN1..6 */
-        if (sign != 0xff) explosion_spawn(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
+        if (sign != 0xff) explosion_spawn_audible(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
         world_voice(world, world->local_side, 88, true, 2000, 0);   /* S_WORMSIGN */
     }
 }
@@ -1508,7 +1508,7 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
         return;
     }
     int death = templates->special_ids[84];    /* EX_DEVDEATH */
-    if (death != 0xff) explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
+    if (death != 0xff) explosion_spawn_audible(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
     int bullet = templates->special_ids[51];   /* the Devastator bullet 0x6cec4b */
     unit->flags |= UNIT_CONSUMED;
     unit->death_delay = 0;
@@ -1530,7 +1530,7 @@ static void state_thumper(World *world, Side *side, GameObject *object)
         unit->animation_frame = (uint8_t)ANIMATION_RANGE[ANIMATION_THUMPER][0];
         if (++unit->cargo >= 60) unit->cargo = 0;
         int puff = world->data->templates.special_ids[79];   /* EX_THPUFF */
-        if (puff != 0xff) explosion_spawn(world, side->index, puff, unit->x, unit->y, 0, 0, 0, 0, 0);
+        if (puff != 0xff) explosion_spawn_audible(world, side->index, puff, unit->x, unit->y, 0, 0, 0, 0, 0);
         world_sound_at(world, 12, unit->tile_x, unit->tile_y);   /* S_THUMPER */
     }
 }

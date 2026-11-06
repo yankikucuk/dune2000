@@ -1,6 +1,7 @@
 #include "core/production.h"
 
 #define SOUND_BUILD_CONCRETE 42    /* samples.uib S_BUILDCONC */
+#define SOUND_BUILD_UP 41          /* samples.uib S_BUILDUP */
 #include "core/building.h"
 #include "core/credits.h"
 #include "core/delivery.h"
@@ -260,6 +261,8 @@ bool production_place_building(World *world, Side *side, int type_id, int x, int
             return false;
         }
         if (building_spawn(world, side->index, template_index, x, y, false, false, false) == NO_OBJECT) return false;
+        /* the place order plays S_BUILDUP for the local side (0x440260) */
+        if (side->index == world->local_side) world_sound_at(world, SOUND_BUILD_UP, x, y);
     }
     clear_record(record);
     return true;
@@ -404,7 +407,26 @@ uint16_t production_factory_for(World *world, Side *side, int template_index, bo
     int waypoint_x = building_tile_x(building) + factory_template->exit2_x;
     int waypoint_y = building_tile_y(world, building) + factory_template->exit2_y;
     if (!map_contains(&world->map, exit_x, exit_y) || (map_cell(&world->map, exit_x, exit_y)->flags & OCCUPANCY_MASK)) {
-        return factory;    /* blocked: retried next tick */
+        /* the primary's exit is blocked: the first other building of the same
+           type and a matching house mask with a free exit takes the unit
+           (0x42ada4 .. 0x42aef7); none free: retried next tick */
+        bool found = false;
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && !found; i = side_object(side, i)->next) {
+            if (i == factory) continue;
+            const Building *other = &side_object(side, i)->as.building;
+            const BuildingTemplate *other_template = &templates->buildings[other->template_index];
+            if (other_template->type_id != factory_template->type_id || other->state == BUILDING_STATE_DYING) continue;
+            if (template->factory_house_mask != 0 && !(other_template->house_mask & template->factory_house_mask)) continue;
+            int x = building_tile_x(other) + other_template->exit_x;
+            int y = building_tile_y(world, other) + other_template->exit_y;
+            if (!map_contains(&world->map, x, y) || (map_cell(&world->map, x, y)->flags & OCCUPANCY_MASK)) continue;
+            exit_x = x;
+            exit_y = y;
+            waypoint_x = building_tile_x(other) + other_template->exit2_x;
+            waypoint_y = building_tile_y(world, other) + other_template->exit2_y;
+            found = true;
+        }
+        if (!found) return factory;
     }
     uint16_t unit = unit_spawn(world, side->index, template_index, exit_x, exit_y, waypoint_x, waypoint_y, 0, 0);
     if (out_unit) *out_unit = unit;
@@ -443,7 +465,8 @@ void production_tick(World *world, Side *side)
             continue;
         }
         if (record->progress < PROGRESS_COMPLETE) {
-            side_object(side, factory)->as.building.flags |= BUILDING_FACTORY_BUSY;
+            /* the factory animates while it builds, except for the Death Hand (0x42e83d) */
+            if (template->special_kind != KIND_DEATH_HAND) side_object(side, factory)->as.building.flags |= BUILDING_FACTORY_BUSY;
             int step = template->build_step * production_unit_factor(world, side, template_index) / 100;
             advance_record(world, side, record, step, production_unit_cost(world, side, template_index));
             if (record->progress < PROGRESS_COMPLETE) continue;
@@ -460,8 +483,9 @@ void production_tick(World *world, Side *side)
         }
         uint16_t unit;
         production_factory_for(world, side, template_index, true, &unit);
+        /* the busy flag goes after every attempt, blocked or not (0x42ee09) */
+        side_object(side, factory)->as.building.flags &= ~(uint32_t)BUILDING_FACTORY_BUSY;
         if (unit != NO_OBJECT) {
-            side_object(side, factory)->as.building.flags &= ~(uint32_t)BUILDING_FACTORY_BUSY;
             clear_record(record);
             world_announce(world, side->index, MESSAGE_UNIT_READY);
         }
@@ -506,13 +530,19 @@ void production_repairs(World *world, Side *side)
             building->flags &= ~(uint32_t)BUILDING_REPAIR_ON;
             continue;
         }
-        int32_t cost = production_building_cost(world, side, building->template_index, 0) * BUILDING_REPAIR_VALUE / 2
+        /* DoRepairs (0x4327d0): BuildingRepairValue from the rules; a repair the
+           side cannot pay switches itself off; no activity animation */
+        int32_t repair = world->data->vars.building_repair_value > 0 ? world->data->vars.building_repair_value : BUILDING_REPAIR_VALUE;
+        int32_t cost = production_building_cost(world, side, building->template_index, 0) * repair / 2
                      / (template->hit_points > 0 ? template->hit_points : 1);
         if (cost < 1) cost = 1;
-        if (!credits_take(side, cost)) continue;
-        building->hit_points += BUILDING_REPAIR_VALUE;
+        if (cost > credits_total(side)) {
+            building->flags &= ~(uint32_t)BUILDING_REPAIR_ON;
+            continue;
+        }
+        credits_take(side, cost);
+        building->hit_points += repair;
         if (building->hit_points > template->hit_points) building->hit_points = template->hit_points;
-        building->flags |= BUILDING_ONE_SHOT_ACTIVITY;
     }
 }
 

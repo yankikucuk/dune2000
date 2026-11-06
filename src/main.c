@@ -1162,6 +1162,7 @@ static int run_game(Session *session)
             menu_draw(menu, buffer);
             hud_draw_cursor(buffer, &session->interface, &session->data, menu->over_game ? NULL : menu->cursor_remap);
         }
+        if (session->in_game) framebuffer_shift_rows(buffer, session->world.shake_offset);
         if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
         else platform_present(platform, buffer, shown);
         if (sound) {

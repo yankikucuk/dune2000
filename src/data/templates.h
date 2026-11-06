@@ -88,7 +88,7 @@ typedef struct BuildingTemplate {
     int32_t prerequisite2;       /* +0x48 */
     uint8_t prerequisite2_houses;/* +0x4c */
     uint8_t prerequisite2_level; /* +0x4d */
-    uint8_t fires_without_power; /* +0x4e */
+    uint8_t needs_power;         /* +0x4e: silent below 100 % power (0x47e428) */
     uint8_t death_explosion;     /* +0x4f */
     uint32_t footprint;          /* +0x50, bit row*4+col */
     uint32_t solid_mask;         /* +0x54 */

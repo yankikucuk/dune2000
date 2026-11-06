@@ -65,6 +65,8 @@ typedef struct World {
     bool crates_enabled;              /* option 0x6b2374 */
     bool won, lost;
     uint32_t reveal_counter;          /* 0x540bac, selects the eighth of units revealed per tick */
+    int screen_shake;                 /* 0x510440: ticks the screen still shakes (10 when a building with +0x08 dies) */
+    int shake_offset;                 /* 0x51043c: rows the frame is shifted by this tick, -2..2 */
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
     bool worms_option;                /* 0x6b2378 */
     Opponent opponents[SIDE_COUNT];
@@ -86,6 +88,9 @@ void world_announce(World *world, int side, GameMessage message);
 
 /* Queue a SHOWMESSAGE text id for the local side. */
 void world_announce_text(World *world, int text_id);
+
+/* An announcement the local player hears whoever caused it (the Death Hand launch). */
+void world_announce_everyone(World *world, GameMessage message);
 
 /* Pop the oldest pending message, MESSAGE_NONE when there is none. */
 GameMessage world_next_message(World *world);

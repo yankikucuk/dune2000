@@ -83,7 +83,7 @@ static GameData *make_data(void)
     b->width_px = 32;
     b->armour_class = 1;
     b->death_explosion = 0xff;
-    b->fires_without_power = 1;
+    b->needs_power = 1;
     b->prerequisite1 = -1;
     b->prerequisite2 = -1;
     b->initial_flags = BUILDING_SPECIAL_KIND;

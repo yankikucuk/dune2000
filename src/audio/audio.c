@@ -201,6 +201,7 @@ static const char *message_key(GameMessage message)
     case MESSAGE_RETREAT: return "RETREAT";
     case MESSAGE_PRIMARY: return "PRIMARY";
     case MESSAGE_BUILD_UPGRADE: return "BUILDUPGRADE";
+    case MESSAGE_DEATH_LAUNCHED: return "DEATHLAUNCHED";
     case MESSAGE_REPAIR_UNIT: return "REPAIRUNIT";
     case MESSAGE_UNIT_REPAIRED: return "UNITREPAIRED";
     case MESSAGE_BUILDING_LOST: return "BUILDINGLOST";

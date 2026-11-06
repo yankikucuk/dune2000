@@ -471,3 +471,21 @@ void framebuffer_blit_grey(Framebuffer *buffer, const ClipRect *clip, const Reso
         }
     }
 }
+
+void framebuffer_shift_rows(Framebuffer *buffer, int rows)
+{
+    if (rows == 0 || rows >= SCREEN_HEIGHT || rows <= -SCREEN_HEIGHT) return;
+    int count = SCREEN_HEIGHT - (rows > 0 ? rows : -rows);
+    if (rows > 0) {
+        memmove(buffer->pixels + rows * SCREEN_WIDTH, buffer->pixels, (size_t)count * SCREEN_WIDTH);
+        memmove(buffer->rgb + rows * SCREEN_WIDTH, buffer->rgb, (size_t)count * SCREEN_WIDTH * sizeof(uint16_t));
+        memset(buffer->pixels, 0, (size_t)rows * SCREEN_WIDTH);
+        memset(buffer->rgb, 0, (size_t)rows * SCREEN_WIDTH * sizeof(uint16_t));
+    } else {
+        int up = -rows;
+        memmove(buffer->pixels, buffer->pixels + up * SCREEN_WIDTH, (size_t)count * SCREEN_WIDTH);
+        memmove(buffer->rgb, buffer->rgb + up * SCREEN_WIDTH, (size_t)count * SCREEN_WIDTH * sizeof(uint16_t));
+        memset(buffer->pixels + count * SCREEN_WIDTH, 0, (size_t)up * SCREEN_WIDTH);
+        memset(buffer->rgb + count * SCREEN_WIDTH, 0, (size_t)up * SCREEN_WIDTH * sizeof(uint16_t));
+    }
+}

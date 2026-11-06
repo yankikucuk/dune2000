@@ -121,7 +121,7 @@ static void land(World *world, Side *side, Bullet *bullet)
     combat_damage_tiles(world, bullet->target_x, bullet->target_y, bullet->type, side->index, bullet->firer_index);
     int hit = templates->bullets[bullet->type].hit_explosion;
     if (hit >= 0) {
-        explosion_spawn(world, side->index, hit, (int32_t)bullet->target_x << 16, (int32_t)bullet->target_y << 16,
+        explosion_spawn_audible(world, side->index, hit, (int32_t)bullet->target_x << 16, (int32_t)bullet->target_y << 16,
                         bullet->height, 0, 0, 0, 0);
     }
 }

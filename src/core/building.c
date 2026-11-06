@@ -18,7 +18,7 @@
 #define OCCUPANCY_MASK 0x3f8u
 #define CONCRETE_FREE_MASK 0x13f8u
 #define SPECIAL_ID_HARVESTER_UNIT 16        /* 0x6cec28: the free refinery harvester */
-#define SPECIAL_ID_BARREL_EXPLOSION 8       /* 0x6cec20 */
+#define SPECIAL_ID_BARREL_TYPE 8            /* 0x6cec20: the BARREL building type id (0x450e6e) */
 #define SPECIAL_ID_BARREL_BULLET 22         /* 0x6cec2e */
 #define SPECIAL_ID_DEBRIS_FIRST 25          /* 0x6cec31.. */
 #define SPECIAL_ID_DEBRIS_COUNT 49          /* 0x6cec49 */
@@ -335,6 +335,7 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
         building_lay_concrete(world, side_index, template->footprint, x, y);
     }
     building->flags = template->initial_flags;
+    building->age = 0xff;    /* 0x43df80 */
     if (!(template->initial_flags & BUILDING_NO_CONCRETE)) {
         int solid, concrete;
         count_concrete(world, template, x, y, &solid, &concrete);
@@ -343,8 +344,10 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
             if (concrete < solid) building->flags |= BUILDING_PARTIAL_CONCRETE;
         }
     }
-    if (!preplaced) world_sound_at(world, 41, x, y);    /* S_BUILDUP */
-    if (!preplaced && templates->building_buildup_frames[template->buildup_set] > 0) {
+    /* the build-up runs when the frame count of 0x70d5d8 read with the
+       template index (not the set) is not 0 (0x43e066): walls, concrete and
+       the sietch appear at once; S_BUILDUP is played by the place order */
+    if (!preplaced && templates->building_buildup_frames[template_index] > 0) {
         building->flags |= BUILDING_BUILD_UP_ANIMATION;
         building->build_up_counter = 0;
         building->animation_start_tick = (int32_t)world->ticks;
@@ -400,33 +403,49 @@ void building_reelect_primary(World *world, Side *side, int kind)
 }
 
 /* SpawnSurvivors (0x47fa70): min(4, cost / 3 / infantry cost) infantry. */
+/* Survivors (0x47fa70): for real buildings without the no-survivors flag,
+   min(4, cost / 3 / infantry cost) soldiers of the first infantry template
+   (any house), each on a random solid cell free of occupants; one draw of
+   rand & 15 picks the column (& 3) and row (>> 2), with 20 attempts shared
+   by all the soldiers. */
 static void spawn_survivors(World *world, Side *side, Building *building)
 {
     const Templates *templates = &world->data->templates;
     const BuildingTemplate *template = template_of(world, building);
+    if (!(template->initial_flags & BUILDING_REAL) || (building->flags & BUILDING_NO_SURVIVORS)) return;
+    building->flags |= BUILDING_SURVIVORS_SPAWNED;
     int infantry = -1;
-    for (int i = 0; i < templates->unit_count; i++) {
-        if (templates->units[i].infantry && (templates->units[i].house_mask & (1u << side->house))) {
-            infantry = i;
-            break;
-        }
+    for (int i = 0; i < templates->unit_count && infantry < 0; i++) {
+        if (templates->units[i].infantry) infantry = i;
     }
-    if (infantry < 0 || templates->units[infantry].cost <= 0) return;
-    int count = template->cost[0] / 3 / templates->units[infantry].cost;
+    if (infantry < 0) return;
+    int32_t soldier_cost = production_unit_cost(world, side, infantry);
+    if (soldier_cost <= 0) return;
+    int count = production_building_cost(world, side, building->template_index, 0) / 3 / soldier_cost;
     if (count > 4) count = 4;
+    int attempts = 0;
     for (int n = 0; n < count; n++) {
-        for (int attempt = 0; attempt < 8; attempt++) {
-            int column = rng_next(&world->rng) & 3, row = rng_next(&world->rng) & 3;
-            if (!footprint_bit(template->solid_mask, column, row)) continue;
+        while (attempts < 20) {
+            uint32_t pick = rng_next(&world->rng) & 15;
+            int column = (int)(pick & 3), row = (int)(pick >> 2);
             int cx = building->origin_x + column, cy = building->origin_y + row;
-            if (map_contains(&world->map, cx, cy)) {
-                unit_spawn(world, side->index, infantry, cx, cy, cx, cy, 0, 0);
-                break;
-            }
+            attempts++;
+            if (!footprint_bit(template->solid_mask, column, row) || !map_contains(&world->map, cx, cy)) continue;
+            if (map_cell(&world->map, cx, cy)->flags & 0x3e8u) continue;
+            unit_spawn(world, side->index, infantry, cx, cy, cx, cy, 0, 0);
+            break;
         }
     }
 }
 
+/* DestroyBuilding (0x484c70). With a death explosion (template +0x4f, a
+   negative value means none) the explosion's sound plays once at the top
+   left tile, the screen shakes for 10 frames when template +0x08 is set,
+   and for twice the number of solid cells: an explosion on a random solid
+   cell (x + column * 32 + rand & 31, top + row * 32 + rand & 31), held
+   for rand & 31 ticks so they go off one after another, and a piece of
+   debris launched from the middle of the body image with a random
+   sideways speed and an upward kick (bullet flag 0x400, it may bounce). */
 void building_destroy(World *world, int side_index, uint16_t index, bool no_survivors)
 {
     Side *side = &world->sides[side_index];
@@ -435,25 +454,51 @@ void building_destroy(World *world, int side_index, uint16_t index, bool no_surv
     const Templates *templates = &world->data->templates;
     const BuildingTemplate *template = template_of(world, building);
     if (building->state == BUILDING_STATE_DYING) return;
-    if (template->death_explosion != 0xff) {
-        explosion_spawn(world, side_index, template->death_explosion, building->x, building->y, 0, 0, 0, 0, 0);
-    }
-    int solid = 0, concrete = 0;
-    count_concrete(world, template, building->origin_x, building->origin_y, &solid, &concrete);
-    for (int n = 0; n < 2 * solid; n++) {
-        int column = rng_next(&world->rng) & 3, row = rng_next(&world->rng) & 3;
-        if (!footprint_bit(template->solid_mask, column, row)) continue;
-        int32_t px = ((building->origin_x + column) * TILE_PIXELS + 16) << 16;
-        int32_t py = ((building->origin_y + row) * TILE_PIXELS + 16) << 16;
-        if (template->death_explosion != 0xff) {
-            explosion_spawn(world, side_index, template->death_explosion, px, py, 0, 0, 0, 0, 0);
+    building->selected = 0;
+    int death = (int8_t)template->death_explosion;
+    if (death >= 0) {
+        int left = building->x >> 16;
+        int top = (building->y >> 16) - template->height_px;
+        int solid = 0;
+        for (int bit = 0; bit < 16; bit++) solid += (template->solid_mask >> bit) & 1;
+        world_sound_at(world, templates->explosions[death].sound, left / TILE_PIXELS, top / TILE_PIXELS);
+        if (template->screen_shake) world->screen_shake = 10;
+        /* the debris start: the middle of the body frame 0 image, or the base */
+        int centre_x = left, centre_y = top;
+        int element = template->element;
+        if (element >= 0 && element < MAX_GRAPHICS_ELEMENTS) {
+            int sprite = world->data->sprite_index.building_frame[element][0];
+            if (sprite < 0 || (size_t)sprite >= world->data->sprites.count || world->data->sprites.images[sprite].pixels == NULL) {
+                sprite = world->data->sprite_index.building_base[element];
+            }
+            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) {
+                centre_x += world->data->sprites.images[sprite].width / 2;
+                centre_y += world->data->sprites.images[sprite].height / 2;
+            }
         }
         int debris_count = templates->special_ids[SPECIAL_ID_DEBRIS_COUNT];
-        if (debris_count > 0 && debris_count != 0xff) {
-            int debris = templates->special_ids[SPECIAL_ID_DEBRIS_FIRST + rng_next(&world->rng) % debris_count];
-            int tx = (px >> 16) + (rng_next(&world->rng) & 31) - 16;
-            int ty = (py >> 16) + (rng_next(&world->rng) & 31) - 16;
-            bullet_spawn(world, side_index, debris, 0, NO_OBJECT, px >> 16, py >> 16, tx, ty, NO_OBJECT, NO_SIDE);
+        for (int n = 0; n < 2 * solid; n++) {
+            int column, row;
+            do {
+                column = rng_next(&world->rng) & 3;
+                row = rng_next(&world->rng) & 3;
+            } while (!footprint_bit(template->solid_mask, column, row));
+            int px = left + column * TILE_PIXELS + (int)(rng_next(&world->rng) & 31);
+            int py = top + row * TILE_PIXELS + (int)(rng_next(&world->rng) & 31);
+            int delay = (int)(rng_next(&world->rng) & 31);
+            explosion_spawn(world, side_index, death, px << 16, py << 16, 0, EXPLOSION_FRAME_HOLD, delay, 0, 0);
+            if (debris_count == 0 || debris_count == 0xff) continue;
+            int debris = templates->special_ids[SPECIAL_ID_DEBRIS_FIRST + rng_next(&world->rng) % (uint32_t)debris_count];
+            int start_delay = (int)(rng_next(&world->rng) & 15) + 8;
+            uint16_t piece = bullet_spawn(world, side_index, debris, start_delay, NO_OBJECT, centre_x, centre_y,
+                                          centre_x, centre_y, NO_OBJECT, NO_SIDE);
+            if (piece == NO_OBJECT) continue;
+            Bullet *bullet = &side_object(side, piece)->as.bullet;
+            bullet->velocity_x = ((int32_t)(rng_next(&world->rng) & 31) - 16) << 13;
+            bullet->velocity_y = ((int32_t)(rng_next(&world->rng) & 31) - 16) << 13;
+            bullet->height = (int32_t)(rng_next(&world->rng) & 3) << 16;
+            bullet->vertical_velocity = (-2 - (int32_t)(rng_next(&world->rng) & 1)) << 16;
+            bullet->flags |= BULLET_BOUNCES;
         }
     }
     building->death_countdown = DEATH_COUNTDOWN;
@@ -480,38 +525,68 @@ static void remove_building(World *world, Side *side, GameObject *object)
     production_recompute_buildable(world, side);
 }
 
-/* Guard (0x47ea70): fire at the target or find one with the spiral search. */
+/* 0x47f670: the solid cell of a building nearest (squared distance, the
+   first one on a tie) to a tile. */
+static void nearest_solid_cell(const World *world, const Building *building, int from_x, int from_y, int *out_x, int *out_y)
+{
+    const BuildingTemplate *template = template_of((World *)world, building);
+    int best = -1;
+    *out_x = building->origin_x;
+    *out_y = building->origin_y;
+    for (int row = 0; row < FOOTPRINT_SIZE; row++) {
+        for (int column = 0; column < FOOTPRINT_SIZE; column++) {
+            if (!footprint_bit(template->solid_mask, column, row)) continue;
+            int cx = building->origin_x + column, cy = building->origin_y + row;
+            int distance = (cx - from_x) * (cx - from_x) + (cy - from_y) * (cy - from_y);
+            if (best < 0 || distance < best) {
+                best = distance;
+                *out_x = cx;
+                *out_y = cy;
+            }
+        }
+    }
+}
+
+/* Guard (0x47ea70): keep shooting a unit in range, or a turret building at
+   its nearest solid cell; otherwise (out of range, another kind of
+   building, or no target) search again, units first (0x4a14f0, a sandworm
+   with something on its cell is left alone), then buildings (0x4a1bd0). */
 static void building_guard(World *world, Side *side, GameObject *object)
 {
     Building *building = &object->as.building;
     const BuildingTemplate *template = template_of(world, building);
-    if (template->primary_weapon == 0xff || building->reload_countdown > 0) return;
+    if (building->reload_countdown > 0) return;
+    if (template->primary_weapon == 0xff && template->secondary_weapon == 0xff) return;
     int x = (building->x >> 16) + 16;
     int y = (building->y >> 16) - template->height_px + 16;
-    if (building->target_index != NO_OBJECT && building->target_side != side->index) {
+    int tile_x = x / TILE_PIXELS, tile_y = y / TILE_PIXELS;
+    if (building->target_index != NO_OBJECT && building->target_side != side->index && building->target_side < SIDE_COUNT) {
         GameObject *target = side_object(&world->sides[building->target_side], building->target_index);
         if (target->kind == OBJECT_UNIT) {
             const Unit *unit = &target->as.unit;
-            if (building_can_attack_tile(world, object, unit->tile_x, unit->tile_y, (unit->flags & UNIT_AIR) != 0)) {
-                building_shoot(world, side, object, unit->x >> 16, unit->y >> 16, building->target_index, building->target_side, OBJECT_UNIT);
-            } else if (building->state != BUILDING_STATE_IDLE) {
-                building->target_index = NO_OBJECT;      /* "Building out of range" */
-                building->state = BUILDING_STATE_IDLE;
+            int ux = unit->x >> 16, uy = unit->y >> 16;
+            if (building_can_attack_tile(world, object, ux / TILE_PIXELS, uy / TILE_PIXELS, false)) {
+                building_shoot(world, side, object, ux, uy, building->target_index, building->target_side, OBJECT_UNIT);
+                return;
             }
-            return;
-        }
-        if (target->kind == OBJECT_BUILDING && template_of(world, &target->as.building)->kind == BUILDING_KIND_TURRET) {
-            int tx = target->as.building.origin_x, ty = target->as.building.origin_y;
-            if (building_can_attack_tile(world, object, tx, ty, false)) {
-                building_shoot(world, side, object, tx * TILE_PIXELS + 16, ty * TILE_PIXELS + 16, building->target_index,
+        } else if (target->kind == OBJECT_BUILDING && template_of(world, &target->as.building)->kind == BUILDING_KIND_TURRET) {
+            int cx, cy;
+            nearest_solid_cell(world, &target->as.building, tile_x, tile_y, &cx, &cy);
+            if (building_can_attack_tile(world, object, cx, cy, false)) {
+                building_shoot(world, side, object, cx * TILE_PIXELS + 16, cy * TILE_PIXELS + 16, building->target_index,
                                building->target_side, OBJECT_BUILDING);
+                return;
             }
-            return;
         }
-        return;
     }
     TargetSearch found;
     if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true, &found)) {
+        const Unit *unit = &side_object(&world->sides[found.side], found.index)->as.unit;
+        if (world->data->templates.units[unit->template_index].special_kind == KIND_SANDWORM) {
+            /* a worm with something standing on its cell is not shot at (0x47ed00) */
+            const MapCell *cell = map_cell(&world->map, unit->tile_x, unit->tile_y);
+            if (cell->flags & (CELL_VEHICLE_OR_BUILDING | CELL_INFANTRY_SLOTS)) return;
+        }
         building->target_side = found.side;
         building->target_index = found.index;
         building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_UNIT);
@@ -522,6 +597,25 @@ static void building_guard(World *world, Side *side, GameObject *object)
         building->target_index = found.index;
         building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_BUILDING);
     }
+}
+
+/* Attack building (0x47f980): any building that is not dying, at its
+   nearest solid cell, whenever the turret has reloaded. */
+static void building_attack_building(World *world, Side *side, GameObject *object)
+{
+    Building *building = &object->as.building;
+    if (building->target_index == NO_OBJECT || building->target_side >= SIDE_COUNT) return;
+    GameObject *target = side_object(&world->sides[building->target_side], building->target_index);
+    if (target->kind != OBJECT_BUILDING || target->as.building.state == BUILDING_STATE_DYING) return;
+    const BuildingTemplate *template = template_of(world, building);
+    int tile_x = ((building->x >> 16) + 16) / TILE_PIXELS;
+    int tile_y = ((building->y >> 16) - template->height_px + 16) / TILE_PIXELS;
+    int cx, cy;
+    nearest_solid_cell(world, &target->as.building, tile_x, tile_y, &cx, &cy);
+    if (!building_can_attack_tile(world, object, cx, cy, false)) return;    /* "Building out of range - should never happen" */
+    if (building->reload_countdown != 0) return;
+    building_shoot(world, side, object, cx * TILE_PIXELS + 16, cy * TILE_PIXELS + 16, building->target_index,
+                   building->target_side, OBJECT_BUILDING);
 }
 
 static void state_dying(World *world, Side *side, GameObject *object, bool *alive)
@@ -541,11 +635,11 @@ static void state_dying(World *world, Side *side, GameObject *object, bool *aliv
         building->death_countdown--;
         return;
     }
-    if (!(building->flags & (BUILDING_SOLD | BUILDING_SILENT_REMOVAL))) {
-        int barrel = templates->special_ids[SPECIAL_ID_BARREL_EXPLOSION];
-        if (barrel != 0xff) {
-            explosion_spawn(world, side->index, barrel, building->x, building->y, 0, 0, 0, 0, 0);
-        }
+    /* only a destroyed barrel (its type id is special 0x6cec20) damages the
+       tiles round it with BARRELHIT (0x483fcc .. 0x48400f) */
+    const BuildingTemplate *template = template_of(world, building);
+    if (!(building->flags & (BUILDING_SOLD | BUILDING_SILENT_REMOVAL))
+        && template->type_id == templates->special_ids[SPECIAL_ID_BARREL_TYPE]) {
         int barrel_bullet = templates->special_ids[SPECIAL_ID_BARREL_BULLET];
         if (barrel_bullet != 0xff) combat_damage_tiles(world, building->x >> 16, building->y >> 16, barrel_bullet, side->index, NO_OBJECT);
     }
@@ -565,20 +659,22 @@ bool building_update(World *world, Side *side, GameObject *object)
             building->flags &= ~(uint32_t)(BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION);
         }
     } else if (building->flags & BUILDING_SELL_ANIMATION) {
-        if (building->build_up_counter > 0) building->build_up_counter--;
+        /* 0x483ae8: done at counter 1 (60 for a construction yard), else count
+           down; the sell flag stays while the building is removed */
         int end = template->kind == BUILDING_KIND_CONSTRUCTION_YARD ? 60 : 1;
         if (building->build_up_counter / 3 == template->buildup_body_frame && !(building->flags & BUILDING_SURVIVOR_TRIGGER)) {
             building->flags |= BUILDING_SURVIVOR_TRIGGER;
             if (building->flags & BUILDING_REAL) spawn_survivors(world, side, building);
         }
-        if (building->build_up_counter <= end) {
+        if (building->build_up_counter == end) {
             building->state = BUILDING_STATE_DYING;
             building->flags |= BUILDING_REMOVE_NOW;
-            building->flags &= ~(uint32_t)BUILDING_SELL_ANIMATION;
+        } else if (building->build_up_counter > 0) {
+            building->build_up_counter--;
         }
-    }
-    if ((building->flags & (BUILDING_FACTORY_BUSY | BUILDING_ONE_SHOT_ACTIVITY)) && (building->flags & BUILDING_HAS_ACTIVITY)
-        && building->hit_points >= template->hit_points / 2) {
+    } else if ((building->flags & (BUILDING_FACTORY_BUSY | BUILDING_ONE_SHOT_ACTIVITY)) && (building->flags & BUILDING_HAS_ACTIVITY)
+               && building->hit_points >= template->hit_points / 2) {
+        /* the activity counter runs only when not building up or selling (0x483b2a) */
         building->activity_counter++;
         int rate = template->activity_rate > 0 ? template->activity_rate : 1;
         if (building->activity_counter / rate >= templates->building_activity_frames[template->activity_set]) {
@@ -596,20 +692,36 @@ bool building_update(World *world, Side *side, GameObject *object)
         building->flags |= BUILDING_SOLD;
         building->death_countdown = 0;
     }
-    if ((world->ticks & 7) == 0 && building->age < 0xff) building->age++;
+    /* the age counts on the building's own phase, (tick ^ index) & 7 == 0 */
+    if (((world->ticks ^ object->index) & 7) == 0 && building->age < 0xff) building->age++;
     if (building->flags & BUILDING_AGE_RESET) {
         building->age = 0;
         building->flags &= ~(uint32_t)BUILDING_AGE_RESET;
     }
-    if (building->smoke_timer > 0 && (template->initial_flags & BUILDING_REAL)) {
+    /* smoke of a damaged building (0x483d3c): not while dying, building up or
+       selling; an emitter puffs when (tick + (rand & 1)) % period is 0, at
+       its offset from the building's corner, measured up from the body
+       image's height */
+    if (building->smoke_timer > 0 && (template->initial_flags & BUILDING_REAL) && building->state != BUILDING_STATE_DYING
+        && !(building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION))) {
         const SmokeEmitters *emitters = &world->data->smoke[building->template_index];
+        int image_height = template->height_px;
+        int element = template->element;
+        if (element >= 0 && element < MAX_GRAPHICS_ELEMENTS) {
+            int sprite = world->data->sprite_index.building_frame[element][0];
+            if (sprite < 0 || (size_t)sprite >= world->data->sprites.count || world->data->sprites.images[sprite].pixels == NULL) {
+                sprite = world->data->sprite_index.building_base[element];
+            }
+            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) image_height = world->data->sprites.images[sprite].height;
+        }
         for (int e = 0; e < emitters->count && e < 8; e++) {
-            if (!(building->smoke_emitters & (1u << e))) continue;
             int period = emitters->period[e] > 0 ? emitters->period[e] : 1;
-            if (world->ticks % (uint32_t)period == 0) {
+            bool due = ((world->ticks + (rng_next(&world->rng) & 1)) % (uint32_t)period) == 0;
+            if (!(building->smoke_emitters & (1u << e))) continue;
+            if (due) {
                 explosion_spawn(world, side->index, emitters->explosion[e],
                                 building->x + (emitters->x[e] << 16),
-                                building->y + ((emitters->y[e] - template->height_px) << 16), 0, 0, 0, 0, 0);
+                                building->y + ((emitters->y[e] - image_height) << 16), 0, 0, 0, 0, 0);
             }
             if (building->hit_points > template->hit_points / 2
                 || (building->smoke_timer < 50 && (rng_next(&world->rng) & 127) == 0)) {
@@ -638,8 +750,10 @@ bool building_update(World *world, Side *side, GameObject *object)
         }
         break;
     case BUILDING_STATE_ATTACK_UNIT:
-    case BUILDING_STATE_ATTACK_BUILDING:
         building_guard(world, side, object);
+        break;
+    case BUILDING_STATE_ATTACK_BUILDING:
+        building_attack_building(world, side, object);
         break;
     case BUILDING_STATE_ATTACK_TILE:
         if (building_can_attack_tile(world, object, building->target_tile_x, building->target_tile_y, false)
@@ -657,11 +771,15 @@ bool building_update(World *world, Side *side, GameObject *object)
 void building_sell(World *world, Side *side, GameObject *object)
 {
     Building *building = &object->as.building;
-    const BuildingTemplate *template = template_of(world, building);
+    /* 0x43e910: not while entered or dying; the frame count of 0x70d5d8 read
+       with the template index (walls, concrete and the sietch go at once),
+       the counter starts at frames * 3 - 1 */
     if (building->flags & (BUILDING_BEING_ENTERED | BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW)) return;
-    int frames = world->data->templates.building_buildup_frames[template->buildup_set];
+    if (building->state == BUILDING_STATE_DYING) return;
+    building->selected = 0;
+    int frames = world->data->templates.building_buildup_frames[building->template_index];
     if (frames > 0) {
-        building->build_up_counter = (uint8_t)(frames * 3);
+        building->build_up_counter = (uint8_t)(frames * 3 - 1);
         building->flags |= BUILDING_SELL_ANIMATION;
         building->animation_start_tick = (int32_t)world->ticks;
     } else {
@@ -684,8 +802,23 @@ bool building_capture(World *world, int victim_side, int new_side, uint16_t inde
     uint16_t copy = building_spawn(world, new_side, old_building->template_index, x, y, false, true, true);
     if (copy == NO_OBJECT) return false;
     Building *new_building = &side_object(&world->sides[new_side], copy)->as.building;
+    /* 0x4565f0 copies the old record's first 0x7c bytes over the new one:
+       flags, counters, smoke, turret facing and animation carry over, so the
+       captured building does not replay its build-up; the attacker is
+       forgotten. The primary bit stays as the new side's spawn decided it,
+       and the "being entered" mark of the capture is dropped so the
+       building can be sold later. */
+    uint32_t primary = new_building->flags & BUILDING_PRIMARY;
+    *new_building = *old_building;
     new_building->hit_points = hit_points;
-    new_building->flags = (new_building->flags & ~(uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY)) | BUILDING_CAPTURED;
+    new_building->flags = (old_building->flags & ~(uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY | BUILDING_BEING_ENTERED
+                                                             | BUILDING_SILENT_REMOVAL))
+                        | primary | BUILDING_CAPTURED;
+    new_building->state = BUILDING_STATE_IDLE;
+    new_building->target_index = NO_OBJECT;
+    new_building->attacker_index = NO_OBJECT;
+    new_building->attacker_side = 0xff;
+    new_building->selected = 1;
     if (template->kind == BUILDING_KIND_REFINERY || template->kind == BUILDING_KIND_SILO) {
         int32_t capacity = victim->spice_capacity > 0 ? victim->spice_capacity : 1;
         int32_t moved = victim->spice * 2000 / capacity;

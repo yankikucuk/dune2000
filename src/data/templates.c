@@ -86,7 +86,7 @@ static void decode_building(const uint8_t *r, BuildingTemplate *b)
     b->prerequisite2 = read_i32le(r + 0x48);
     b->prerequisite2_houses = r[0x4c];
     b->prerequisite2_level = r[0x4d];
-    b->fires_without_power = r[0x4e];
+    b->needs_power = r[0x4e];
     b->death_explosion = r[0x4f];
     b->footprint = read_u32le(r + 0x50);
     b->solid_mask = read_u32le(r + 0x54);

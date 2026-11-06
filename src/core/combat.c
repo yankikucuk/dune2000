@@ -268,37 +268,54 @@ bool combat_find_enemy_building(World *world, int side, int x, int y, int range,
 
 /* ---- firing ---- */
 
-static void fire(World *world, Side *side, int firer_index, int facing, int muzzle_radius_class, int muzzle_explosion,
-                 int x, int y, int primary, int secondary, int target_x, int target_y, uint16_t target_index,
-                 int target_side, ObjectKind target_kind, bool link_facing)
+/* The common part of ShootTarget (0x47deb0) and the turret's shot
+   (0x47e370): the best bullet for the squared distance from the origin,
+   the spread ((distance >> 5) << 2 pixels each way), the fire sound at the
+   origin tile, the shroud opened round `reveal` for the local side
+   (that cell cleared, the 5 x 5 edges recomputed, 0x4349d0) and the bullet
+   leaving the origin. */
+static void launch(World *world, Side *side, int firer_index, int origin_x, int origin_y, int primary, int secondary,
+                   int target_x, int target_y, uint16_t target_index, int target_side, ObjectKind target_kind,
+                   int reveal_x, int reveal_y)
 {
     const Templates *templates = templates_of(world);
-    if (muzzle_explosion != 0xff) {
-        int radius = (muzzle_radius_class * 32) & 511;
-        int32_t dx = world->trig.sine[facing & 31][radius];
-        int32_t dy = -world->trig.cosine[facing & 31][radius];
-        uint16_t flash = explosion_spawn(world, side->index, muzzle_explosion, (x << 16) + dx, (y << 16) + dy, 0, 0, 0, 0, 0);
-        if (flash != NO_OBJECT && link_facing) {
-            side_object(side, flash)->as.explosion.linked_facing = (uint8_t)facing;
-        }
-    }
-    int64_t ddx = target_x - x, ddy = target_y - y;
+    int64_t ddx = target_x - origin_x, ddy = target_y - origin_y;
     int bullet = combat_best_bullet(world, primary, secondary, ddx * ddx + ddy * ddy, target_side, target_index, target_kind);
     if (bullet == NO_WEAPON) return;
     int distance = (int)sqrt((double)(ddx * ddx + ddy * ddy));
     int spread = (distance >> 5) << 2;
     if (spread > 0) {
-        target_x += rng_next(&world->rng) % (2 * spread) - spread;
-        target_y += rng_next(&world->rng) % (2 * spread) - spread;
+        target_x += (int)(rng_next(&world->rng) % (uint32_t)(2 * spread)) - spread;
+        target_y += (int)(rng_next(&world->rng) % (uint32_t)(2 * spread)) - spread;
     }
-    world_sound_at(world, templates->bullets[bullet].fire_sound, x / TILE_PIXELS, y / TILE_PIXELS);
-    if (side->index == world->local_side) {
-        shroud_reveal_circle(&world->map, &world->data->circles, x / TILE_PIXELS, y / TILE_PIXELS, 2, &world->radar);
+    world_sound_at(world, templates->bullets[bullet].fire_sound, origin_x / TILE_PIXELS, origin_y / TILE_PIXELS);
+    if (side->index == world->local_side && map_contains(&world->map, reveal_x, reveal_y)) {
+        MapCell *cell = map_cell(&world->map, reveal_x, reveal_y);
+        if (cell->shroud & 0xf) {
+            cell->shroud = 0;
+            radar_set_pixel(&world->radar, &world->map, reveal_x, reveal_y);
+        }
+        shroud_recompute_edges(&world->map, reveal_x - 2, reveal_y - 2, reveal_x + 2, reveal_y + 2, &world->radar);
     }
     uint16_t bullet_target = target_kind == OBJECT_UNIT ? target_index : NO_OBJECT;
     int bullet_target_side = target_kind == OBJECT_UNIT ? target_side : NO_SIDE;
-    bullet_spawn(world, side->index, bullet, 0, (uint16_t)firer_index, x, y, target_x, target_y, bullet_target, bullet_target_side);
-    (void)templates;
+    bullet_spawn(world, side->index, bullet, 0, (uint16_t)firer_index, origin_x, origin_y, target_x, target_y,
+                 bullet_target, bullet_target_side);
+}
+
+/* A muzzle explosion whose frame is the facing it fires along (the
+   original writes the facing into the record byte the frame lives in). */
+static void spawn_muzzle(World *world, Side *side, int type, int x, int y, int facing)
+{
+    if (type == 0xff) return;
+    uint16_t flash = explosion_spawn(world, side->index, type, x << 16, y << 16, 0, 0, 0, 0, 0);
+    if (flash != NO_OBJECT) side_object(side, flash)->as.explosion.frame = (uint8_t)(facing & 31);
+}
+
+/* Rounds a 16.16 value towards zero (the original's cdq / and / sar). */
+static int fixed_to_int(int32_t value)
+{
+    return (value + (value < 0 ? 0xffff : 0)) >> 16;
 }
 
 void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,
@@ -322,14 +339,20 @@ void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int 
         }
         return;
     }
-    if (unit_is_hidden(unit)) {
-        unit->flags &= ~(uint32_t)UNIT_HIDDEN;      /* decloak to fire (0x487800) */
+    if (unit_is_hidden(unit) && unit->cloak_timer == 0) {
+        unit->flags &= ~(uint32_t)UNIT_HIDDEN;      /* decloak to fire (0x487800), not while a transition runs */
         unit->cloak_timer = CLOAK_TRANSITION;
         return;
     }
-    fire(world, side, object->index, wanted, template->muzzle_distance, template->muzzle_explosion, x, y,
-         template->primary_weapon, template->secondary_weapon, target_x, target_y, target_index, target_side,
-         target_kind, true);
+    /* the flash at the unit's centre along the body (or turret) facing, the
+       bullet from the muzzle point tpl+0x37 * 32 out along that facing */
+    int facing = (template->has_turret ? unit->turret_facing : unit->facing) & 31;
+    spawn_muzzle(world, side, template->muzzle_explosion, x, y, facing);
+    int radius = (template->muzzle_distance * 32) & (TRIG_RADIUS_COUNT - 1);
+    int muzzle_x = x + fixed_to_int(world->trig.sine[facing][radius]);
+    int muzzle_y = y - fixed_to_int(world->trig.cosine[facing][radius]);
+    launch(world, side, object->index, muzzle_x, muzzle_y, template->primary_weapon, template->secondary_weapon,
+           target_x, target_y, target_index, target_side, target_kind, unit->next_tile_x, unit->next_tile_y);
     unit->flags |= UNIT_FIRED;
     unit->reload_countdown = template->rate_of_fire;
     unit->ticks_since_shot = 0;
@@ -342,10 +365,15 @@ void building_shoot(World *world, Side *side, GameObject *object, int target_x, 
     Building *building = &object->as.building;
     const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
     if (template->primary_weapon == NO_WEAPON) return;
-    if (side->power_ratio < 100 && !template->fires_without_power) return;
-    int x = (building->x >> 16) + template->exit_x + template->width_px / 2;
-    int y = (building->y >> 16) - template->height_px + template->exit_y;
+    /* aim and fire from 16 pixels inside the top-left corner of the
+       building's area (0x47e377 .. 0x47e3bf) */
+    int x = (building->x >> 16) + 16;
+    int y = (building->y >> 16) - template->height_px + 16;
     int wanted = facing_towards(x, y, target_x, target_y);
+    if (!template->is_turret) return;
+    /* low power silences the turrets whose template byte +0x4e is set (the
+       large gun turret), 0x47e40b */
+    if (side->power_ratio < 100 && template->needs_power) return;
     if (building->turret_facing != wanted) {
         if (building->turret_turn_countdown > 0) {
             building->turret_turn_countdown--;
@@ -358,8 +386,21 @@ void building_shoot(World *world, Side *side, GameObject *object, int target_x, 
         building->turret_turn_countdown = template->turret_turn_delay;
         return;
     }
-    fire(world, side, object->index, wanted, 0, template->muzzle_explosion, x, y, template->primary_weapon,
-         template->secondary_weapon, target_x, target_y, target_index, target_side, target_kind, false);
+    if (template->muzzle_explosion != 0xff) {
+        /* the flash at the turret image: (x + ex + w / 2, y + ey - w / 2), w the
+           turret frame's width (0x47e5aa) */
+        int half_width = 0;
+        int turret = template->turret_element;
+        if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
+            int facing_frame = template->turret_facing_frame[building->turret_facing & 31];
+            int sprite = world->data->sprite_index.building_frame[turret][facing_frame < BUILDING_FRAMES ? facing_frame : 0];
+            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) half_width = world->data->sprites.images[sprite].width / 2;
+        }
+        spawn_muzzle(world, side, template->muzzle_explosion, (building->x >> 16) + template->exit_x + half_width,
+                     (building->y >> 16) + template->exit_y - half_width, building->turret_facing);
+    }
+    launch(world, side, object->index, x, y, template->primary_weapon, template->secondary_weapon, target_x, target_y,
+           target_index, target_side, target_kind, x / TILE_PIXELS, y / TILE_PIXELS);
     building->reload_countdown = template->rate_of_fire;
 }
 
@@ -443,7 +484,7 @@ void unit_kill(World *world, int side_index, uint16_t index, int killer_side, ui
         unit_kill(world, side_index, unit->target_index, killer_side, killer_index, animation);   /* the cargo dies too */
     }
     if (template->death_explosion != 0xff) {
-        explosion_spawn(world, side_index, template->death_explosion, unit->x, unit->y, unit->altitude,
+        explosion_spawn_audible(world, side_index, template->death_explosion, unit->x, unit->y, unit->altitude,
                         (unit->flags & UNIT_AIR) ? EXPLOSION_MOVES : 0, 0, 0, 0);
     }
     if (template->infantry) {

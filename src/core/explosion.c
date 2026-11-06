@@ -29,7 +29,16 @@ uint16_t explosion_spawn(World *world, int side_index, int type, int32_t x, int3
         explosion->velocity_x = velocity_x;
         explosion->velocity_y = velocity_y;
     }
-    world_sound_at(world, world->data->templates.explosions[type].sound, (x >> 16) / TILE_PIXELS, (y >> 16) / TILE_PIXELS);
+    return index;
+}
+
+uint16_t explosion_spawn_audible(World *world, int side_index, int type, int32_t x, int32_t y, int32_t height,
+                                 uint32_t flags_xor, int delay, int32_t velocity_x, int32_t velocity_y)
+{
+    uint16_t index = explosion_spawn(world, side_index, type, x, y, height, flags_xor, delay, velocity_x, velocity_y);
+    if (type >= 0 && type < MAX_EXPLOSION_TYPES) {
+        world_sound_at(world, world->data->templates.explosions[type].sound, (x >> 16) / TILE_PIXELS, (y >> 16) / TILE_PIXELS);
+    }
     return index;
 }
 

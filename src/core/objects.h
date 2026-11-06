@@ -217,7 +217,6 @@ typedef struct Explosion {
     int32_t x, y;                 /* +0x0c, +0x10 16.16 */
     int32_t height;               /* +0x14 16.16 */
     int32_t velocity_x, velocity_y; /* +0x30, +0x34 */
-    uint8_t linked_facing;        /* +0x31 of the original record (aliases the velocity, see spec 8.2) */
 } Explosion;
 
 /* One pool record: the kind, the list links and the typed body. */

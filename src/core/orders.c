@@ -283,9 +283,23 @@ void order_execute(World *world, const Order *order)
                 x += rng_next(&world->rng) % (2 * accuracy) - accuracy;
                 y += rng_next(&world->rng) % (2 * accuracy) - accuracy;
             }
-            int sx = palace != NO_OBJECT ? side_object(side, palace)->as.building.origin_x : x;
-            int sy = palace != NO_OBJECT ? side_object(side, palace)->as.building.origin_y : y;
-            uint16_t missile = unit_spawn(world, order->side, template_index, sx, sy, sx, sy, 0, 0);
+            /* 0x486ae0: from the palace's tile (x >> 21, y >> 21) with the
+               template's pixel offset (+0x62, +0x63); the palace plays its
+               launch animation (flag 0x20) */
+            int sx = x, sy = y, offset_x = 0, offset_y = 0;
+            if (palace != NO_OBJECT) {
+                Building *building = &side_object(side, palace)->as.building;
+                const BuildingTemplate *palace_template = &world->data->templates.buildings[building->template_index];
+                sx = building->x >> 21;
+                sy = building->y >> 21;
+                if (sx >= world->map.width) sx = world->map.width - 1;
+                if (sy >= world->map.height) sy = world->map.height - 1;
+                offset_x = palace_template->exit2_x;
+                offset_y = palace_template->exit2_y;
+                building->flags |= BUILDING_ONE_SHOT_ACTIVITY;
+            }
+            world_announce_everyone(world, MESSAGE_DEATH_LAUNCHED);
+            uint16_t missile = unit_spawn(world, order->side, template_index, sx, sy, sx, sy, offset_x, offset_y);
             if (missile != NO_OBJECT) {
                 Unit *unit = &side_object(side, missile)->as.unit;
                 unit->destination_x = (uint8_t)(x < 0 ? 0 : x >= world->map.width ? world->map.width - 1 : x);

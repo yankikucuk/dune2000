@@ -222,12 +222,12 @@ static void test_unit_production_and_sale(void)
     EXPECT(unit->tile_x == 13 && unit->tile_y == 10 && unit->state == UNIT_STATE_MOVE_TO_TILE);
     EXPECT(credits_total(side) == 5000 - 300 && side->unit_queue[0].type == -1);
     EXPECT(!(side_object(side, factory)->as.building.flags & BUILDING_FACTORY_BUSY));
-    /* selling a refinery pays half its cost minus a harvester */
+    /* selling a refinery pays half of its cost minus a harvester's (0x4409b7) */
     int32_t before = credits_total(side);
     building_sell(world, side, side_object(side, refinery));
     run(world, 200);
     EXPECT(side->lists[OBJECT_BUILDING].count == 4 && side->buildings_of_type[TYPE_REFINERY] == 0);
-    EXPECT(credits_total(side) == before + 750 - 300);
+    EXPECT(credits_total(side) == before + (1500 - 300) / 2);
     EXPECT(!(map_cell(&world->map, 2, 8)->flags & CELL_BUILDING) && (map_cell(&world->map, 2, 8)->flags & CELL_BUILD_ON));
     free(world);
     free(data);

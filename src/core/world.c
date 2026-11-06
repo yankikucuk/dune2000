@@ -1,4 +1,5 @@
 #include "core/world.h"
+#include "core/production.h"
 #include "core/bullet.h"
 #include "core/credits.h"
 #include "core/explosion.h"
@@ -74,6 +75,11 @@ static void push_message(World *world, GameMessage message, int text_id)
 void world_announce(World *world, int side, GameMessage message)
 {
     if (side != world->local_side) return;
+    push_message(world, message, -1);
+}
+
+void world_announce_everyone(World *world, GameMessage message)
+{
     push_message(world, message, -1);
 }
 
@@ -277,13 +283,15 @@ static void model_tick(World *world)
                 } else if (kind == OBJECT_BUILDING) {
                     alive = building_update(world, side, object);
                     if (!alive && (object->as.building.flags & BUILDING_SOLD)) {
+                        /* half the side's price; a refinery first takes off the
+                           harvester it came with (0x4409b7 .. 0x4409fb) */
                         int template_index = object->as.building.template_index;
-                        int32_t refund = world->data->templates.buildings[template_index].cost[0] / 2;
+                        int32_t value = production_building_cost(world, side, template_index, 0);
                         if (world->data->templates.buildings[template_index].kind == BUILDING_KIND_REFINERY) {
                             int harvester = world->data->templates.special_ids[16];
-                            if (harvester != 0xff) refund -= world->data->templates.units[harvester].cost;
+                            if (harvester != 0xff) value -= production_unit_cost(world, side, harvester);
                         }
-                        credits_add_cash(side, refund);
+                        credits_add_cash(side, value / 2);
                     }
                 } else if (kind == OBJECT_BULLET) {
                     alive = bullet_tick(world, side, object);
@@ -323,6 +331,11 @@ void world_tick(World *world)
         credits_update_capacity(side, &world->data->templates);
     }
     units_reveal_shroud(world);
+    /* 0x42e500: while the shake runs the frame moves by rand % 5 - 2 rows */
+    if (world->screen_shake > 0) {
+        world->screen_shake--;
+        world->shake_offset = world->screen_shake > 0 ? (int)(rng_next(&world->rng) % 5) - 2 : 0;
+    }
     for (int s = 0; s < SIDE_COUNT; s++) {
         if (world->sides[s].active) production_tick(world, &world->sides[s]);
     }

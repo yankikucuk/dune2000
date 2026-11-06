@@ -113,6 +113,10 @@ void framebuffer_blit_image(Framebuffer *buffer, const ClipRect *clip, const str
 /* Write one pixel of the 8-bit palette in the current mode. */
 void framebuffer_put(Framebuffer *buffer, int x, int y, uint8_t colour);
 
+/* The final copy's screen shake (0x417920): the whole frame moves by `rows`
+   (positive down), the uncovered rows turn black. */
+void framebuffer_shift_rows(Framebuffer *buffer, int rows);
+
 /* Effect blits of explosions and bullets (spec 4.7); 8-bit sources only.
    Lighten (0x41b490): each source byte is a level, LIGHTEN[s][d] in 8-bit
    mode, a saturating add of s to every channel in 16-bit mode. */

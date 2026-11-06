@@ -148,7 +148,7 @@ void specials_tick(World *world)
             explosion_side = world_next_active_side(world, explosion_side);
             int type = world->data->templates.special_ids[SPECIAL_ID_BLOOM_EXPLOSION];
             if (type != 0xff) {
-                explosion_spawn(world, explosion_side, type, (entry->x * TILE_PIXELS + 16) << 16,
+                explosion_spawn_audible(world, explosion_side, type, (entry->x * TILE_PIXELS + 16) << 16,
                                 (entry->y * TILE_PIXELS + 16) << 16, 0, 0, 0, 0, 0);
             }
         }
