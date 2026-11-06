@@ -10,7 +10,9 @@
 typedef enum SoundEventKind {
     SOUND_EFFECT_AT_TILE = 1,      /* 0x458460: a registry id at a tile */
     SOUND_VOICE = 2,               /* 0x458760 / 0x458840: a queued speech id (house-resolved by the audio layer) */
-    SOUND_RESPONSE = 3             /* PlayUnitResponse: a non-unique response id */
+    SOUND_RESPONSE = 3,            /* PlayUnitResponse: a non-unique response id */
+    SOUND_EFFECT_IF_SEEN = 4,      /* a tile effect only while the tile is on screen and the sample is not playing (thumper, worm sign) */
+    SOUND_VOICE_IF_SEEN = 5        /* a voice only while the tile is on screen (S_WORMSIGN) */
 } SoundEventKind;
 
 typedef struct SoundEvent {

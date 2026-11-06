@@ -9,6 +9,7 @@
 #include "core/world.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #define NO_WEAPON 0xff
@@ -266,6 +267,10 @@ bool combat_find_enemy_building(World *world, int side, int x, int y, int range,
     return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, rings, visit_building, &search);
 }
 
+#define SPECIAL_ID_WHITEN 58             /* 0x6cec52: EX_WHITEN1 */
+#define SPECIAL_ID_SARDAUKAR_DEATH 24    /* 0x6cec30: the SARDDEATH bullet */
+#define SPECIAL_ID_QUIET_BULLET 50       /* 0x6cec4a: a bullet that makes no enemies and no attacker record */
+
 /* ---- firing ---- */
 
 /* The common part of ShootTarget (0x47deb0) and the turret's shot
@@ -483,12 +488,43 @@ void unit_kill(World *world, int side_index, uint16_t index, int killer_side, ui
         && unit->target_index != NO_OBJECT) {
         unit_kill(world, side_index, unit->target_index, killer_side, killer_index, animation);   /* the cargo dies too */
     }
-    if (template->death_explosion != 0xff) {
-        explosion_spawn_audible(world, side_index, template->death_explosion, unit->x, unit->y, unit->altitude,
-                        (unit->flags & UNIT_AIR) ? EXPLOSION_MOVES : 0, 0, 0, 0);
-    }
+    /* KillUnit (0x485030) */
     if (template->infantry) {
+        /* a death animation 9..13, a random one of 9..12 when none was chosen */
+        if (animation < ANIMATION_DEATH_FIRST || animation > ANIMATION_DEATH_LAST) {
+            animation = (unit->animation_id >= ANIMATION_DEATH_FIRST && unit->animation_id <= ANIMATION_DEATH_LAST)
+                      ? unit->animation_id : ANIMATION_DEATH_FIRST + (int)(rng_next(&world->rng) & 3);
+        }
         unit_set_animation(world, unit, animation);
+    }
+    int death = (int8_t)template->death_explosion;
+    if (death >= 0) {
+        /* EX_WHITEN1 on the ground and the death explosion at the unit's
+           height, both drifting with the unit's speed along its facing;
+           aircraft explosions keep moving (flag 0x1000) */
+        uint32_t moving = (unit->flags & UNIT_AIR) ? EXPLOSION_MOVES : 0;
+        int radius = (unit->step >> 11) & (TRIG_RADIUS_COUNT - 1);
+        int32_t velocity_x = world->trig.sine[unit->facing & 31][radius];
+        int32_t velocity_y = -world->trig.cosine[unit->facing & 31][radius];
+        int whiten = templates_of(world)->special_ids[SPECIAL_ID_WHITEN];
+        if (whiten != 0xff) {
+            explosion_spawn(world, side_index, whiten, unit->x, unit->y, 0, moving, 0, velocity_x, velocity_y);
+        }
+        explosion_spawn_audible(world, side_index, death, unit->x, unit->y, unit->altitude, moving, 0, velocity_x, velocity_y);
+    }
+    if (template->infantry && unit->state != UNIT_STATE_ENTER_BUILDING) {
+        /* one of the nine death cries */
+        char cry[16];
+        snprintf(cry, sizeof cry, "S_MANDYING%d", (int)(rng_next(&world->rng) % 9) + 1);
+        int sound = uib_find_key(&world->data->samples, cry);
+        if (sound >= 0) world_sound_at(world, sound, (unit->x >> 16) / TILE_PIXELS, (unit->y >> 16) / TILE_PIXELS);
+    }
+    if (template->special_kind == KIND_SARDAUKAR || template->special_kind == KIND_SABOTEUR) {
+        /* Sardaukar and saboteurs damage their tile as they die (SARDDEATH) */
+        int blast = templates_of(world)->special_ids[SPECIAL_ID_SARDAUKAR_DEATH];
+        if (blast != 0xff) {
+            combat_damage_tiles(world, unit->tile_x * TILE_PIXELS, unit->tile_y * TILE_PIXELS, blast, killer_side, NO_OBJECT);
+        }
     }
     unit->flags |= UNIT_CONSUMED;
     unit->selected = 0;
@@ -532,44 +568,61 @@ static void damage_building(World *world, int victim_side, GameObject *object, i
     building->attacker_index = firer_index;
 }
 
-static void damage_unit(World *world, int victim_side, GameObject *object, int32_t damage, int warhead, int firer_side,
-                        uint16_t firer_index)
+/* The unit part of DamageTiles (0x485bf2 .. 0x485e9d). */
+static void damage_unit(World *world, int victim_side, GameObject *object, int32_t damage, int warhead, int bullet_type,
+                        int firer_side, uint16_t firer_index)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = unit_template(world, unit);
+    const Templates *templates = templates_of(world);
     unit->flags |= UNIT_JUST_HIT;
     unit->ticks_since_hit = 0;
     if (damage >= unit->hit_points) {
-        if (victim_side == world->local_side && unit_template(world, unit)->special_kind == KIND_HARVESTER
-            && !(unit->flags & UNIT_SUPPRESS_HARVATTACK)) {
-            world_announce(world, victim_side, MESSAGE_HARVESTER_ATTACKED);
-        }
         int animation = ANIMATION_DEATH_FIRST + world->data->armour.infantry_death[warhead];
         unit_kill(world, victim_side, object->index, firer_side, firer_index, animation);
         return;
     }
-    if (firer_side >= 0 && firer_side < SIDE_COUNT && firer_index != NO_OBJECT && firer_side != victim_side) {
-        const GameObject *firer = side_object(&world->sides[firer_side], firer_index);
-        if (firer->kind == OBJECT_UNIT && unit_template(world, &firer->as.unit)->special_kind == KIND_DEVIATOR && !template->infantry) {
-            /* the Deviator: the unit changes side for 240 ticks (spec 6.4) */
-            uint16_t copy = unit_transfer_side(world, victim_side, object->index, firer_side, false);
-            if (copy != NO_OBJECT) {
-                Unit *deviated = &side_object(&world->sides[firer_side], copy)->as.unit;
-                deviated->flags |= UNIT_DEVIATED;
-                deviated->original_side = (uint8_t)victim_side;
-                deviated->deviation_timer = 240;
-            }
+    unit->hit_points -= damage;
+    bool quiet_bullet = bullet_type == templates->special_ids[SPECIAL_ID_QUIET_BULLET];
+    bool foreign = firer_side >= 0 && firer_side < SIDE_COUNT;
+    if (foreign && !quiet_bullet && world->diplomacy[victim_side][firer_side] == 2) {
+        combat_neutral_becomes_hostile(world, victim_side, firer_side);
+    }
+    /* "harvester under attack" for the local side's harvester hit by a firer;
+       the one-shot suppression bit swallows a single announcement */
+    if (unit->flags & UNIT_SUPPRESS_HARVATTACK) {
+        unit->flags &= ~(uint32_t)UNIT_SUPPRESS_HARVATTACK;
+    } else if (template->special_kind == KIND_HARVESTER && victim_side == world->local_side && firer_index != NO_OBJECT) {
+        world_announce(world, victim_side, MESSAGE_HARVESTER_ATTACKED);
+    }
+    if (!template->infantry && unit->hit_points < template->hit_points / 2) {
+        unit->smoke_timer = (uint8_t)((rng_next(&world->rng) & 0x7f) + 0x40);
+    }
+    /* the first foreign attacker is remembered */
+    if (unit->attacker_index == NO_OBJECT && !quiet_bullet && foreign && firer_side != victim_side) {
+        unit->attacker_side = (uint8_t)firer_side;
+        unit->attacker_index = firer_index;
+    }
+    /* the Deviator's bullet (flag 0x40) turns vehicles over to the firer for
+       240 ticks, not on building cells; an already deviated unit keeps its
+       first original side */
+    if (bullet_type >= 0 && (templates->bullets[bullet_type].flags & BULLET_DEVIATES) && !template->infantry) {
+        unit->flags &= ~(uint32_t)UNIT_JUST_HIT;
+        if (!foreign || firer_side == victim_side
+            || (map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_BUILDING)) {
+            unit->ticks_since_hit = 1;
             return;
         }
+        if (!(unit->flags & UNIT_DEVIATED)) unit->original_side = (uint8_t)victim_side;
+        int original = unit->original_side;
+        uint16_t copy = unit_transfer_side(world, victim_side, object->index, firer_side, false);
+        if (copy != NO_OBJECT) {
+            Unit *deviated = &side_object(&world->sides[firer_side], copy)->as.unit;
+            deviated->flags |= UNIT_DEVIATED;
+            deviated->original_side = (uint8_t)original;
+            deviated->deviation_timer = 240;
+        }
     }
-    unit->hit_points -= damage;
-    if (unit->flags & UNIT_DEVIATED) unit->deviation_timer = unit->deviation_timer > 30 ? (uint8_t)(unit->deviation_timer - 30) : 0;
-    if (!template->infantry && unit->hit_points < template->hit_points / 2) {
-        unit->smoke_timer = (uint8_t)(rng_next(&world->rng) & 0x7f);
-    }
-    unit->attacker_side = (uint8_t)firer_side;
-    unit->attacker_index = firer_index;
-    if (firer_side >= 0 && firer_side != victim_side) combat_neutral_becomes_hostile(world, victim_side, firer_side);
 }
 
 void combat_damage_tiles(World *world, int x, int y, int bullet_type, int firer_side, uint16_t firer_index)
@@ -607,7 +660,7 @@ void combat_damage_tiles(World *world, int x, int y, int bullet_type, int firer_
             if (abs((unit->x >> 16) - x) >= radius || abs((unit->y >> 16) - y) >= radius) continue;
             const UnitTemplate *template = unit_template(world, unit);
             int32_t damage = (int32_t)((double)bullet->damage * armour->percent[warhead][template->armour_class] / 100.0);
-            damage_unit(world, s, object, damage, warhead, firer_side, firer_index);
+            damage_unit(world, s, object, damage, warhead, bullet_type, firer_side, firer_index);
         }
     }
     /* concrete damage (0x485ece) on the hit cell */
@@ -706,16 +759,17 @@ void combat_crush_check(World *world, Side *side, GameObject *object)
         return;
     }
     unit->flags |= UNIT_UNDER_VEHICLE;
+    /* 0x487c90: a unit of the cell's occupant side on the same tile whose
+       centre is within 16 pixels (Chebyshev) crushes the soldier; the
+       original tests neither the crusher byte nor the diplomacy */
     int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
-    if (occupant == side->index || world->diplomacy[side->index][occupant] == 0) return;
     Side *other = &world->sides[occupant];
     for (uint16_t i = side_first(other, OBJECT_UNIT); i != NO_OBJECT; i = side_object(other, i)->next) {
+        if (occupant == side->index && i == object->index) continue;
         const Unit *vehicle = &side_object(other, i)->as.unit;
-        const UnitTemplate *template = unit_template(world, vehicle);
-        if (template->infantry || !template->crusher) continue;
-        if (!((vehicle->tile_x == unit->tile_x && vehicle->tile_y == unit->tile_y)
-              || (vehicle->next_tile_x == unit->tile_x && vehicle->next_tile_y == unit->tile_y))) continue;
-        if (abs((vehicle->x >> 16) - (unit->x >> 16)) >= 16 || abs((vehicle->y >> 16) - (unit->y >> 16)) >= 16) continue;
+        if (vehicle->tile_x != unit->tile_x || vehicle->tile_y != unit->tile_y) continue;
+        int dx = abs((vehicle->x >> 16) - (unit->x >> 16)), dy = abs((vehicle->y >> 16) - (unit->y >> 16));
+        if ((dx > dy ? dx : dy) >= 16) continue;
         unit_kill(world, side->index, object->index, occupant, i, ANIMATION_DEATH_LAST);
         world_sound_at(world, 40, unit->tile_x, unit->tile_y);    /* S_CRUSHMAN */
         return;

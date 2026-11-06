@@ -81,6 +81,13 @@ typedef struct World {
 
 /* Record an effect at a tile (0x458460) or a voice for a side. */
 void world_sound_at(World *world, int sound, int x, int y);
+
+/* A tile effect heard only when the tile is explored, on screen and the
+   sample is not already playing (thumper 0x483784, worm sign 0x4830c0). */
+void world_sound_if_seen(World *world, int sound, int x, int y);
+
+/* A unique voice heard only when the tile is explored and on screen (S_WORMSIGN, 0x4830c0). */
+void world_voice_if_seen(World *world, int sound, int x, int y, int interval);
 void world_voice(World *world, int side, int sound, bool unique, int interval, int priority);
 
 /* Queue a message for the local side (voices of the audio milestone). */

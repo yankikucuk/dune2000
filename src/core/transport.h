@@ -40,4 +40,8 @@ void transport_carryall_job(struct World *world, struct Side *side, GameObject *
 /* State 18: a unit waiting for its lift. */
 void transport_wait_for_lift(struct World *world, struct Side *side, GameObject *object);
 
+/* Lower a carrier one pixel towards the 10-pixel landing height; true once
+   it is there (pick-ups, drops and deliveries, 0x4808a1). */
+bool transport_descend(Unit *unit);
+
 #endif

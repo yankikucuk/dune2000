@@ -1,4 +1,5 @@
 #include "core/delivery.h"
+#include "core/transport.h"
 #include "core/building.h"
 #include "core/production.h"
 #include "core/unit.h"
@@ -148,6 +149,8 @@ bool delivery_unload(World *world, Side *side, GameObject *carrier)
     int slot = unit->ticks_stationary;
     if (slot < 0 || slot >= DELIVERY_SLOTS) return false;
     Delivery *delivery = &side->deliveries[slot];
+    /* carryalls and frigates come down to 10 pixels before unloading (0x480897) */
+    if (!transport_descend(unit)) return true;
     int interval = delivery->kind == DELIVERY_FRIGATE ? FRIGATE_UNLOAD_INTERVAL : CARRYALL_UNLOAD_INTERVAL;
     if (world->ticks % (uint32_t)interval != 0) return true;
     int x = unit->next_tile_x, y = unit->next_tile_y;

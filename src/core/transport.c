@@ -9,7 +9,7 @@
 
 #define AIR_ALTITUDE (60 << 16)
 #define LANDING_ALTITUDE (10 << 16)
-#define DESCENT_STEP (10 << 16)
+#define DESCENT_STEP (1 << 16)       /* one pixel per tick down to 10 (0x4808a1, 0x480aae) */
 
 static const UnitTemplate *template_of(const World *world, const Unit *unit)
 {
@@ -171,7 +171,7 @@ bool transport_carryall_idle(World *world, Side *side, GameObject *carrier)
 }
 
 /* Lower the carrier; true when it reached the landing altitude. */
-static bool descend(Unit *unit)
+bool transport_descend(Unit *unit)
 {
     if (unit->altitude > LANDING_ALTITUDE) {
         unit->altitude -= DESCENT_STEP;
@@ -211,7 +211,7 @@ void transport_carryall_job(World *world, Side *side, GameObject *carrier)
             }
             return;
         }
-        if (!descend(unit)) return;
+        if (!transport_descend(unit)) return;
         load->flags &= ~(uint32_t)UNIT_CARRIED;
         load->altitude = 0;
         load->x = (unit->tile_x * TILE_PIXELS + 16) << 16;
@@ -240,7 +240,9 @@ void transport_carryall_job(World *world, Side *side, GameObject *carrier)
         unit_set_state(world, carrier, UNIT_STATE_IDLE);
         return;
     }
-    if (!descend(unit)) return;
+    /* turn to the cargo's facing first, then come down (0x480a94) */
+    if (unit_turn_body(world, unit, load->facing)) return;
+    if (!transport_descend(unit)) return;
     unit_release_cells(world, cargo, side->index);
     load->flags |= UNIT_CARRIED;
     load->selected = 0;

@@ -245,6 +245,25 @@ void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *
                                             shade->half);
                 }
             }
+            if (layer == 1 && (unit->flags & UNIT_SINGLE_DELIVERY) && (unit->flags & UNIT_DELIVERY_FLIGHT)
+                && unit->ticks_stationary < DELIVERY_SLOTS) {
+                /* the unit a carryall delivers hangs 10 pixels below it: the
+                   delivery record's first template, the carrier's frame and
+                   facing (0x411f71) */
+                int cargo = side->deliveries[unit->ticks_stationary].units[0];
+                if (cargo < templates->unit_count) {
+                    const UnitTemplate *cargo_template = &templates->units[cargo];
+                    int cargo_element = cargo_template->body_element;
+                    if (cargo_element >= 0 && cargo_element < MAX_GRAPHICS_ELEMENTS) {
+                        int cargo_rotation = cargo_template->facing_frame[unit->facing & 31];
+                        if (cargo_rotation >= templates->unit_rotations[cargo_element]) cargo_rotation = 0;
+                        int cargo_row = unit->animation_frame < templates->unit_frames[cargo_element] ? unit->animation_frame : 0;
+                        int altitude = ((unit->altitude - (10 << 16)) >> 16) & 0xff;
+                        blit_sprite(buffer, &clip, sprites, index->unit[cargo_element][cargo_row][cargo_rotation], screen_x,
+                                    ground_y - altitude, remap);
+                    }
+                }
+            }
             if (shadow_only) continue;
             blit_unit_sprite(buffer, &clip, sprites, index, body, screen_x, screen_y, remap, shade, world, unit, s, i);
             int turret = template->turret_element;

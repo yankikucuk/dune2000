@@ -64,6 +64,7 @@ static GameData *make_data(void)
     }
     t->bullets[DEV_BULLET].damage = 500;
     t->bullets[DEVIATOR_BULLET].damage = 1;
+    t->bullets[DEVIATOR_BULLET].flags = BULLET_DEVIATES;    /* bullet flag 0x40, as the shipped DEVIATOR gas */
     t->bullets[WARHEAD_BULLET].damage = 200;
     t->building_count = 3;
     for (int i = 0; i < 3; i++) {

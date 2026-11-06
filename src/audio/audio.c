@@ -202,6 +202,7 @@ static const char *message_key(GameMessage message)
     case MESSAGE_PRIMARY: return "PRIMARY";
     case MESSAGE_BUILD_UPGRADE: return "BUILDUPGRADE";
     case MESSAGE_DEATH_LAUNCHED: return "DEATHLAUNCHED";
+    case MESSAGE_WORM_ATTACK: return "WORMATTACK";
     case MESSAGE_REPAIR_UNIT: return "REPAIRUNIT";
     case MESSAGE_UNIT_REPAIRED: return "UNITREPAIRED";
     case MESSAGE_BUILDING_LOST: return "BUILDINGLOST";
@@ -246,14 +247,17 @@ void audio_announce(Audio *audio, GameMessage message)
 
 void audio_unit_response(Audio *audio, const World *world, const uint16_t *units, int count, bool confirm)
 {
+    /* PlayUnitResponse (0x4874fb): the side's unit list in order, the
+       highest priority winning with >=, so the last of equals speaks */
     const Side *side = &world->sides[world->local_side];
     int best_set = -1;
     const UnitTemplate *best = NULL;
-    for (int i = 0; i < count; i++) {
-        const GameObject *object = side_object_const(side, units[i]);
-        if (object->kind != OBJECT_UNIT) continue;
-        const UnitTemplate *template = &world->data->templates.units[object->as.unit.template_index];
-        if (template->voice_set > best_set) {
+    for (uint16_t index = side_first(side, OBJECT_UNIT); index != NO_OBJECT; index = side_object_const(side, index)->next) {
+        bool chosen = false;
+        for (int i = 0; i < count && !chosen; i++) chosen = units[i] == index;
+        if (!chosen) continue;
+        const UnitTemplate *template = &world->data->templates.units[side_object_const(side, index)->as.unit.template_index];
+        if (template->voice_set >= best_set) {
             best_set = template->voice_set;
             best = template;
         }
@@ -275,6 +279,19 @@ void audio_update(Audio *audio, World *world, int scroll_x, int scroll_y)
     while (sound_events_pop(&world->sounds, &event)) {
         switch (event.kind) {
         case SOUND_EFFECT_AT_TILE: audio_play_effect_at(audio, event.sound, event.x, event.y); break;
+        case SOUND_EFFECT_IF_SEEN: {
+            bool on_screen = abs(event.x - audio->view_centre_x) <= VIEW_TILES_X / 2
+                          && abs(event.y - audio->view_centre_y) <= VIEW_TILES_Y / 2;
+            bool playing = false;
+            for (int c = 0; c < AUDIO_CHANNELS; c++) playing |= audio->channels[c].busy && audio->channels[c].sound == event.sound;
+            if (on_screen && !playing) audio_play_effect_at(audio, event.sound, event.x, event.y);    /* IsSamplePlaying 0x458410 */
+            break;
+        }
+        case SOUND_VOICE_IF_SEEN:
+            if (abs(event.x - audio->view_centre_x) <= VIEW_TILES_X / 2 && abs(event.y - audio->view_centre_y) <= VIEW_TILES_Y / 2) {
+                audio_queue_voice(audio, event.sound, event.unique != 0, event.interval, event.priority);
+            }
+            break;
         case SOUND_VOICE: audio_queue_voice(audio, event.sound, event.unique != 0, event.interval, event.priority); break;
         default: audio_queue_voice(audio, event.sound, false, 0, 0); break;
         }

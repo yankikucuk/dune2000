@@ -359,9 +359,11 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
         side->primary[slot] = index;
         building->flags |= BUILDING_PRIMARY;
     }
-    if (!no_yard_animation) {
+    if (!no_yard_animation && !preplaced) {
+        /* the primary construction yard animates for every new building
+           (0x43e23a; a new yard animates itself) */
         int yard_slot = building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD);
-        if (side->primary[yard_slot] != NO_OBJECT && side->primary[yard_slot] != index) {
+        if (side->primary[yard_slot] != NO_OBJECT) {
             side_object(side, side->primary[yard_slot])->as.building.flags |= BUILDING_ONE_SHOT_ACTIVITY;
         }
     }

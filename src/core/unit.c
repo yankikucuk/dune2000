@@ -942,13 +942,21 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
             speed = template->speed;
         }
         if (kind == KIND_ORNITHOPTER && distance < 32) {
-            if (distance < 16 && (world->ticks & 7) == 0 && unit->cargo > 0 && template->primary_weapon != 0xff) {
-                bullet_spawn(world, side->index, template->primary_weapon, 0, object->index, unit->x >> 16, unit->y >> 16,
-                             unit->x >> 16, unit->y >> 16, NO_OBJECT, NO_SIDE);
-                unit->cargo--;
+            /* 0x47d5ec: over the target (< 16) it bombs every eighth tick and
+               stops steering; from 16 to 31 it keeps steering until the bombs
+               are gone */
+            if (distance < 16) {
+                if ((world->ticks & 7) == 0 && unit->cargo > 0 && template->primary_weapon != 0xff) {
+                    bullet_spawn(world, side->index, template->primary_weapon, 0, object->index, unit->x >> 16, unit->y >> 16,
+                                 unit->x >> 16, unit->y >> 16, NO_OBJECT, NO_SIDE);
+                    unit->cargo--;
+                }
+                done = true;
             }
-            done = true;
-            if (unit->cargo == 0) unit->flags |= UNIT_LEAVING;
+            if (unit->cargo == 0) {
+                done = true;
+                unit->flags |= UNIT_LEAVING;
+            }
         }
         if (tile_x == target_tile_x || tile_y == target_tile_y) {
             unit->flags &= ~(uint32_t)UNIT_ON_COURSE;
@@ -1051,7 +1059,10 @@ static void state_mcv_deploy(World *world, Side *side, GameObject *object)
         return;
     }
     map_cell(&world->map, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_VEHICLE_OR_BUILDING;
-    uint16_t index = building_spawn(world, side->index, yard, unit->tile_x - 1, unit->tile_y - 1, false, false, true);
+    /* ModelAddBuilding with the yard animation on (0x4834a0) and S_BUILDUP
+       for the local side (0x48350c) */
+    uint16_t index = building_spawn(world, side->index, yard, unit->tile_x - 1, unit->tile_y - 1, false, false, false);
+    if (side->index == world->local_side) world_sound_at(world, 41, unit->tile_x, unit->tile_y);    /* S_BUILDUP */
     if (index != NO_OBJECT) {
         Building *building = &side_object(side, index)->as.building;
         const UnitTemplate *template = template_of(world, unit);
@@ -1421,11 +1432,22 @@ static void state_worm_hunt(World *world, Side *side, GameObject *object)
                 const UnitTemplate *victim_template = template_of(world, victim);
                 if (victim->tile_x != unit->tile_x || victim->tile_y != unit->tile_y || victim_template->infantry
                     || (victim->flags & UNIT_AIR) || victim->state == UNIT_STATE_DYING) continue;
-                victim->flags |= UNIT_NOT_DRAWN;
-                unit_kill(world, s, i, side->index, object->index, ANIMATION_DEATH_LAST);
-                if (template->death_explosion != 0xff) {
-                    explosion_spawn_audible(world, side->index, template->death_explosion, unit->x, unit->y, 0, 0, 0, 0, 0);
-                    explosion_spawn(world, side->index, template->death_explosion + 1, unit->x, unit->y, 0, 0, 0, 0, 0);
+                /* 0x482def: the victim just goes to the dying state (no death
+                   explosion, its body shows for the death delay), the worm
+                   surfaces, its two explosions go off with one sound and the
+                   local victim's player hears WORMATTACK */
+                unit_set_state(world, side_object(victim_side, i), UNIT_STATE_DYING);
+                victim_side->units_lost++;
+                victim_side->units_lost_per_template[victim->template_index]++;
+                unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+                int death = (int8_t)template->death_explosion;
+                if (death >= 0) {
+                    world_sound_at(world, world->data->templates.explosions[death].sound, unit->tile_x, unit->tile_y);
+                }
+                if (s == world->local_side) world_announce(world, s, MESSAGE_WORM_ATTACK);
+                if (death >= 0) {
+                    explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
+                    explosion_spawn(world, side->index, death + 1, unit->x, unit->y, 0, 0, 0, 0, 0);
                 }
                 unit->cargo++;
                 break;
@@ -1443,9 +1465,14 @@ static void state_worm_hunt(World *world, Side *side, GameObject *object)
         }
     }
     if ((rng_next(&world->rng) % 80) == 0) {
+        /* a worm sign; seen by the player it says WORMSIGN and plays the
+           sign's sound unless that is already playing (0x4830c0) */
         int sign = world->data->templates.special_ids[73 + rng_next(&world->rng) % 6];   /* EX_WORMSN1..6 */
-        if (sign != 0xff) explosion_spawn_audible(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
-        world_voice(world, world->local_side, 88, true, 2000, 0);   /* S_WORMSIGN */
+        if (sign != 0xff) {
+            explosion_spawn(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
+            world_voice_if_seen(world, 88, unit->tile_x, unit->tile_y, 2000);   /* S_WORMSIGN */
+            world_sound_if_seen(world, world->data->templates.explosions[sign].sound, unit->tile_x, unit->tile_y);
+        }
     }
 }
 
@@ -1499,6 +1526,13 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const Templates *templates = &world->data->templates;
+    /* a step in progress is finished first (0x48358c) */
+    if (unit->steps_left > 0) {
+        unit->destination_x = unit->saved_destination_x;
+        unit->destination_y = unit->saved_destination_y;
+        move_unit(world, side, object, world->tick_random);
+        return;
+    }
     if ((rng_next(&world->rng) % 3) == 0) {
         int spark = templates->special_ids[81 + rng_next(&world->rng) % 3];   /* EX_DEVSPARK1..3 */
         if (spark != 0xff) explosion_spawn(world, side->index, spark, unit->x, unit->y, 0, 0, 0, 0, 0);
@@ -1507,32 +1541,47 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
         unit->cargo--;
         return;
     }
+    /* 0x483665: EX_DEVDEATH (silent) and the blast, which kills the
+       Devastator itself through the ordinary damage path */
     int death = templates->special_ids[84];    /* EX_DEVDEATH */
-    if (death != 0xff) explosion_spawn_audible(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
+    if (death != 0xff) explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
     int bullet = templates->special_ids[51];   /* the Devastator bullet 0x6cec4b */
-    unit->flags |= UNIT_CONSUMED;
-    unit->death_delay = 0;
-    unit->state = UNIT_STATE_DYING;
     if (bullet != 0xff) combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, bullet, side->index, object->index);
+    if (unit->state != UNIT_STATE_DYING) unit_kill(world, side->index, object->index, side->index, object->index, 0);
 }
 
 /* State 32: the thumper. */
 static void state_thumper(World *world, Side *side, GameObject *object)
 {
+    /* 0x4836e2: finish a step, face east, then thump; the frame itself is
+       stepped by the prologue's animation step. On the second frame of the
+       range the beat counter holds the frame (countdown 0) for 60 ticks and
+       then lets it go (countdown 3); on the first frame a puff rises and its
+       sound plays when the thumper is seen */
     Unit *unit = &object->as.unit;
+    if (unit->steps_left > 0) {
+        unit->destination_x = unit->saved_destination_x;
+        unit->destination_y = unit->saved_destination_y;
+        move_unit(world, side, object, world->tick_random);
+        return;
+    }
     if (unit_turn_body(world, unit, 8)) return;
     unit_set_animation(world, unit, ANIMATION_THUMPER);
-    if (unit->animation_id != ANIMATION_THUMPER) unit->animation_id = ANIMATION_THUMPER;
-    if (++unit->countdown < 3) return;
-    unit->countdown = 0;
-    unit->animation_frame++;
-    if (unit->animation_frame > ANIMATION_RANGE[ANIMATION_THUMPER][1]) {
-        unit->animation_frame = (uint8_t)ANIMATION_RANGE[ANIMATION_THUMPER][0];
-        if (++unit->cargo >= 60) unit->cargo = 0;
-        int puff = world->data->templates.special_ids[79];   /* EX_THPUFF */
-        if (puff != 0xff) explosion_spawn_audible(world, side->index, puff, unit->x, unit->y, 0, 0, 0, 0, 0);
-        world_sound_at(world, 12, unit->tile_x, unit->tile_y);   /* S_THUMPER */
+    int first = ANIMATION_RANGE[ANIMATION_THUMPER][0];
+    if (unit->animation_frame == first + 1) {
+        if (++unit->cargo < 60) {
+            unit->countdown = 0;
+        } else {
+            unit->cargo = 0;
+            unit->countdown = 3;
+        }
     }
+    if (unit->animation_frame != first) return;
+    int puff = world->data->templates.special_ids[79];   /* EX_THPUFF */
+    if (puff == 0xff) return;
+    explosion_spawn(world, side->index, puff, unit->x, unit->y, 0, 0, 0, 0, 0);
+    world_sound_if_seen(world, world->data->templates.explosions[puff].sound, (unit->x >> 16) / TILE_PIXELS,
+                        (unit->y >> 16) / TILE_PIXELS);
 }
 
 /* Death Hand flight (0x47cff0): north off the map, back in above the

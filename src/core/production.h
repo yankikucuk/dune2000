@@ -25,7 +25,8 @@ typedef enum GameMessage {
     MESSAGE_HARVESTER_ATTACKED, MESSAGE_MISSION_WON, MESSAGE_MISSION_FAILED, MESSAGE_TEXT,
     MESSAGE_GUARDING, MESSAGE_RETREAT, MESSAGE_PRIMARY,  /* interface voices: guard / retreat buttons, set primary */
     MESSAGE_BUILD_UPGRADE,                      /* "Upgrading" when an upgrade starts or resumes (0x43ee74) */
-    MESSAGE_DEATH_LAUNCHED                      /* "Death Hand launched", heard by every player (0x486c0c) */
+    MESSAGE_DEATH_LAUNCHED,                     /* "Death Hand launched", heard by every player (0x486c0c) */
+    MESSAGE_WORM_ATTACK                         /* a worm ate one of the player's units (0x482ede) */
 } GameMessage;
 
 /* Cost and speed level of a side: the difficulty for the local side, 1

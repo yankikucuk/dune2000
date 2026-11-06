@@ -171,6 +171,7 @@ enum BulletFlag {
     BULLET_ARC = 1u << 1,
     BULLET_TRAIL = 1u << 4,
     BULLET_HOMING = 1u << 5,
+    BULLET_DEVIATES = 1u << 6,     /* the Deviator's gas: hit vehicles change side (0x485e14) */
     BULLET_SPINS = 1u << 7,
     BULLET_DROPPED = 1u << 8,
     BULLET_BOUNCES = 1u << 10,

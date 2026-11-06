@@ -56,6 +56,22 @@ void world_sound_at(World *world, int sound, int x, int y)
     sound_events_push(&world->sounds, &event);
 }
 
+void world_sound_if_seen(World *world, int sound, int x, int y)
+{
+    if (sound < 0 || !map_contains(&world->map, x, y)) return;
+    if (world->map.cells[y * world->map.width + x].shroud != 0) return;    /* shrouded: silent */
+    SoundEvent event = {SOUND_EFFECT_IF_SEEN, (int16_t)sound, (uint8_t)x, (uint8_t)y, 0, 0, 0, 0};
+    sound_events_push(&world->sounds, &event);
+}
+
+void world_voice_if_seen(World *world, int sound, int x, int y, int interval)
+{
+    if (sound < 0 || !map_contains(&world->map, x, y)) return;
+    if (world->map.cells[y * world->map.width + x].shroud != 0) return;
+    SoundEvent event = {SOUND_VOICE_IF_SEEN, (int16_t)sound, (uint8_t)x, (uint8_t)y, 1, 0, (int16_t)interval, world->local_side};
+    sound_events_push(&world->sounds, &event);
+}
+
 void world_voice(World *world, int side, int sound, bool unique, int interval, int priority)
 {
     if (sound < 0 || side != world->local_side) return;
