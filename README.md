@@ -23,6 +23,7 @@ plain C.
 | `tests/` | self-contained C tests (CTest) with synthetic fixtures |
 | `docs/adr/` | architecture decision records |
 | `docs/ROADMAP.md` | milestones |
+| `docs/KNOWN-DIFFERENCES.md` | original behaviour found but not reproduced yet, or left out on purpose |
 
 ## Building
 

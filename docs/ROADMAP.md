@@ -113,3 +113,6 @@ platforms and passing tests.
     particles and the joint display list of buildings and ground units
     (sorted by screen y, infantry under vehicles first).
 20. Network play (deferred).
+
+Original behaviour that audits found but the port does not reproduce yet
+is listed in [KNOWN-DIFFERENCES.md](KNOWN-DIFFERENCES.md).
