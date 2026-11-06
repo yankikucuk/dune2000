@@ -399,6 +399,22 @@ static uint16_t primary_of_kind(const Side *side, int kind)
     return slot >= 0 ? side->primary[slot] : NO_OBJECT;
 }
 
+/* One candidate factory of 0x42ab00: owner mask against the unit's factory
+   house mask; when spawning, the exit tile must be free of 0x3e8. */
+static bool factory_serves(World *world, Side *side, uint16_t index, const UnitTemplate *unit, bool spawn,
+                           int *exit_x, int *exit_y, int *waypoint_x, int *waypoint_y)
+{
+    const Building *building = &side_object(side, index)->as.building;
+    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
+    if (!(template->house_mask & unit->factory_house_mask)) return false;
+    *exit_x = building_tile_x(building) + template->exit_x;
+    *exit_y = building_tile_y(world, building) + template->exit_y;
+    *waypoint_x = building_tile_x(building) + template->exit2_x;
+    *waypoint_y = building_tile_y(world, building) + template->exit2_y;
+    if (!spawn) return true;
+    return map_contains(&world->map, *exit_x, *exit_y) && !(map_cell(&world->map, *exit_x, *exit_y)->flags & OCCUPANCY_MASK);
+}
+
 uint16_t production_factory_for(World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit)
 {
     const Templates *templates = templates_of(world);
@@ -425,41 +441,29 @@ uint16_t production_factory_for(World *world, Side *side, int template_index, bo
         break;
     }
     if (factory == NO_OBJECT) return NO_OBJECT;
-    const Building *building = &side_object(side, factory)->as.building;
-    const BuildingTemplate *factory_template = &templates->buildings[building->template_index];
-    if (!(factory_template->house_mask & template->factory_house_mask) && template->factory_house_mask != 0) {
-        return NO_OBJECT;
-    }
-    if (!spawn) return factory;
-    int exit_x = building_tile_x(building) + factory_template->exit_x;
-    int exit_y = building_tile_y(world, building) + factory_template->exit_y;
-    int waypoint_x = building_tile_x(building) + factory_template->exit2_x;
-    int waypoint_y = building_tile_y(world, building) + factory_template->exit2_y;
-    if (!map_contains(&world->map, exit_x, exit_y) || (map_cell(&world->map, exit_x, exit_y)->flags & OCCUPANCY_MASK)) {
-        /* the primary's exit is blocked: the first other building of the same
-           type and a matching house mask with a free exit takes the unit
-           (0x42ada4 .. 0x42aef7); none free: retried next tick */
-        bool found = false;
-        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && !found; i = side_object(side, i)->next) {
-            if (i == factory) continue;
+    /* 0x42ac9e: the primary serves when its owner mask meets the unit's
+       factory house mask (+0x2c) and, when spawning, its exit tile is free
+       of 0x3e8; otherwise the side's buildings are searched in list order
+       for one of the unit's factory type (+0x28) that passes the same tests
+       (0x42ada8 .. 0x42aef7) */
+    int exit_x = 0, exit_y = 0, waypoint_x = 0, waypoint_y = 0;
+    uint16_t chosen = NO_OBJECT;
+    if (factory_serves(world, side, factory, template, spawn, &exit_x, &exit_y, &waypoint_x, &waypoint_y)) {
+        chosen = factory;
+    } else {
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && chosen == NO_OBJECT; i = side_object(side, i)->next) {
             const Building *other = &side_object(side, i)->as.building;
-            const BuildingTemplate *other_template = &templates->buildings[other->template_index];
-            if (other_template->type_id != factory_template->type_id || other->state == BUILDING_STATE_DYING) continue;
-            if (template->factory_house_mask != 0 && !(other_template->house_mask & template->factory_house_mask)) continue;
-            int x = building_tile_x(other) + other_template->exit_x;
-            int y = building_tile_y(world, other) + other_template->exit_y;
-            if (!map_contains(&world->map, x, y) || (map_cell(&world->map, x, y)->flags & OCCUPANCY_MASK)) continue;
-            exit_x = x;
-            exit_y = y;
-            waypoint_x = building_tile_x(other) + other_template->exit2_x;
-            waypoint_y = building_tile_y(world, other) + other_template->exit2_y;
-            found = true;
+            if (templates->buildings[other->template_index].type_id != template->factory_type) continue;
+            if (factory_serves(world, side, i, template, spawn, &exit_x, &exit_y, &waypoint_x, &waypoint_y)) chosen = i;
         }
-        if (!found) return factory;
     }
+    if (!spawn) return chosen;
+    /* every exit blocked: retried next tick; the caller still gets the
+       factory that animates, for its busy flag */
+    if (chosen == NO_OBJECT) return production_factory_for(world, side, template_index, false, NULL);
     uint16_t unit = unit_spawn(world, side->index, template_index, exit_x, exit_y, waypoint_x, waypoint_y, 0, 0);
     if (out_unit) *out_unit = unit;
-    return factory;
+    return chosen;
 }
 
 void production_tick(World *world, Side *side)

@@ -78,11 +78,13 @@ void unit_turn_turret(struct World *world, Unit *unit, int wanted);
 /* 0x47c380: select an infantry animation (ignored for vehicles). */
 void unit_set_animation(struct World *world, Unit *unit, int animation);
 
-/* 0x487700: may the unit be asked to step aside? */
-bool unit_can_be_displaced(const struct World *world, const GameObject *object);
+/* 0x487700: may the unit be asked to step aside? `waiting_too` admits a
+   unit waiting for a carryall (state 18). */
+bool unit_can_be_displaced(const struct World *world, const GameObject *object, bool waiting_too);
 
-/* ScatterUnitsOnTile (0x47fdc0): send displaceable friendly units on (x, y)
-   into the step-aside state. */
+/* ScatterUnitsOnTile (0x47fdc0): send the displaceable units of `side`
+   standing on or reserving (x, y) into the step-aside state, travellers
+   and the mover excepted. */
 void unit_scatter_on_tile(struct World *world, struct Side *side, GameObject *mover, int x, int y);
 
 /* UpdateUnit (0x47fe60): one tick; false when the unit is to be removed. */

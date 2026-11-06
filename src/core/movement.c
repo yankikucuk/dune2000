@@ -989,6 +989,12 @@ bool move_unit_simple(World *world, Side *side, GameObject *object, bool unblock
         }
     }
     int wanted = facing_between_tiles(unit->tile_x, unit->tile_y, unit->next_tile_x, unit->next_tile_y);
+    /* 0x47dc2b: once the tile has been handed over (tile == next tile, the
+       second half of the step) the unit keeps its facing; without this it
+       turned north before finishing every step */
+    if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y) {
+        wanted = unit->facing;
+    }
     if (unit->facing != wanted) {
         unit_turn_body(world, unit, wanted);
         if (template->has_turret) {

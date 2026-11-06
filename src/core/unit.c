@@ -454,24 +454,38 @@ static bool unit_on_building_cell(World *world, const Unit *unit)
         && (map_cell(&world->map, unit->next_tile_x, unit->next_tile_y)->flags & CELL_BUILDING);
 }
 
-bool unit_can_be_displaced(const World *world, const GameObject *object)
+bool unit_can_be_displaced(const World *world, const GameObject *object, bool waiting_too)
 {
+    /* 0x487700: not while moving to a tile (8) or carried (20), not while
+       waiting for a carryall (18) unless asked, never an aircraft, a carried
+       unit or a consumed one (flags 0x400140) */
     const Unit *unit = &object->as.unit;
     (void)world;
-    if (unit->flags & UNIT_AIR) return false;
-    return unit->state != UNIT_STATE_MOVE_TO_TILE && unit->state != UNIT_STATE_WAIT_CARRYALL
-        && unit->state != 20;
+    if (unit->flags & (UNIT_AIR | UNIT_CARRIED | UNIT_CONSUMED)) return false;
+    if (unit->state == UNIT_STATE_WAIT_CARRYALL && !waiting_too) return false;
+    return unit->state != UNIT_STATE_MOVE_TO_TILE && unit->state != 20;
+}
+
+/* GetNextUnitOnTile (0x4a20a0): a unit standing on (x, y) or reserving it,
+   sandworms, aircraft, carried and consumed units left out. */
+static bool unit_counts_on_tile(const World *world, const Unit *unit, int x, int y)
+{
+    if (template_of(world, unit)->special_kind == KIND_SANDWORM) return false;
+    if (unit->flags & (UNIT_AIR | UNIT_CARRIED | UNIT_CONSUMED)) return false;
+    return (unit->next_tile_x == x && unit->next_tile_y == y) || (unit->tile_x == x && unit->tile_y == y);
 }
 
 void unit_scatter_on_tile(World *world, Side *side, GameObject *mover, int x, int y)
 {
-    (void)mover;
+    /* ScatterUnitsOnTile (0x47fdc0): every displaceable unit of the
+       occupant side on the tile steps aside, except travellers (state 7)
+       and the mover itself */
     for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
         GameObject *other = side_object(side, i);
         Unit *unit = &other->as.unit;
-        if (unit->tile_x == x && unit->tile_y == y && unit->steps_left == 0 && unit_can_be_displaced(world, other)) {
-            unit_set_state(world, other, UNIT_STATE_STEP_ASIDE);
-        }
+        if (other == mover || !unit_counts_on_tile(world, unit, x, y)) continue;
+        if (unit->state == UNIT_STATE_TRAVEL || !unit_can_be_displaced(world, other, false)) continue;
+        unit_set_state(world, other, UNIT_STATE_STEP_ASIDE);
     }
 }
 
@@ -717,32 +731,50 @@ static void state_move_to_tile(World *world, Side *side, GameObject *object)
     }
 }
 
+/* State 9 (0x4813f2): step aside to a free neighbour; with none free, ask
+   the friendly neighbours to step aside first (the crowd grows outward)
+   and try again next tick; nobody to ask: back to the previous state. */
 static void state_step_aside(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
-    if (unit->previous_state == 1) {
-        unit->previous_state = UNIT_STATE_IDLE;
+    if (unit->steps_left > 0) {
+        move_unit(world, side, object, world->tick_random);
+        return;
     }
-    if (unit->steps_left == 0 && !(unit->flags & UNIT_BLOCK_TO_MARKED)) {
-        int x, y;
-        if (find_free_neighbour(world, object, side->index, &x, &y)) {
-            unit->destination_x = (uint8_t)x;
-            unit->destination_y = (uint8_t)y;
-            unit->next_tile_x = unit->tile_x;
-            unit->next_tile_y = unit->tile_y;
-        } else {
-            int saved = unit->previous_state;
-            unit->previous_state = 1;
-            unit_set_state(world, object, saved == UNIT_STATE_WAIT_CARRYALL ? UNIT_STATE_IDLE : saved);
+    int x, y;
+    if (find_free_neighbour(world, object, side->index, &x, &y)) {
+        unit->destination_x = (uint8_t)x;
+        unit->destination_y = (uint8_t)y;
+        if (unit->previous_state == UNIT_STATE_HUNT) {
+            unit->saved_destination_x = (uint8_t)x;    /* 0x481449: a hunter keeps the new spot */
+            unit->saved_destination_y = (uint8_t)y;
+        }
+        if (move_unit(world, side, object, world->tick_random)) {
+            if (unit->flags & UNIT_BLOCK_TO_MARKED) unit_set_state(world, object, UNIT_STATE_TRAVEL);
             return;
         }
+    } else {
+        bool pushed = false;
+        for (int facing = 0; facing < 32; facing += 4) {
+            int nx, ny;
+            next_square_in_direction(unit->tile_x, unit->tile_y, facing, &nx, &ny);
+            if (!map_contains(&world->map, nx, ny)) continue;
+            uint32_t flags = map_cell(&world->map, nx, ny)->flags;
+            int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
+            GameObject *neighbour = movement_unit_on_tile(world, occupant, nx, ny);
+            if (neighbour == NULL || world->diplomacy[side->index][occupant] != 0) continue;
+            if (!unit_can_be_displaced(world, neighbour, false)) continue;
+            int state = neighbour->as.unit.state;
+            if (state == UNIT_STATE_TRAVEL || state == UNIT_STATE_LEAVE_PAD || state == UNIT_STATE_HARVESTER_DRIVE
+                || state == UNIT_STATE_STEP_ASIDE) continue;
+            unit_set_state(world, neighbour, UNIT_STATE_STEP_ASIDE);
+            pushed = true;
+        }
+        if (pushed) return;
     }
-    move_unit(world, side, object, world->tick_random);
-    if (unit->flags & UNIT_BLOCK_TO_MARKED) {
-        int saved = unit->previous_state;
-        unit->previous_state = saved;
-        unit->state = UNIT_STATE_TRAVEL;    /* the step completes in state 7, then the saved state returns */
-    }
+    /* 0x481531 */
+    int previous = unit->previous_state;
+    unit_set_state(world, object, previous == UNIT_STATE_DEAD || previous == UNIT_STATE_WAIT_CARRYALL ? UNIT_STATE_IDLE : previous);
 }
 
 static void state_harvester_drive(World *world, Side *side, GameObject *object)
@@ -1158,7 +1190,12 @@ static void maybe_request_lift(World *world, Side *side, GameObject *object)
 /* State 26: leave the repair pad or the starport through a free neighbour. */
 static void state_leave_pad(World *world, Side *side, GameObject *object)
 {
+    /* 0x482c3a: a free neighbour becomes the destination of a state-8
+       move; with none free, a random tile of the 3 x 3 block around the
+       unit is tried and its friendly occupant asked to step aside, then
+       the unit waits 50 ticks */
     Unit *unit = &object->as.unit;
+    if (unit->countdown > 0) unit->countdown--;
     int x, y;
     if (find_free_neighbour(world, object, side->index, &x, &y)) {
         unit->destination_x = (uint8_t)x;
@@ -1166,22 +1203,16 @@ static void state_leave_pad(World *world, Side *side, GameObject *object)
         unit_set_state(world, object, UNIT_STATE_MOVE_TO_TILE);
         return;
     }
-    if (unit->countdown > 0) {
-        unit->countdown--;
-        return;
-    }
-    unit->countdown = 8;
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            if (dx == 0 && dy == 0) continue;
-            int nx = unit->tile_x + dx, ny = unit->tile_y + dy;
-            if (!map_contains(&world->map, nx, ny)) continue;
-            int occupant = (int)(map_cell(&world->map, nx, ny)->flags & CELL_OCCUPANT_SIDE_MASK);
-            if (world->diplomacy[side->index][occupant] == 0) {
-                unit_scatter_on_tile(world, &world->sides[occupant], object, nx, ny);
-            }
-        }
-    }
+    if (unit->countdown > 0) return;
+    int nx = unit->tile_x + (int)(rng_next(&world->rng) % 3) - 1;
+    int ny = unit->tile_y + (int)(rng_next(&world->rng) % 3) - 1;
+    if (!map_contains(&world->map, nx, ny)) return;
+    int occupant = (int)(map_cell(&world->map, nx, ny)->flags & CELL_OCCUPANT_SIDE_MASK);
+    GameObject *neighbour = movement_unit_on_tile(world, occupant, nx, ny);
+    if (neighbour == NULL || neighbour == object || world->diplomacy[side->index][occupant] != 0) return;
+    if (!unit_can_be_displaced(world, neighbour, false)) return;
+    unit_set_state(world, neighbour, UNIT_STATE_STEP_ASIDE);
+    unit->countdown = 50;
 }
 
 /* State 30: MCV deploy into a construction yard (spec 7.1.2). */

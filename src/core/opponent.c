@@ -713,7 +713,8 @@ static int refinery_count(World *world, const Opponent *opponent)
 /* GroupNewUnits (0x402ec0): ungrouped units join the base group and hunt. */
 static void group_new_units(World *world, Opponent *opponent, bool force)
 {
-    if (!force && (world->ticks & 31) != 0) return;
+    /* the side's own 32nd of the ticks (0x402ef9) */
+    if (!force && (world->ticks & 31) != opponent->side) return;
     Side *side = own_side(world, opponent);
     Order hunt;
     memset(&hunt, 0, sizeof hunt);
@@ -725,7 +726,9 @@ static void group_new_units(World *world, Opponent *opponent, bool force)
         if (unit->group != 0xff || unit->state == UNIT_STATE_DYING) continue;
         int kind = world->data->templates.units[unit->template_index].special_kind;
         if (kind == KIND_HARVESTER || kind == KIND_CARRYALL || kind == KIND_MCV || (unit->flags & (UNIT_AIR | UNIT_DELIVERY_FLIGHT))) continue;
-        if (unit->state == UNIT_STATE_MOVE_TO_TILE || unit->state == UNIT_STATE_STEP_ASIDE || unit->steps_left > 0) continue;
+        /* still leaving a factory, carried (20), stepping aside or mid-step: next time (0x40306c) */
+        if (unit->state == UNIT_STATE_MOVE_TO_TILE || unit->state == 20 || unit->state == UNIT_STATE_STEP_ASIDE
+            || unit->steps_left > 0) continue;
         if (unit->flags & UNIT_DEVIATED) {
             int g = free_group(opponent);
             if (g >= 0) {
