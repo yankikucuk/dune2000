@@ -297,18 +297,49 @@ bool production_place_building(World *world, Side *side, int type_id, int x, int
     return true;
 }
 
+/* Palace items are produced side by side with everything else (0x42aff7). */
+static bool is_palace_item(int kind)
+{
+    return kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND || kind == KIND_SABOTEUR || kind == KIND_FREMEN;
+}
+
+bool production_can_build_unit(const World *world, const Side *side, int template_index)
+{
+    /* CanUnitBeBuilt (0x42afb0, flag 1): a factory trains one unit at a
+       time, so a unit waits while another unit of the same factory type is
+       in the queue, finished or not; palace items are exempt */
+    const Templates *templates = templates_of(world);
+    const UnitTemplate *template = &templates->units[template_index];
+    if (is_palace_item(template->special_kind)) return true;
+    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+        int queued = side->unit_queue[i].type;
+        if (queued < 0) continue;
+        const UnitTemplate *other = &templates->units[queued];
+        if (other->factory_type == template->factory_type && !is_palace_item(other->special_kind)) return false;
+    }
+    return true;
+}
+
 bool production_pick_unit(World *world, Side *side, int template_index)
 {
-    const UnitTemplate *template = &templates_of(world)->units[template_index];
+    /* order 39 (0x43cf80) */
     if (template_index < 0 || template_index >= templates_of(world)->unit_count) return false;
+    const UnitTemplate *template = &templates_of(world)->units[template_index];
     if (side->buildable_unit[template->type_id] != template_index) return false;
     for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
         ProductionRecord *record = &side->unit_queue[i];
-        if (record->type == template_index && record->on_hold) {
-            record->on_hold = 0;
-            return true;
+        if (record->type != template_index) continue;
+        /* already queued: a click resumes it when it is on hold (not without
+           money for a unit that costs something, 0x43d154), else nothing */
+        if (!record->on_hold) return false;
+        if (credits_total(side) == 0 && template->cost != 0) return false;
+        record->on_hold = 0;
+        if (side->index == world->local_side) {
+            world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
         }
+        return true;
     }
+    if (!production_can_build_unit(world, side, template_index)) return false;
     for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
         ProductionRecord *record = &side->unit_queue[i];
         if (record->type != -1) continue;

@@ -47,6 +47,10 @@ bool production_pick_building(struct World *world, Side *side, int type_id);
 void production_cancel_building(struct World *world, Side *side);
 bool production_place_building(struct World *world, Side *side, int type_id, int x, int y);
 bool production_pick_unit(struct World *world, Side *side, int template_index);
+
+/* CanUnitBeBuilt (0x42afb0): false while another unit of the same factory
+   type is in the queue (palace items excepted). */
+bool production_can_build_unit(const struct World *world, const Side *side, int template_index);
 void production_cancel_unit(struct World *world, Side *side, int template_index);
 /* CanUpgrade (0x42b0b0): the side owns a building of the type, its level is below 3
    and the tech level of the next upgrade level is within the side's tech level. */

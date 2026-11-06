@@ -1820,9 +1820,8 @@ static void do_build_units(World *world, Opponent *opponent)
     int32_t stash = opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_UNITS * 4);
     bool should = credits_total(side) > stash + cost || opponent->storage_full || opponent->emergency;
     if (!should || credits_total(side) < cost) return;
-    for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
-        if (side->unit_queue[q].type == wanted) return;
-    }
+    /* CanBuildUnit (0x402330 -> CanUnitBeBuilt 0x42afb0): one unit per factory at a time */
+    if (!production_can_build_unit(world, side, wanted)) return;
     if (production_factory_for(world, side, wanted, false, NULL) == NO_OBJECT) return;
     parameter_order(world, opponent, ORDER_UNIT_PICK, wanted, 0, 0);
 }

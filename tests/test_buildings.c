@@ -243,6 +243,9 @@ static void test_unit_production_and_sale(void)
     run(world, 2);
     EXPECT(side->power_ratio >= 100 && side->buildable_unit[TRIKE] == TRIKE);
     EXPECT(production_pick_unit(world, side, TRIKE));
+    /* one unit per factory at a time (0x42afb0): a second click is refused */
+    EXPECT(!production_pick_unit(world, side, TRIKE));
+    EXPECT(!production_can_build_unit(world, side, TRIKE) && side->unit_queue[1].type == -1);
     int ticks = 0;
     while (side->lists[OBJECT_UNIT].count == 0 && ticks < 500) {
         world_tick(world);
@@ -253,6 +256,7 @@ static void test_unit_production_and_sale(void)
     EXPECT(unit->tile_x == 13 && unit->tile_y == 10 && unit->state == UNIT_STATE_MOVE_TO_TILE);
     EXPECT(credits_total(side) == 5000 - 300 && side->unit_queue[0].type == -1);
     EXPECT(!(side_object(side, factory)->as.building.flags & BUILDING_FACTORY_BUSY));
+    EXPECT(production_can_build_unit(world, side, TRIKE));    /* the factory is free again */
     /* selling a refinery pays half of its cost minus a harvester's (0x4409b7) */
     int32_t before = credits_total(side);
     building_sell(world, side, side_object(side, refinery));
