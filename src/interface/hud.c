@@ -492,8 +492,9 @@ static const char *text_of(const GameData *data, const char *key, const char *fa
    headings UI_Name / UI_Score, then one row per listed side 12 pixels apart
    from 20 below the top: the name on the left and the units plus buildings
    it destroyed right-aligned to the frame's right edge, in the side's text
-   colour (palette 128 + colour * 16 + 9). Sides under computer control are
-   not listed in a single-player game. */
+   colour (palette 128 + colour * 16 + 9). Outside network games the rows
+   are the local side under the player's name and every active computer
+   opponent as "Computer" (0x40d685 .. 0x40d6eb); other sides get no row. */
 static void draw_score_panel(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                              const HudAssets *assets)
 {
@@ -508,7 +509,7 @@ static void draw_score_panel(Framebuffer *buffer, const Interface *interface, co
     for (int s = 0; s < SIDE_COUNT; s++) {
         const Side *side = &world->sides[s];
         if (!side->active) continue;
-        if (s != interface->local_side && world->opponents[s].active) continue;
+        if (s != interface->local_side && !world->opponents[s].active) continue;
         uint8_t colour = (uint8_t)(128 + (side->colour & 7) * 16 + 9);
         const char *name = s == interface->local_side && assets->player_name != NULL && assets->player_name[0]
                          ? assets->player_name : text_of(data, "UI_Computer", "Computer");
