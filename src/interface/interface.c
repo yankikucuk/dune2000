@@ -385,6 +385,46 @@ static bool selection_has_armed_unit(const Interface *interface, const World *wo
     return false;
 }
 
+/* 0x4a24f0: a selected unit other than `target` carries a primary weapon. */
+static bool selection_can_attack(const Interface *interface, const World *world, uint16_t target)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        if (interface->selection.units[i] == target) continue;
+        const Unit *unit = &side_object_const(side, interface->selection.units[i])->as.unit;
+        if (world->data->templates.units[unit->template_index].primary_weapon != 0xff) return true;
+    }
+    return false;
+}
+
+/* 0x4a2610: a selected unit may crush infantry (template +0x35). */
+static bool selection_has_crusher(const Interface *interface, const World *world)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        const Unit *unit = &side_object_const(side, interface->selection.units[i])->as.unit;
+        if (world->data->templates.units[unit->template_index].crusher) return true;
+    }
+    return false;
+}
+
+/* Whether the local side is at peace with `side` (its own side included). */
+static bool is_friendly(const Interface *interface, const World *world, int side)
+{
+    return side == interface->local_side || world->diplomacy[interface->local_side][side] == 0;
+}
+
+/* Alt + click on another side's soldier standing on drivable ground with a
+   crusher selected runs it over instead of shooting (0x42d418, 0x42b52d). */
+static bool crush_wanted(const Interface *interface, const World *world, const InputState *input, int side, uint16_t index,
+                         int tile_x, int tile_y)
+{
+    if (!input->alt || side == interface->local_side) return false;
+    const Unit *target = &side_object_const(&world->sides[side], index)->as.unit;
+    if (!world->data->templates.units[target->template_index].infantry || !selection_has_crusher(interface, world)) return false;
+    return map_contains(&world->map, tile_x, tile_y) && (world->map.cells[tile_y * world->map.width + tile_x].flags & CELL_DRIVE_ON);
+}
+
 static void press_button(Interface *interface, World *world, int button)
 {
     Side *side = &world->sides[interface->local_side];
@@ -537,11 +577,13 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
     uint16_t index;
     ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
     Side *mine = &world->sides[interface->local_side];
-    if (kind == OBJECT_UNIT && side == interface->local_side) {
+    /* 0x42d239: Ctrl turns a click on an own unit or building into an
+       attack on it, as if it belonged to an enemy */
+    if (kind == OBJECT_UNIT && side == interface->local_side && !input->ctrl) {
         GameObject *object = side_object(mine, index);
         const UnitTemplate *template = &world->data->templates.units[object->as.unit.template_index];
         bool selected = object->as.unit.selected;
-        if (selected && interface->selection.unit_count == 1 && !input->shift) {
+        if (selected && !input->shift) {
             int special = template->special_kind;
             /* a saboteur cloaks only with a full stealth meter (0x42d38a) */
             bool ready = special != KIND_SABOTEUR || object->as.unit.cargo >= SABOTEUR_STEALTH_FULL;
@@ -558,18 +600,23 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         return;
     }
     if (kind == OBJECT_UNIT) {
+        if (is_friendly(interface, world, side) && !input->ctrl) {
+            /* 0x42d3ec: an ally's unit is not attacked (the original selects
+               it for viewing; the port's selection holds own objects only) */
+            clear_selection(interface, world);
+            return;
+        }
         /* the target flashes grey for a moment (0x487570: +0x1d = 7) */
         side_object(&world->sides[side], index)->as.unit.flash_countdown = 7;
         if (interface->selection.unit_count > 0) {
-            bool crush = input->alt && world->data->templates.units[side_object(&world->sides[side], index)->as.unit.template_index].infantry;
-            if (crush) queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, side, index);
+            if (crush_wanted(interface, world, input, side, index, tile_x, tile_y)) queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, side, index);
             else queue_selection_order(interface, world, ORDER_ATTACK_UNIT, tile_x, tile_y, side, index);
         } else if (interface->selection.building != NO_OBJECT) {
             queue_building_order(interface, world, ORDER_BUILDING_ATTACK_UNIT, interface->selection.building, side, index);
         }
         return;
     }
-    if (kind == OBJECT_BUILDING && side == interface->local_side) {
+    if (kind == OBJECT_BUILDING && side == interface->local_side && !input->ctrl) {
         GameObject *object = side_object(mine, index);
         int building_kind = world->data->templates.buildings[object->as.building.template_index].kind;
         if (interface->selection.unit_count > 0) {
@@ -598,7 +645,10 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
     }
     if (kind == OBJECT_BUILDING) {
         Building *building = &side_object(&world->sides[side], index)->as.building;
+        if (is_friendly(interface, world, side) && side != interface->local_side && !input->ctrl) return;    /* 0x42d6c8 */
         if (interface->selection.unit_count > 0) {
+            /* Ctrl on an own building needs an armed unit (0x42d79d) */
+            if (side == interface->local_side && !selection_has_armed_unit(interface, world)) return;
             /* 0x42d7aa: a selection of only saboteurs needs a building they
                may enter (0x200), only engineers one they may capture (0x400);
                otherwise nothing happens. The target flashes when ordered. */
@@ -699,87 +749,252 @@ static void click_map(Interface *interface, World *world, const InputState *inpu
 
 /* ---- keys ---- */
 
-static void handle_keys(Interface *interface, World *world, const InputState *input)
+/* Clamps a view origin like the original's centring helpers: at least 0,
+   below map size - view size (0x4a2884, 0x455f55). */
+static void set_view(Interface *interface, const World *world, int scroll_x, int scroll_y)
+{
+    interface->view.scroll_x = scroll_x;
+    interface->view.scroll_y = scroll_y;
+    map_view_clamp(&interface->view, &world->map);
+}
+
+void interface_home_view(Interface *interface, World *world, bool select_mcv)
 {
     Side *mine = &world->sides[interface->local_side];
-    if (input->pressed[KEY_S]) {
+    const Templates *templates = &world->data->templates;
+    uint16_t home = mine->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
+    if (home == NO_OBJECT) {
+        /* the building of the highest type id, the first one on a tie (0x455e57) */
+        for (uint16_t i = side_first(mine, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(mine, i)->next) {
+            if (home == NO_OBJECT
+                || templates->buildings[side_object(mine, i)->as.building.template_index].type_id
+                       > templates->buildings[side_object(mine, home)->as.building.template_index].type_id) {
+                home = i;
+            }
+        }
+    }
+    if (home != NO_OBJECT) {
+        /* the view centres on the building's left edge and half its picture
+           height above the bottom edge (0x455ebb) */
+        const Building *building = &side_object(mine, home)->as.building;
+        const BuildingTemplate *template = &templates->buildings[building->template_index];
+        int height = 0;
+        if (template->element >= 0 && template->element < MAX_GRAPHICS_ELEMENTS) {
+            int sprite = world->data->sprite_index.building_frame[template->element][0];
+            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) height = world->data->sprites.images[sprite].height;
+        }
+        set_view(interface, world, building->x / 65536 - VIEW_WIDTH / 2, building->y / 65536 - height / 2 - VIEW_HEIGHT / 2);
+        return;
+    }
+    /* no building: the last MCV, else the first unit (0x455f8d) */
+    uint16_t unit_index = NO_OBJECT;
+    for (uint16_t i = side_first(mine, OBJECT_UNIT); i != NO_OBJECT; i = side_object(mine, i)->next) {
+        if (unit_index == NO_OBJECT || templates->units[side_object(mine, i)->as.unit.template_index].special_kind == KIND_MCV) {
+            unit_index = i;
+        }
+    }
+    if (unit_index == NO_OBJECT) return;
+    const Unit *unit = &side_object(mine, unit_index)->as.unit;
+    set_view(interface, world, unit->x / 65536 - VIEW_WIDTH / 2, unit->y / 65536 - VIEW_HEIGHT / 2);
+    if (select_mcv && templates->units[unit->template_index].special_kind == KIND_MCV) {
+        clear_selection(interface, world);
+        select_unit(interface, world, unit_index, false);
+    }
+}
+
+/* 0x4a2800: the view centred on the mean position of the selected units;
+   false when none is selected. */
+static bool centre_on_selected_units(Interface *interface, World *world)
+{
+    const Side *mine = &world->sides[interface->local_side];
+    if (interface->selection.unit_count == 0) return false;
+    long sum_x = 0, sum_y = 0;
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        const Unit *unit = &side_object_const(mine, interface->selection.units[i])->as.unit;
+        sum_x += unit->x / 65536;
+        sum_y += unit->y / 65536;
+    }
+    int count = interface->selection.unit_count;
+    set_view(interface, world, (int)(sum_x / count) - VIEW_WIDTH / 2, (int)(sum_y / count) - VIEW_HEIGHT / 2);
+    return true;
+}
+
+/* 0x4a28d0: the view centred on the selected building (its picture centre:
+   x + width / 2, bottom - height / 2). */
+static bool centre_on_selected_building(Interface *interface, World *world)
+{
+    if (interface->selection.building == NO_OBJECT) return false;
+    const Building *building = &side_object(&world->sides[interface->local_side], interface->selection.building)->as.building;
+    const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+    set_view(interface, world, building->x / 65536 + template->width_px / 2 - VIEW_WIDTH / 2,
+             building->y / 65536 - template->height_px / 2 - VIEW_HEIGHT / 2);
+    return true;
+}
+
+/* 0x4a29e0: the unit after the first selected one that may be selected
+   (not leaving a factory, dying, flying or carried), from the start of the
+   list when there is none after it; it alone is selected. */
+static void select_next_unit(Interface *interface, World *world)
+{
+    Side *mine = &world->sides[interface->local_side];
+    uint16_t current = NO_OBJECT;
+    for (uint16_t i = side_first(mine, OBJECT_UNIT); i != NO_OBJECT; i = side_object(mine, i)->next) {
+        const Unit *unit = &side_object(mine, i)->as.unit;
+        if (unit->selected && unit->state != UNIT_STATE_MOVE_TO_TILE && unit->state != UNIT_STATE_DYING
+            && !(unit->flags & (UNIT_AIR | UNIT_CARRIED))) {
+            current = i;
+            break;
+        }
+    }
+    clear_selection(interface, world);
+    uint16_t start = current != NO_OBJECT ? side_object(mine, current)->next : NO_OBJECT;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint16_t i = pass == 0 ? start : side_first(mine, OBJECT_UNIT); i != NO_OBJECT; i = side_object(mine, i)->next) {
+            const Unit *unit = &side_object(mine, i)->as.unit;
+            if (unit->state == UNIT_STATE_MOVE_TO_TILE || unit->state == UNIT_STATE_DYING || (unit->flags & (UNIT_AIR | UNIT_CARRIED))) {
+                continue;
+            }
+            select_unit(interface, world, i, false);
+            return;
+        }
+    }
+}
+
+/* 0x432f50: Ctrl + digit, while any unit is selected, takes the group's old
+   members out of it and puts the selected units in (unit +0x28). */
+static void assign_group(Interface *interface, World *world, int digit)
+{
+    Side *mine = &world->sides[interface->local_side];
+    if (interface->selection.unit_count == 0) return;
+    for (uint16_t i = side_first(mine, OBJECT_UNIT); i != NO_OBJECT; i = side_object(mine, i)->next) {
+        Unit *unit = &side_object(mine, i)->as.unit;
+        if (unit->group == digit) unit->group = NO_GROUP;
+        if (unit->selected) unit->group = (uint8_t)digit;
+    }
+}
+
+/* 0x455a60: when the group has a member that is not leaving a factory, its
+   members (not flying or carried) are selected, the rest deselected when
+   `replace`, and the building selection dropped; false for an empty group. */
+static bool select_group(Interface *interface, World *world, int digit, bool replace)
+{
+    Side *mine = &world->sides[interface->local_side];
+    bool any = false;
+    for (uint16_t i = side_first(mine, OBJECT_UNIT); i != NO_OBJECT; i = side_object(mine, i)->next) {
+        const Unit *unit = &side_object(mine, i)->as.unit;
+        if (unit->group == digit && unit->state != UNIT_STATE_MOVE_TO_TILE) any = true;
+    }
+    if (!any) return false;
+    if (replace) clear_selection(interface, world);
+    if (interface->selection.building != NO_OBJECT) {
+        side_object(mine, interface->selection.building)->as.building.selected = 0;
+        interface->selection.building = NO_OBJECT;
+    }
+    for (uint16_t i = side_first(mine, OBJECT_UNIT); i != NO_OBJECT; i = side_object(mine, i)->next) {
+        const Unit *unit = &side_object(mine, i)->as.unit;
+        if (unit->group == digit && unit->state != UNIT_STATE_MOVE_TO_TILE && !(unit->flags & (UNIT_AIR | UNIT_CARRIED))) {
+            select_unit(interface, world, i, false);
+        }
+    }
+    return true;
+}
+
+/* 0x455af0: the view centred on the group's last member. */
+static void centre_on_group(Interface *interface, World *world, int digit)
+{
+    const Side *mine = &world->sides[interface->local_side];
+    const Unit *last = NULL;
+    for (uint16_t i = side_first(mine, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(mine, i)->next) {
+        const Unit *unit = &side_object_const(mine, i)->as.unit;
+        if (unit->group == digit) last = unit;
+    }
+    if (last != NULL) set_view(interface, world, last->x / 65536 - VIEW_WIDTH / 2, last->y / 65536 - VIEW_HEIGHT / 2);
+}
+
+/* The digit keys, read as held keys like the original (0x42dbed..0x42de19):
+   Ctrl assigns, Alt selects and keeps the view on the group, Shift adds,
+   a plain digit selects. The unit response plays once per press (latch
+   0x50f120, cleared on release); Shift + digit never raises it, because
+   the original only answers there while the latch is already set. */
+static void handle_group_keys(Interface *interface, World *world, const InputState *input)
+{
+    for (int digit = 0; digit < CONTROL_GROUPS; digit++) {
+        bool *latched = &interface->group_key_latched[digit];
+        if (!input->held[KEY_DIGIT_0 + digit]) {
+            *latched = false;
+            continue;
+        }
+        if (input->ctrl) {
+            assign_group(interface, world, digit);
+        } else if (input->alt) {
+            if (!select_group(interface, world, digit, true)) continue;
+            if (!*latched) {
+                *latched = true;
+                interface->response_count = 1;
+                interface->response_confirm = false;
+            }
+            centre_on_group(interface, world, digit);
+        } else if (input->shift) {
+            if (select_group(interface, world, digit, false) && *latched) {
+                interface->response_count = 1;
+                interface->response_confirm = false;
+            }
+        } else if (select_group(interface, world, digit, true) && !*latched) {
+            *latched = true;
+            interface->response_count = 1;
+            interface->response_confirm = false;
+        }
+    }
+}
+
+/* HandleGameLoopEvents' keys (0x42d92c..0x42dbeb); F1..F8 and A belong to
+   network play (chat, paging, alliances) and are not handled. */
+static void handle_keys(Interface *interface, World *world, const InputState *input)
+{
+    if (input->pressed[KEY_S]) {    /* 0x4415e0: stop the selection */
         queue_selection_order(interface, world, ORDER_STOP_UNITS, 0, 0, 0, NO_OBJECT);
         if (interface->selection.building != NO_OBJECT) {
             queue_building_order(interface, world, ORDER_STOP_BUILDINGS, interface->selection.building, 0, NO_OBJECT);
         }
     }
     if (input->pressed[KEY_X]) queue_selection_order(interface, world, ORDER_SCATTER, 0, 0, 0, NO_OBJECT);
-    if (input->pressed[KEY_G]) press_button(interface, world, UI_BUTTON_GUARD);    /* 0x42d9d6: the same voice as the button */
-    if (input->pressed[KEY_R]) press_button(interface, world, UI_BUTTON_RETREAT);
-    if (input->pressed[KEY_T]) press_button(interface, world, UI_BUTTON_REPAIR);
-    if (input->pressed[KEY_Y]) press_button(interface, world, UI_BUTTON_SELL);
     if (input->pressed[KEY_P] && interface->selection.building != NO_OBJECT) {
+        /* 0x441840: order 32 without the voice the click gives */
         queue_building_order(interface, world, ORDER_SET_PRIMARY, interface->selection.building, 0, NO_OBJECT);
-        announce(interface, MESSAGE_PRIMARY);         /* "Primary building selected", 0x42d692 */
     }
-    if (input->pressed[KEY_H] || input->pressed[KEY_HOME]) {
-        int yard = mine->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
-        if (yard != NO_OBJECT) {
-            const Building *building = &side_object(mine, (uint16_t)yard)->as.building;
-            centre_view(interface, world, (building->x >> 16) + 48, (building->y >> 16) - 48);
-        }
-    }
-    if (input->pressed[KEY_E]) {
+    if (input->pressed[KEY_G]) press_button(interface, world, UI_BUTTON_GUARD);      /* 0x42d9af: as the button */
+    if (input->pressed[KEY_R]) press_button(interface, world, UI_BUTTON_RETREAT);    /* 0x42da0f: as the button */
+    if (input->pressed[KEY_H]) interface_home_view(interface, world, true);         /* 0x42dab3 */
+    if (input->pressed[KEY_E]) {    /* 0x4a26e0: every own unit on screen */
         box_select(interface, world, 0, VIEW_TOP, VIEW_WIDTH - 1, SCREEN_HEIGHT - 1);
     }
-    if (input->pressed[KEY_N]) {
-        uint16_t first = side_first(mine, OBJECT_UNIT);
-        if (first != NO_OBJECT) {
-            uint16_t next = first;
-            if (interface->selection.unit_count == 1) {
-                uint16_t current = interface->selection.units[0];
-                next = side_object(mine, current)->next != NO_OBJECT ? side_object(mine, current)->next : first;
-            }
-            clear_selection(interface, world);
-            select_unit(interface, world, next, false);
-            const Unit *unit = &side_object(mine, next)->as.unit;
-            centre_view(interface, world, unit->x >> 16, unit->y >> 16);
-        }
+    if (input->pressed[KEY_N]) {    /* 0x42db00 */
+        select_next_unit(interface, world);
+        centre_on_selected_units(interface, world);
     }
-    for (int digit = 0; digit < CONTROL_GROUPS; digit++) {
-        if (!input->pressed[KEY_DIGIT_0 + digit]) continue;
-        if (input->ctrl) {
-            interface->group_counts[digit] = interface->selection.unit_count;
-            memcpy(interface->groups[digit], interface->selection.units, sizeof(uint16_t) * (size_t)interface->selection.unit_count);
-            for (int i = 0; i < interface->selection.unit_count; i++) {
-                side_object(mine, interface->selection.units[i])->as.unit.group = (uint8_t)digit;
-            }
-        } else {
-            if (!input->shift) clear_selection(interface, world);
-            for (int i = 0; i < interface->group_counts[digit]; i++) {
-                GameObject *object = side_object(mine, interface->groups[digit][i]);
-                if (object->kind == OBJECT_UNIT && object->as.unit.state != UNIT_STATE_DYING) {
-                    select_unit(interface, world, interface->groups[digit][i], false);
-                }
-            }
-            if (input->alt && interface->selection.unit_count > 0) {
-                const Unit *unit = &side_object(mine, interface->selection.units[0])->as.unit;
-                centre_view(interface, world, unit->x >> 16, unit->y >> 16);
-            }
-        }
+    /* T and Y switch the cursor mode on, silently and without toggling (0x42db2d) */
+    if (input->pressed[KEY_T]) interface->cursor_mode = CURSOR_MODE_REPAIR;
+    if (input->pressed[KEY_Y]) interface->cursor_mode = CURSOR_MODE_SELL;
+    if (input->pressed[KEY_HOME] && !centre_on_selected_units(interface, world)) {    /* 0x42db58 */
+        centre_on_selected_building(interface, world);
     }
+    /* Ctrl + F9..F12 store the view, F9..F12 restore it, while held (0x42dbba) */
     for (int f = 0; f < VIEW_BOOKMARKS; f++) {
-        if (!input->pressed[KEY_F9 + f]) continue;
+        if (!input->held[KEY_F9 + f]) continue;
         if (input->ctrl) {
             interface->bookmark_x[f] = interface->view.scroll_x;
             interface->bookmark_y[f] = interface->view.scroll_y;
         } else {
-            interface->view.scroll_x = interface->bookmark_x[f];
-            interface->view.scroll_y = interface->bookmark_y[f];
-            map_view_clamp(&interface->view, &world->map);
+            set_view(interface, world, interface->bookmark_x[f], interface->bookmark_y[f]);
         }
     }
-    if (input->pressed[KEY_RETURN] && (world->won || world->lost) && world->campaign.end_countdown <= 0) {
-        interface->continue_requested = true;
-    }
-    if (input->pressed[KEY_ESCAPE]) {
-        if (interface->cursor_mode != CURSOR_MODE_NORMAL) interface->cursor_mode = CURSOR_MODE_NORMAL;
-        else interface->menu_requested = true;
+    handle_group_keys(interface, world, input);
+    if (world->won || world->lost) {
+        /* 0x431b09: Escape held cuts the wait before the score screen short */
+        if (input->held[KEY_ESCAPE] && world->campaign.end_countdown > 0) world->campaign.end_countdown = 0;
+        if (world->campaign.end_countdown == 0) interface->continue_requested = true;
+    } else if (input->pressed[KEY_ESCAPE] || input->pressed[KEY_SPACE]) {
+        interface->menu_requested = true;    /* 0x431567: Escape or Space opens the in-game menu */
     }
 }
 
@@ -861,7 +1076,15 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
     case CURSOR_MODE_PLACE: interface->cursor_id = CURSOR_ARROW; break;
     default:
         kind = interface_object_at(world, &interface->view, x, y, &side, &index);
-        if (kind == OBJECT_BUILDING && side != interface->local_side && interface->selection.unit_count > 0) {
+        if (kind == OBJECT_UNIT && (input->ctrl || !is_friendly(interface, world, side))) {
+            /* 0x42b50e: Alt over a soldier with a crusher selected moves,
+               otherwise attack when another selected unit is armed */
+            int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+            if (crush_wanted(interface, world, input, side, index, tile_x, tile_y)) interface->cursor_id = CURSOR_MOVE;
+            else interface->cursor_id = selection_can_attack(interface, world, index) ? CURSOR_ATTACK : CURSOR_NO_ACTION;
+        } else if (kind == OBJECT_UNIT && side != interface->local_side) {
+            interface->cursor_id = CURSOR_SELECT;    /* an ally's unit (0x42b526) */
+        } else if (kind == OBJECT_BUILDING && (side != interface->local_side || input->ctrl) && interface->selection.unit_count > 0) {
             interface->cursor_id = enemy_building_cursor(interface, world, side, index);
         } else if (kind != OBJECT_FREE && side != interface->local_side && world->diplomacy[interface->local_side][side] != 0
             && (interface->selection.unit_count > 0 || interface->selection.building != NO_OBJECT)) {

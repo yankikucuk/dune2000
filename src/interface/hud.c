@@ -726,9 +726,6 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     if (world->won || world->lost) {
         const ResourceImage *banner = &assets->ui->singles[world->won ? UI_SINGLE_BANNER_ACCOMPLISHED : UI_SINGLE_BANNER_FAILED];
         blit_image(buffer, &SCREEN_CLIP, banner, (VIEW_WIDTH - banner->width) / 2, VIEW_TOP + 120);
-        if (world->campaign.end_countdown <= 0) {
-            hud_draw_text(buffer, assets, (VIEW_WIDTH - 120) / 2, VIEW_TOP + 170, "Press Enter to continue", 255);
-        }
     }
 }
 

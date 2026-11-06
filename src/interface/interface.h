@@ -74,12 +74,11 @@ typedef struct Interface {
     bool radar_seen;                        /* the radar was on once, so the emblem fades in over the last map */
     bool starport_tab;                      /* the side owns a starport: the STARPORT tab shows (0x50ef3c) */
     bool upgrade_tab;                       /* an upgrade is possible: the UPGRADE tab shows (0x50ef24) */
-    uint16_t groups[CONTROL_GROUPS][SELECTION_MAX];
-    int group_counts[CONTROL_GROUPS];
+    bool group_key_latched[CONTROL_GROUPS]; /* 0x50f120: the digit was acted on and is still held */
     int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];
     GameMessage message_log[4];             /* the last announcements, newest first */
     int message_text_id[4];                 /* text.uib ids of MESSAGE_TEXT entries */
-    bool continue_requested;                /* Enter after the mission ended */
+    bool continue_requested;                /* the wait after the mission's end is over (0x431b37) */
     int message_age[4];
     bool placement_valid;
     int hover_x, hover_y;
@@ -94,6 +93,12 @@ typedef struct Interface {
 } Interface;
 
 void interface_init(Interface *interface, const World *world, int local_side);
+
+/** 0x455e30: puts the view on the side's home - the primary construction
+    yard, else its building of the highest type id, else its last MCV (or
+    first unit) - and, with select_mcv (the H key), selects that MCV. The
+    view is left alone when the side owns nothing. */
+void interface_home_view(Interface *interface, World *world, bool select_mcv);
 
 /* Handle one frame of input (HandleGameLoopEvents 0x42b280 + 0x4333a0):
    scrolling, sidebar buttons, icon clicks, map clicks, keys. Orders go to

@@ -61,50 +61,32 @@ void platform_destroy(Platform *platform)
     SDL_Quit();
 }
 
+/* The physical key of every GameKey (scancodes, so the layout does not
+   matter, as with the original's virtual-key codes). */
+static const SDL_Scancode KEY_SCANCODES[KEY_COUNT] = {
+    [KEY_ESCAPE] = SDL_SCANCODE_ESCAPE, [KEY_HOME] = SDL_SCANCODE_HOME, [KEY_RETURN] = SDL_SCANCODE_RETURN,
+    [KEY_SPACE] = SDL_SCANCODE_SPACE, [KEY_S] = SDL_SCANCODE_S, [KEY_A] = SDL_SCANCODE_A, [KEY_X] = SDL_SCANCODE_X,
+    [KEY_P] = SDL_SCANCODE_P, [KEY_G] = SDL_SCANCODE_G, [KEY_R] = SDL_SCANCODE_R, [KEY_H] = SDL_SCANCODE_H,
+    [KEY_E] = SDL_SCANCODE_E, [KEY_N] = SDL_SCANCODE_N, [KEY_T] = SDL_SCANCODE_T, [KEY_Y] = SDL_SCANCODE_Y,
+    [KEY_F1] = SDL_SCANCODE_F1, [KEY_F2] = SDL_SCANCODE_F2, [KEY_F3] = SDL_SCANCODE_F3, [KEY_F4] = SDL_SCANCODE_F4,
+    [KEY_F5] = SDL_SCANCODE_F5, [KEY_F6] = SDL_SCANCODE_F6, [KEY_F7] = SDL_SCANCODE_F7, [KEY_F8] = SDL_SCANCODE_F8,
+    [KEY_F9] = SDL_SCANCODE_F9, [KEY_F10] = SDL_SCANCODE_F10, [KEY_F11] = SDL_SCANCODE_F11, [KEY_F12] = SDL_SCANCODE_F12,
+    [KEY_DIGIT_0] = SDL_SCANCODE_0, [KEY_DIGIT_1] = SDL_SCANCODE_1, [KEY_DIGIT_2] = SDL_SCANCODE_2,
+    [KEY_DIGIT_3] = SDL_SCANCODE_3, [KEY_DIGIT_4] = SDL_SCANCODE_4, [KEY_DIGIT_5] = SDL_SCANCODE_5,
+    [KEY_DIGIT_6] = SDL_SCANCODE_6, [KEY_DIGIT_7] = SDL_SCANCODE_7, [KEY_DIGIT_8] = SDL_SCANCODE_8,
+    [KEY_DIGIT_9] = SDL_SCANCODE_9, [KEY_BACKSPACE] = SDL_SCANCODE_BACKSPACE, [KEY_TAB] = SDL_SCANCODE_TAB,
+    [KEY_DELETE] = SDL_SCANCODE_DELETE,
+};
+
 static GameKey key_of(SDL_Scancode scancode)
 {
-    switch (scancode) {
-    case SDL_SCANCODE_ESCAPE: return KEY_ESCAPE;
-    case SDL_SCANCODE_HOME: return KEY_HOME;
-    case SDL_SCANCODE_RETURN: return KEY_RETURN;
-    case SDL_SCANCODE_S: return KEY_S;
-    case SDL_SCANCODE_A: return KEY_A;
-    case SDL_SCANCODE_X: return KEY_X;
-    case SDL_SCANCODE_P: return KEY_P;
-    case SDL_SCANCODE_G: return KEY_G;
-    case SDL_SCANCODE_R: return KEY_R;
-    case SDL_SCANCODE_H: return KEY_H;
-    case SDL_SCANCODE_E: return KEY_E;
-    case SDL_SCANCODE_N: return KEY_N;
-    case SDL_SCANCODE_T: return KEY_T;
-    case SDL_SCANCODE_Y: return KEY_Y;
-    case SDL_SCANCODE_F1: return KEY_F1;
-    case SDL_SCANCODE_F2: return KEY_F2;
-    case SDL_SCANCODE_F3: return KEY_F3;
-    case SDL_SCANCODE_F4: return KEY_F4;
-    case SDL_SCANCODE_F5: return KEY_F5;
-    case SDL_SCANCODE_F6: return KEY_F6;
-    case SDL_SCANCODE_F7: return KEY_F7;
-    case SDL_SCANCODE_F8: return KEY_F8;
-    case SDL_SCANCODE_F9: return KEY_F9;
-    case SDL_SCANCODE_F10: return KEY_F10;
-    case SDL_SCANCODE_F11: return KEY_F11;
-    case SDL_SCANCODE_F12: return KEY_F12;
-    case SDL_SCANCODE_0: return KEY_DIGIT_0;
-    case SDL_SCANCODE_1: return KEY_DIGIT_1;
-    case SDL_SCANCODE_2: return KEY_DIGIT_2;
-    case SDL_SCANCODE_3: return KEY_DIGIT_3;
-    case SDL_SCANCODE_4: return KEY_DIGIT_4;
-    case SDL_SCANCODE_5: return KEY_DIGIT_5;
-    case SDL_SCANCODE_6: return KEY_DIGIT_6;
-    case SDL_SCANCODE_7: return KEY_DIGIT_7;
-    case SDL_SCANCODE_8: return KEY_DIGIT_8;
-    case SDL_SCANCODE_9: return KEY_DIGIT_9;
-    case SDL_SCANCODE_BACKSPACE: return KEY_BACKSPACE;
-    case SDL_SCANCODE_TAB: return KEY_TAB;
-    case SDL_SCANCODE_DELETE: return KEY_DELETE;
-    default: return KEY_NONE;
+    if (scancode == SDL_SCANCODE_UNKNOWN) return KEY_NONE;
+    /* Windows reports both Enter keys as VK_RETURN */
+    if (scancode == SDL_SCANCODE_KP_ENTER) return KEY_RETURN;
+    for (int key = 1; key < KEY_COUNT; key++) {
+        if (KEY_SCANCODES[key] == scancode) return (GameKey)key;
     }
+    return KEY_NONE;
 }
 
 void platform_poll(Platform *platform, InputState *input)
@@ -146,7 +128,16 @@ void platform_poll(Platform *platform, InputState *input)
     input->key_up = keys[SDL_SCANCODE_UP];
     input->key_down = keys[SDL_SCANCODE_DOWN];
     input->key_escape = keys[SDL_SCANCODE_ESCAPE];
+    for (int key = 1; key < KEY_COUNT; key++) input->held[key] = keys[KEY_SCANCODES[key]];
+    input->held[KEY_RETURN] = input->held[KEY_RETURN] || keys[SDL_SCANCODE_KP_ENTER];
     input->ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+#ifdef __APPLE__
+    /* macOS reserves Control + digits and Control + arrows for Mission
+       Control, and Control + click is the context click; Command plays the
+       part of the original's Ctrl key there (group assignment, forced
+       attack, view bookmarks). Control keeps working where macOS lets it. */
+    input->ctrl = input->ctrl || keys[SDL_SCANCODE_LGUI] || keys[SDL_SCANCODE_RGUI];
+#endif
     input->shift = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
     input->alt = keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
 }

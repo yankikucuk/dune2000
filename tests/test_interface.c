@@ -162,7 +162,8 @@ static void test_selection_and_clicks(void)
     input.mouse_x = 6 * 32 + 16;
     input.mouse_y = VIEW_TOP + 3 * 32 + 16;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->cursor_id == CURSOR_ATTACK);
+    /* the fixture's trike carries no weapon: the "no action" cursor (0x4a24f0) */
+    EXPECT(interface->cursor_id == CURSOR_NO_ACTION);
     input.left_pressed = true;
     interface_update(interface, world, &input, ui);
     input.left_pressed = false;
@@ -192,11 +193,20 @@ static void test_selection_and_clicks(void)
     /* control groups and the stop key */
     input.left_released = false;
     input.ctrl = true;
-    input.pressed[KEY_DIGIT_1] = true;
+    input.pressed[KEY_DIGIT_1] = input.held[KEY_DIGIT_1] = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->group_counts[1] == 1 && side_object(&world->sides[0], trike)->as.unit.group == 1);
+    EXPECT(side_object(&world->sides[0], trike)->as.unit.group == 1);
     input.ctrl = false;
-    input.pressed[KEY_DIGIT_1] = false;
+    input.pressed[KEY_DIGIT_1] = input.held[KEY_DIGIT_1] = false;
+    interface_update(interface, world, &input, ui);
+    /* a plain digit (held, 0x42dc0a) selects the group again */
+    input.right_pressed = true;    /* deselect */
+    interface_update(interface, world, &input, ui);
+    input.right_pressed = false;
+    input.held[KEY_DIGIT_1] = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == trike);
+    input.held[KEY_DIGIT_1] = false;
     input.pressed[KEY_S] = true;
     interface_update(interface, world, &input, ui);
     EXPECT(world->orders.orders[world->orders.count - 1].type == ORDER_STOP_UNITS);
@@ -235,7 +245,8 @@ static void test_sidebar(void)
     EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_BUILD_PICK && world->orders.orders[0].list[0] == 3);
     run(world, ORDER_LATENCY_SINGLE + 1);
     EXPECT(world->sides[0].building_build.type == 3);
-    /* the repair button toggles the cursor mode; Escape leaves it */
+    /* the repair button toggles the cursor mode; a right click leaves it
+       (0x42c092), Escape opens the in-game menu instead (0x431567) */
     input.left_pressed = false;
     input.mouse_x = 500;
     input.mouse_y = 150;
@@ -248,7 +259,25 @@ static void test_sidebar(void)
     input.left_released = false;
     input.pressed[KEY_ESCAPE] = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->menu_requested);
+    EXPECT(interface->cursor_mode == CURSOR_MODE_REPAIR && interface->menu_requested);
+    interface->menu_requested = false;
+    input.pressed[KEY_ESCAPE] = false;
+    input.right_pressed = true;
+    interface_update(interface, world, &input, ui);
+    input.right_pressed = false;
+    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL);
+    /* T switches repair mode on without toggling (0x42db2d); Space opens the menu too */
+    input.pressed[KEY_T] = true;
+    interface_update(interface, world, &input, ui);
+    interface_update(interface, world, &input, ui);
+    input.pressed[KEY_T] = false;
+    EXPECT(interface->cursor_mode == CURSOR_MODE_REPAIR);
+    input.pressed[KEY_SPACE] = true;
+    interface_update(interface, world, &input, ui);
+    input.pressed[KEY_SPACE] = false;
+    EXPECT(interface->menu_requested);
+    interface->menu_requested = false;
+    interface->cursor_mode = CURSOR_MODE_NORMAL;
     /* the building column scrolls when it holds more than four icons */
     for (int t = 2; t < 7; t++) {
         world->sides[0].buildable_building[t] = WINDTRAP;

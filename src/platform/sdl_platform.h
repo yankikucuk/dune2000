@@ -11,9 +11,10 @@
 
 typedef struct Platform Platform;
 
-/* Keys the game reacts to (spec 7.2.3), as edge-triggered presses. */
+/* Keys the game reacts to (spec 7.2.3), reported both as presses (went down
+   this frame, the original's 0x794020) and as held state (0x793b08). */
 typedef enum GameKey {
-    KEY_NONE = 0, KEY_ESCAPE, KEY_HOME, KEY_RETURN, KEY_S, KEY_A, KEY_X, KEY_P, KEY_G, KEY_R, KEY_H, KEY_E, KEY_N, KEY_T, KEY_Y,
+    KEY_NONE = 0, KEY_ESCAPE, KEY_HOME, KEY_RETURN, KEY_SPACE, KEY_S, KEY_A, KEY_X, KEY_P, KEY_G, KEY_R, KEY_H, KEY_E, KEY_N, KEY_T, KEY_Y,
     KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
     KEY_DIGIT_0, KEY_DIGIT_1, KEY_DIGIT_2, KEY_DIGIT_3, KEY_DIGIT_4, KEY_DIGIT_5, KEY_DIGIT_6, KEY_DIGIT_7,
     KEY_DIGIT_8, KEY_DIGIT_9, KEY_BACKSPACE, KEY_TAB, KEY_DELETE, KEY_COUNT
@@ -23,8 +24,9 @@ typedef struct InputState {
     bool quit;
     bool key_left, key_right, key_up, key_down;   /* held */
     bool key_escape;
-    bool ctrl, shift, alt;                        /* held */
+    bool ctrl, shift, alt;                        /* held; on macOS Command counts as Ctrl */
     bool pressed[KEY_COUNT];                      /* went down this frame */
+    bool held[KEY_COUNT];                         /* down now */
     int mouse_x, mouse_y;                         /* in 640 x 400 screen pixels */
     bool left_held, left_pressed, left_released;
     bool right_held, right_pressed, right_released;
