@@ -75,7 +75,7 @@ void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *m
             }
             const MapCell *cell = &map->cells[tile_y * map->width + tile_x];
             unsigned shape = cell->shroud & 0xf;
-            if (shape < 2) {
+            if (shape == 0) {
                 continue;
             }
             unsigned variant = cell->shroud >> 4;
@@ -87,7 +87,15 @@ void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *m
             if (image->pixels == NULL || image->depth != 8) {
                 continue;
             }
-            framebuffer_blit_shade(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height, shade->darken);
+            if (shape == 1) {
+                /* fully hidden: the solid shroud image copied over everything
+                   drawn so far (BlitTImage 0x4196a0, a plain copy), so aircraft,
+                   explosions and tall sprites reaching into unexplored cells
+                   stay hidden like the original */
+                framebuffer_blit_opaque(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height);
+            } else {
+                framebuffer_blit_shade(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height, shade->darken);
+            }
         }
     }
 }
@@ -135,10 +143,9 @@ void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *
                 if (air != (pass == 1) || (unit->flags & UNIT_NOT_DRAWN)) {
                     continue;
                 }
-                const MapCell *cell = &world->map.cells[unit->tile_y * world->map.width + unit->tile_x];
-                if (!shroud_is_revealed(cell) && s != world->local_side) {
-                    continue;
-                }
+                /* no shroud test here: like the display list (0x412260) and the
+                   air pass (0x411da0) every unit is drawn and the shroud pass
+                   afterwards hides or darkens it */
                 const UnitTemplate *template = &templates->units[unit->template_index];
                 int element = template->body_element;
                 if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) {
@@ -182,9 +189,7 @@ void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const Wor
             if (template->kind == BUILDING_KIND_CONCRETE) continue;
             int element = template->element;
             if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) continue;
-            int tile_y = building_tile_y(world, building);
-            const MapCell *cell = &world->map.cells[tile_y * world->map.width + building_tile_x(building)];
-            if (!shroud_is_revealed(cell) && s != world->local_side) continue;
+            /* drawn whatever the shroud: the shroud pass covers it (0x40f540) */
             /* sprites are anchored on the bottom edge of the building (hot spots point below the image) */
             int screen_x = (building->x >> 16) - view->scroll_x;
             int screen_y = (building->y >> 16) - view->scroll_y + VIEW_TOP;
