@@ -103,4 +103,12 @@ platforms and passing tests.
     only while the side owns a starport and the UPGRADE tab only while an
     upgrade is possible (0x431313); one upgrade at a time, as in the
     original.
-19. Network play (deferred).
+19. **Behaviour and animation audit** (done): explosions and bullets
+    drawn with their draw modes, cloaking, aircraft shadows, turret
+    recoil, target flashes, building build-up / sell / activity layers;
+    firing geometry, building guard and destruction, unit deaths and
+    damage, special units and carriers, the whole harvester cycle
+    (search, docking, unloading, leaving, refinery choice) checked
+    against the disassembly. Not reproduced yet: the sonic lens, the
+    worm's sand particles and the joint Y-sorting of units and buildings.
+20. Network play (deferred).

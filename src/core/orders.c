@@ -63,9 +63,12 @@ static void do_move(World *world, Side *side, GameObject *object, const Order *o
     const UnitTemplate *template = &world->data->templates.units[unit->template_index];
     if (template->special_kind == KIND_HARVESTER && map_contains(&world->map, order->tile_x, order->tile_y)
         && map_spice_level(map_cell(&world->map, order->tile_x, order->tile_y)) > 0) {
-        unit->destination_x = unit->saved_destination_x = (uint8_t)order->tile_x;
-        unit->destination_y = unit->saved_destination_y = (uint8_t)order->tile_y;
-        unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
+        /* the targets change only when the harvester takes the drive state
+           (0x43f318: not while docking or unloading) */
+        if (unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE)) {
+            unit->destination_x = unit->saved_destination_x = (uint8_t)order->tile_x;
+            unit->destination_y = unit->saved_destination_y = (uint8_t)order->tile_y;
+        }
         return;
     }
     unit_order_move(world, side, object, order->tile_x, order->tile_y);

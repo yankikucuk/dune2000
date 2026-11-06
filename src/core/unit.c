@@ -274,18 +274,41 @@ static void turret_sweep(World *world, Unit *unit)
 
 /* ---- creation ---- */
 
-static uint16_t nearest_refinery(World *world, Side *side, const Unit *unit)
+/* 0x4a2a80: the refinery with the fewest harvesters assigned to it (the
+   first one on a tie), for a harvester that is being created. */
+static uint16_t least_used_refinery(World *world, Side *side)
 {
     uint16_t best = NO_OBJECT;
-    int64_t best_distance = INT64_MAX;
+    int best_count = 0xff;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
-        if (world->data->templates.buildings[building->template_index].kind != REFINERY_KIND) {
-            continue;
+        if (world->data->templates.buildings[building->template_index].kind != REFINERY_KIND) continue;
+        int count = 0;
+        for (uint16_t u = side_first(side, OBJECT_UNIT); u != NO_OBJECT; u = side_object(side, u)->next) {
+            const Unit *unit = &side_object(side, u)->as.unit;
+            if (world->data->templates.units[unit->template_index].special_kind == KIND_HARVESTER && unit->refinery_index == i) {
+                count++;
+            }
         }
-        int64_t dx = (building->x >> 16) - (unit->x >> 16);
-        int64_t dy = (building->y >> 16) - (unit->y >> 16);
-        int64_t distance = dx * dx + dy * dy;
+        if (count < best_count) {
+            best_count = count;
+            best = i;
+        }
+    }
+    return best;
+}
+
+/* 0x4a2b80: the refinery whose far corner tile is nearest (Manhattan,
+   strictly less, from 0x4000) to a tile, for a harvester whose refinery
+   has gone. */
+static uint16_t nearest_refinery_to_tile(World *world, Side *side, int x, int y)
+{
+    uint16_t best = NO_OBJECT;
+    int best_distance = 0x4000;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Building *building = &side_object(side, i)->as.building;
+        if (world->data->templates.buildings[building->template_index].kind != REFINERY_KIND) continue;
+        int distance = abs(building->far_x - x) + abs(building->far_y - y);
         if (distance < best_distance) {
             best_distance = distance;
             best = i;
@@ -363,7 +386,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
         break;
     case KIND_HARVESTER:
         side->live_harvesters++;
-        unit->refinery_index = nearest_refinery(world, side, unit);
+        unit->refinery_index = least_used_refinery(world, side);
         break;
     case KIND_CARRYALL:
         side->live_carryalls++;
@@ -504,59 +527,70 @@ void spice_redraw_tiles(World *world, int x0, int y0, int x1, int y1)
     }
 }
 
-/* 0x435620: move (x, y) to a thick-spice neighbour; false when already on thick spice or none. */
+/* 0x435620: when (x, y) is not already at level 3 or 4, look at the 3 x 3
+   block round it (clipped to the map) in row order and move (x, y) to every
+   cell of level 3 or more that is not the cell (x, y) points to at that
+   moment, so the last such cell wins; true when it moved. */
 static bool thicker_spice_nearby(World *world, int *x, int *y)
 {
     Map *map = &world->map;
-    if (map_spice_level(map_cell(map, *x, *y)) >= 3) {
-        return false;
-    }
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            int nx = *x + dx, ny = *y + dy;
-            if ((dx != 0 || dy != 0) && map_contains(map, nx, ny) && map_spice_level(map_cell(map, nx, ny)) >= 3) {
-                *x = nx;
-                *y = ny;
-                return true;
-            }
+    int level = map_spice_level(map_cell(map, *x, *y));
+    if (level == 3 || level == 4) return false;
+    int left = *x - 1 < 0 ? 0 : *x - 1, right = *x + 2 > map->width ? map->width : *x + 2;
+    int top = *y - 1 < 0 ? 0 : *y - 1, bottom = *y + 2 > map->height ? map->height : *y + 2;
+    bool moved = false;
+    for (int row = top; row < bottom; row++) {
+        for (int column = left; column < right; column++) {
+            if (map_spice_level(map_cell(map, column, row)) < 3) continue;
+            if (column == *x && row == *y) continue;
+            *x = column;
+            *y = row;
+            moved = true;
         }
     }
-    return false;
+    return moved;
 }
 
+/* 0x435410: the spice target. The remembered target (+0x50) while it still
+   holds spice; otherwise the free spice cell (no occupant bits 0x3f8)
+   nearest (Manhattan) to the remembered target, ties going to the one
+   nearest to the refinery's tile (x >> 21, y >> 21; the remembered target
+   again without a refinery); none closer than width + height means no
+   spice. The result is moved onto thicker spice next to it (0x435620). */
 bool harvester_find_spice(World *world, Side *side, const Unit *unit, int *out_x, int *out_y)
 {
     Map *map = &world->map;
-    if (map_contains(map, unit->saved_destination_x, unit->saved_destination_y)
-        && map_spice_level(map_cell(map, unit->saved_destination_x, unit->saved_destination_y)) > 0) {
-        *out_x = unit->saved_destination_x;
-        *out_y = unit->saved_destination_y;
+    int target_x = unit->saved_destination_x, target_y = unit->saved_destination_y;
+    if (map_contains(map, target_x, target_y) && map_spice_level(map_cell(map, target_x, target_y)) > 0) {
+        *out_x = target_x;
+        *out_y = target_y;
         return true;
     }
-    int centre_x = unit->tile_x, centre_y = unit->tile_y;
+    int anchor_x = target_x, anchor_y = target_y;
     GameObject *refinery = object_by_index(world, side->index, unit->refinery_index);
-    if (refinery != NULL && refinery->kind == OBJECT_BUILDING) {
-        building_dock(world, &refinery->as.building, &centre_x, &centre_y);
+    if (refinery != NULL && refinery->kind == OBJECT_BUILDING
+        && world->data->templates.buildings[refinery->as.building.template_index].kind == BUILDING_KIND_REFINERY) {
+        anchor_x = refinery->as.building.x >> 21;
+        anchor_y = refinery->as.building.y >> 21;
     }
+    int limit = map->width + map->height;
+    int best = limit, best_tie = limit;
     int best_x = -1, best_y = -1;
-    int best_distance = 0x7fffffff, best_tie = 0x7fffffff;
     for (int y = 0; y < map->height; y++) {
         for (int x = 0; x < map->width; x++) {
             const MapCell *cell = map_cell(map, x, y);
             if (map_spice_level(cell) == 0 || (cell->flags & 0x3f8u)) continue;
-            int distance = abs(x - centre_x) + abs(y - centre_y);
-            int tie = abs(x - unit->tile_x) + abs(y - unit->tile_y);
-            if (distance < best_distance || (distance == best_distance && tie < best_tie)) {
-                best_distance = distance;
+            int distance = abs(target_x - x) + abs(target_y - y);
+            int tie = abs(anchor_x - x) + abs(anchor_y - y);
+            if (distance < best || (distance == best && tie < best_tie)) {
+                best = distance;
                 best_tie = tie;
                 best_x = x;
                 best_y = y;
             }
         }
     }
-    if (best_x < 0) {
-        return false;
-    }
+    if (best >= limit || best_x < 0) return false;
     thicker_spice_nearby(world, &best_x, &best_y);
     *out_x = best_x;
     *out_y = best_y;
@@ -699,11 +733,35 @@ static void state_harvest(World *world, Side *side, GameObject *object)
         return;
     }
     int x = unit->tile_x, y = unit->tile_y;
-    if (thicker_spice_nearby(world, &x, &y)
-        && can_unit_use_square(world, x, y, object, side->index, ROUTE_PLANNING)) {
-        start_drive_to(world, unit, object, x, y);
+    if (thicker_spice_nearby(world, &x, &y)) {
+        /* 0x481652: thicker spice next door. Free (strict test): drive there.
+           Taken by a unit that is not a harvester: drive there anyway. Taken
+           by a harvester or by nothing found: drive on to the old target */
+        if (can_unit_use_square(world, x, y, object, side->index, ROUTE_STRICT)) {
+            start_drive_to(world, unit, object, x, y);
+            return;
+        }
+        const Unit *occupant = NULL;
+        for (int s = 0; s < SIDE_COUNT && occupant == NULL; s++) {
+            const Side *owner = &world->sides[s];
+            for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(owner, i)->next) {
+                const Unit *other = &side_object_const(owner, i)->as.unit;
+                if (other->tile_x == x && other->tile_y == y && !(s == side->index && i == object->index)) {
+                    occupant = other;
+                    break;
+                }
+            }
+        }
+        if (occupant != NULL && template_of(world, occupant)->special_kind != KIND_HARVESTER) {
+            start_drive_to(world, unit, object, x, y);
+        } else {
+            unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
+        }
         return;
     }
+    /* the tile being worked is remembered as the spice target (0x481713) */
+    unit->saved_destination_x = unit->tile_x;
+    unit->saved_destination_y = unit->tile_y;
     MapCell *cell = map_cell(&world->map, unit->tile_x, unit->tile_y);
     unsigned level = map_spice_level(cell);
     if (level == 0) {
@@ -737,110 +795,167 @@ static void state_harvest(World *world, Side *side, GameObject *object)
     spawn_explosion_at_unit(world, side->index, SPECIAL_ID_HARVEST_DUST + unit->facing / 4, unit);
 }
 
+/* State 13 (0x481a9c): drive to the refinery's dock and start docking on
+   it (or while moving into it); an allied unit idling or attacking on the
+   dock is told to step aside. Without a refinery the nearest one to the
+   harvester's tile is taken (docking at once when the move ends there);
+   with none at all a step in progress is finished, then the harvester
+   idles. A long way from the target asks for a carryall. */
 static void state_return_to_refinery(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     GameObject *refinery = object_by_index(world, side->index, unit->refinery_index);
-    if (refinery == NULL || refinery->kind != OBJECT_BUILDING
-        || world->data->templates.buildings[refinery->as.building.template_index].kind != REFINERY_KIND) {
-        unit->refinery_index = nearest_refinery(world, side, unit);
-        if (unit->refinery_index == NO_OBJECT) {
-            if (!move_unit(world, side, object, world->tick_random)) {
-                unit_set_state(world, object, UNIT_STATE_IDLE);
-            }
-            return;
+    bool valid = refinery != NULL && refinery->kind == OBJECT_BUILDING
+              && world->data->templates.buildings[refinery->as.building.template_index].kind == REFINERY_KIND;
+    if (valid) {
+        int dock_x, dock_y;
+        building_dock(world, &refinery->as.building, &dock_x, &dock_y);
+        unit->destination_x = (uint8_t)dock_x;
+        unit->destination_y = (uint8_t)dock_y;
+        move_unit(world, side, object, world->tick_random);
+        if (at_dock(unit, dock_x, dock_y)) {
+            unit->animation_frame = 0;
+            unit_set_state(world, object, UNIT_STATE_ENTER_REFINERY);
         }
-        refinery = object_by_index(world, side->index, unit->refinery_index);
+        for (int s = 0; s < SIDE_COUNT; s++) {
+            Side *owner = &world->sides[s];
+            for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
+                if (s == side->index && i == object->index) continue;
+                GameObject *other_object = side_object(owner, i);
+                Unit *other = &other_object->as.unit;
+                if (other->tile_x != dock_x || other->tile_y != dock_y) continue;
+                if (other->flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_AIR)) continue;
+                if ((other->state == UNIT_STATE_IDLE || other->state == UNIT_STATE_HUNT)
+                    && world->diplomacy[side->index][s] == 0) {
+                    unit_set_state(world, other_object, UNIT_STATE_STEP_ASIDE);
+                }
+            }
+        }
+    } else {
+        uint16_t found = nearest_refinery_to_tile(world, side, unit->tile_x, unit->tile_y);
+        if (found != NO_OBJECT) {
+            int dock_x, dock_y;
+            building_dock(world, &side_object(side, found)->as.building, &dock_x, &dock_y);
+            unit->destination_x = (uint8_t)dock_x;
+            unit->destination_y = (uint8_t)dock_y;
+            unit->refinery_index = found;
+            if (!move_unit(world, side, object, world->tick_random)) {
+                unit->animation_frame = 0;
+                unit_set_state(world, object, UNIT_STATE_ENTER_REFINERY);
+            }
+        } else if (unit->steps_left > 0) {
+            move_unit(world, side, object, world->tick_random);
+        } else {
+            unit_set_state(world, object, UNIT_STATE_IDLE);
+        }
     }
-    int dock_x, dock_y;
-    building_dock(world, &refinery->as.building, &dock_x, &dock_y);
-    unit->destination_x = (uint8_t)dock_x;
-    unit->destination_y = (uint8_t)dock_y;
-    if (at_dock(unit, dock_x, dock_y) && unit->steps_left == 0) {
-        unit->animation_frame = 0;
-        unit_set_state(world, object, UNIT_STATE_ENTER_REFINERY);
-        return;
-    }
-    unit_scatter_on_tile(world, side, object, dock_x, dock_y);
-    move_unit(world, side, object, world->tick_random);
     maybe_request_lift(world, side, object);
 }
 
+/* The harvester sits on its refinery's dock: the refinery still exists, is
+   a refinery and the harvester's current tile is the dock. */
+static bool on_refinery_dock(World *world, Side *side, const Unit *unit, GameObject **out_refinery)
+{
+    GameObject *refinery = object_by_index(world, side->index, unit->refinery_index);
+    if (refinery == NULL || refinery->kind != OBJECT_BUILDING
+        || world->data->templates.buildings[refinery->as.building.template_index].kind != REFINERY_KIND) {
+        return false;
+    }
+    int dock_x, dock_y;
+    building_dock(world, &refinery->as.building, &dock_x, &dock_y);
+    if (out_refinery != NULL) *out_refinery = refinery;
+    return unit->tile_x == dock_x && unit->tile_y == dock_y;
+}
+
+/* State 14 (0x481cef): finish the step, leave with an empty load, turn to
+   facing 12 on the dock, then run the EX_HARV frames up, one every six
+   ticks starting at once, and unload at the last but one. */
 static void state_enter_refinery(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
-    GameObject *refinery = object_by_index(world, side->index, unit->refinery_index);
-    int dock_x = -1, dock_y = -1;
-    if (refinery != NULL && refinery->kind == OBJECT_BUILDING) {
-        building_dock(world, &refinery->as.building, &dock_x, &dock_y);
+    if (unit->steps_left > 0) {
+        move_unit(world, side, object, world->tick_random);
+        return;
     }
-    if (unit->cargo == 0 || refinery == NULL || !at_dock(unit, dock_x, dock_y)) {
+    if (unit->cargo == 0 || !on_refinery_dock(world, side, unit, NULL)) {
         unit_set_state(world, object, UNIT_STATE_LEAVE_REFINERY);
         return;
     }
-    if (unit_turn_body(world, unit, REFINERY_DOCK_FACING)) {
+    if (unit_turn_body(world, unit, REFINERY_DOCK_FACING)) return;
+    if (unit->countdown > 0) {
+        unit->countdown--;
         return;
     }
-    if (++unit->countdown < ENTER_FRAME_TICKS) {
-        return;
-    }
-    unit->countdown = 0;
+    unit->countdown = ENTER_FRAME_TICKS;
+    unit->animation_frame++;
     int type = world->data->templates.special_ids[SPECIAL_ID_HARVESTER_EXPLOSION];
     int frames = type != 0xff ? world->data->templates.explosion_frames[type] : 1;
-    if (unit->animation_frame + 1 < frames - 1) {
-        unit->animation_frame++;
-    } else {
-        unit->animation_frame = (uint8_t)(frames > 0 ? frames - 1 : 0);
+    if (unit->animation_frame >= frames - 1) {
         unit_set_state(world, object, UNIT_STATE_UNLOAD);
         unit->countdown = (uint8_t)world->data->vars.harvest_unload_delay;
     }
 }
 
+/* State 15 (0x481e60): after the delay, while the refinery stands and the
+   harvester is on its dock, reload the delay and unload one blob (spice,
+   the harvested total, EX_REF at the refinery's offset); empty or off the
+   dock: leave (the load stays when the refinery went). */
 static void state_unload(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
-    if (unit->cargo == 0) {
+    if (unit->countdown > 0) {
+        unit->countdown--;
+        return;
+    }
+    GameObject *refinery = NULL;
+    if (!on_refinery_dock(world, side, unit, &refinery)) {
         unit_set_state(world, object, UNIT_STATE_LEAVE_REFINERY);
         return;
     }
-    if (unit->countdown > 0) {
-        unit->countdown--;
+    unit->countdown = (uint8_t)world->data->vars.harvest_unload_delay;
+    if (unit->cargo == 0) {
+        unit_set_state(world, object, UNIT_STATE_LEAVE_REFINERY);
         return;
     }
     credits_add_spice(side, world->data->vars.harvest_blob_value);
     side->spice_harvested += world->data->vars.harvest_blob_value;
     unit->cargo--;
-    unit->countdown = (uint8_t)world->data->vars.harvest_unload_delay;
-    GameObject *refinery = object_by_index(world, side->index, unit->refinery_index);
     int type = world->data->templates.special_ids[SPECIAL_ID_REFINERY_SMOKE];
-    if (refinery != NULL && refinery->kind == OBJECT_BUILDING && type != 0xff) {
-        explosion_spawn(world, side->index, type,
-                        refinery->as.building.x + (world->data->vars.refinery_explosion_offset_x << 16),
-                        refinery->as.building.y + (world->data->vars.refinery_explosion_offset_y << 16), 0, 0, 0, 0, 0);
+    if (type != 0xff && refinery != NULL) {
+        const Building *building = &refinery->as.building;
+        explosion_spawn(world, side->index, type, building->x + (world->data->vars.refinery_explosion_offset_x << 16),
+                        building->y + (world->data->vars.refinery_explosion_offset_y << 16), 0, 0, 0, 0, 0);
     }
 }
 
+/* State 16 (0x482035): run the frames back down, one every six ticks;
+   then the spice target becomes the destination (the remembered target is
+   left as it is), or with no spice a free cell next to the harvester; it
+   drives off in either case. */
 static void state_leave_refinery(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
+    if (unit->countdown > 0) {
+        unit->countdown--;
+        return;
+    }
+    unit->countdown = ENTER_FRAME_TICKS;
     if (unit->animation_frame > 0) {
-        if (++unit->countdown >= ENTER_FRAME_TICKS) {
-            unit->countdown = 0;
-            unit->animation_frame--;
-        }
+        unit->animation_frame--;
         return;
     }
     int sx, sy;
-    if (!harvester_find_spice(world, side, unit, &sx, &sy)) {
+    if (harvester_find_spice(world, side, unit, &sx, &sy)) {
+        unit->destination_x = (uint8_t)sx;
+        unit->destination_y = (uint8_t)sy;
+    } else {
         int fx, fy;
-        if (!find_free_neighbour(world, object, side->index, &fx, &fy)) {
-            unit_set_state(world, object, UNIT_STATE_IDLE);
-            return;
+        if (find_free_neighbour(world, object, side->index, &fx, &fy)) {
+            unit->destination_x = (uint8_t)fx;
+            unit->destination_y = (uint8_t)fy;
         }
-        sx = fx;
-        sy = fy;
     }
-    start_drive_to(world, unit, object, sx, sy);
+    unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
 }
 
 static bool state_dying(World *world, Side *side, GameObject *object)
@@ -999,7 +1114,8 @@ static void state_carryall_job(World *world, Side *side, GameObject *object)
 static void maybe_request_lift(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
-    if (unit->steps_left > 0) return;
+    /* 0x481cdd: not mid-step, not with a reserved next tile */
+    if (unit->steps_left > 0 || (unit->flags & UNIT_BLOCK_TO_MARKED)) return;
     int64_t dx = unit->destination_x - unit->tile_x, dy = unit->destination_y - unit->tile_y;
     if (dx * dx + dy * dy > world->data->vars.harvester_drive_distance) {
         transport_request(world, side, object, unit->state);
