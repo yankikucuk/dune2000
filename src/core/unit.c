@@ -1639,11 +1639,34 @@ static void prologue(World *world, Side *side, GameObject *object)
             return;
         }
     }
+    /* smoke of a damaged vehicle (0x480151): none above half hit points;
+       otherwise a puff when ((rand & 1) + tick) & 3 is 0, jittered by
+       (rand & 7) - 4 / (rand & 3) - 2 pixels, and the timer runs down every
+       fourth tick */
     if (!template->infantry && unit->smoke_timer > 0) {
-        unit->smoke_timer--;
-        if ((rng_next(&world->rng) & 7) == 0) {
-            int smoke = world->data->templates.special_ids[59];   /* 0x6cec53 */
-            if (smoke != 0xff) explosion_spawn(world, side->index, smoke, unit->x, unit->y, unit->altitude, 0, 0, 0, 0);
+        if (unit->hit_points > template->hit_points / 2) {
+            unit->smoke_timer = 0;
+        } else {
+            if ((((rng_next(&world->rng) & 1) + world->ticks) & 3) == 0) {
+                int jitter_y = (int)(rng_next(&world->rng) & 3) - 2;
+                int jitter_x = (int)(rng_next(&world->rng) & 7) - 4;
+                int smoke = world->data->templates.special_ids[59];   /* 0x6cec53 */
+                if (smoke != 0xff) {
+                    explosion_spawn(world, side->index, smoke, ((unit->x >> 16) + jitter_x) << 16,
+                                    ((unit->y >> 16) + jitter_y) << 16, unit->altitude, 0, 0, 0, 0);
+                }
+            }
+            if ((world->ticks & 3) == 0) unit->smoke_timer--;
+        }
+    }
+    /* +0x2b (0x480362): reset in the tick a shot is fired, else counted up on
+       the unit's own phase tick ((tick & 7) == (index & 7)); the turret is
+       drawn recoiled while it is 0 */
+    if (!(unit->flags & UNIT_DELIVERY_FLIGHT)) {
+        if (unit->flags & UNIT_FIRED) {
+            unit->ticks_since_shot = 0;
+        } else if ((world->ticks & 7) == (uint32_t)(object->index & 7) && unit->ticks_since_shot < 0xff) {
+            unit->ticks_since_shot++;
         }
     }
     if ((world->ticks & 7) == 0) {
@@ -1654,11 +1677,6 @@ static void prologue(World *world, Side *side, GameObject *object)
         }
         /* delivery carriers reuse +0x2b and +0x2c for their drop wait and slot */
         if (!(unit->flags & UNIT_DELIVERY_FLIGHT)) {
-            if (unit->flags & UNIT_FIRED) {
-                unit->ticks_since_shot = 0;
-            } else if (unit->ticks_since_shot < 0xff) {
-                unit->ticks_since_shot++;
-            }
             if (unit->steps_left == 0) {
                 if (unit->ticks_stationary < 0xff) unit->ticks_stationary++;
             } else {

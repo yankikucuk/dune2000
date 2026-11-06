@@ -113,4 +113,32 @@ void framebuffer_blit_image(Framebuffer *buffer, const ClipRect *clip, const str
 /* Write one pixel of the 8-bit palette in the current mode. */
 void framebuffer_put(Framebuffer *buffer, int x, int y, uint8_t colour);
 
+/* Effect blits of explosions and bullets (spec 4.7); 8-bit sources only.
+   Lighten (0x41b490): each source byte is a level, LIGHTEN[s][d] in 8-bit
+   mode, a saturating add of s to every channel in 16-bit mode. */
+void framebuffer_blit_lighten(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                              const uint8_t *levels, int width, int height, const uint8_t lighten[32][256]);
+/* Additive (0x41cb10): ADDITIVE[s][d], or the saturating channel sum with the source colour. */
+void framebuffer_blit_additive(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
+                               const uint8_t additive[256][256]);
+/* 50 % blend (0x41c250) where the source is not 0: BLEND50[remap[s]][d], or the channel average. */
+void framebuffer_blit_blend(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
+                            const uint8_t blend[256][256], const uint8_t remap[256]);
+/* Own cloaked units (0x41aee0) and foreign ones fading (0x41d530): where the
+   sprite is not 0 the destination is darkened by the shade map's level at
+   that sprite pixel minus `threshold` (0 for the own shimmer). */
+void framebuffer_blit_stealth(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
+                              const struct ResourceImage *shade_map, int threshold, const uint8_t darken[32][256]);
+/* The sprite through a dissolve mask (0x41d010): pixel `s & mask`, 0 skipped,
+   1 the half shadow, otherwise the house-remapped colour. */
+void framebuffer_blit_masked(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
+                             const struct ResourceImage *mask, const uint8_t remap[256], const uint8_t half[256],
+                             const uint16_t *house);
+/* The greyscale copy of a sprite (0x41a810): the flash of a unit or building just targeted. */
+void framebuffer_blit_grey(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
+                           const uint8_t grey[256]);
+/* Ground shadow (0x41c7a0): half brightness wherever the source is not 0. */
+void framebuffer_blit_shadow(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
+                             const uint8_t half[256]);
+
 #endif

@@ -503,6 +503,8 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         return;
     }
     if (kind == OBJECT_UNIT) {
+        /* the target flashes grey for a moment (0x487570: +0x1d = 7) */
+        side_object(&world->sides[side], index)->as.unit.flash_countdown = 7;
         if (interface->selection.unit_count > 0) {
             bool crush = input->alt && world->data->templates.units[side_object(&world->sides[side], index)->as.unit.template_index].infantry;
             if (crush) queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, side, index);
@@ -540,6 +542,7 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         return;
     }
     if (kind == OBJECT_BUILDING) {
+        side_object(&world->sides[side], index)->as.building.flash_countdown = 7;    /* 0x487580: +0x38 = 7 */
         if (interface->selection.unit_count > 0) {
             queue_selection_order(interface, world, ORDER_ATTACK_BUILDING, tile_x, tile_y, side, index);
         } else if (interface->selection.building != NO_OBJECT) {
@@ -772,9 +775,26 @@ static void update_tabs(Interface *interface, World *world)
     interface->upgrade_tab = upgrade;
 }
 
+/* The target flash runs down once per drawn frame (0x411d41 / 0x411d4f). */
+static void count_down_flashes(World *world)
+{
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            Unit *unit = &side_object(side, i)->as.unit;
+            if (unit->flash_countdown > 0) unit->flash_countdown--;
+        }
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+            Building *building = &side_object(side, i)->as.building;
+            if (building->flash_countdown > 0) building->flash_countdown--;
+        }
+    }
+}
+
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
 {
     interface->frame++;
+    count_down_flashes(world);
     update_tabs(interface, world);
     interface->response_count = 0;
     interface->ui_sample_count = 0;

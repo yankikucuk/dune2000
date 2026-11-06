@@ -170,7 +170,9 @@ bool templates_parse(const uint8_t *bytes, size_t size, Templates *out)
     out->building_element_count = read_i32le(bytes + BLOCK_BUILDING_ELEMENT_COUNT);
     out->building_count = bytes[BLOCK_BUILDING_COUNT];
     memcpy(out->special_ids, bytes + BLOCK_SPECIAL_IDS, sizeof out->special_ids);
-    memcpy(out->explosion_default_flags, bytes + BLOCK_EXPLOSION_FLAGS, sizeof out->explosion_default_flags);
+    for (int i = 0; i < 64; i++) {
+        out->explosion_default_flags[i] = read_u32le(bytes + BLOCK_EXPLOSION_FLAGS + i * 4);
+    }
     memcpy(out->building_activity_frames, bytes + BLOCK_ACTIVITY_FRAMES, sizeof out->building_activity_frames);
     memcpy(out->building_buildup_frames, bytes + BLOCK_BUILDUP_FRAMES, sizeof out->building_buildup_frames);
     out->building_type_name_count = bytes[BLOCK_BUILDING_TYPE_COUNT];

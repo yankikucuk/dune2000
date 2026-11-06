@@ -58,6 +58,8 @@ typedef struct Options {
     const char *dump_page;            /* with --dump: draw this menu page instead of the map */
     int dump_mouse_x, dump_mouse_y;   /* with --dump: the pointer rests here (tooltips), -1 none */
     bool dump_select;                 /* with --dump: select the player's units and first building */
+    int dump_ticks;                   /* with --dump: model ticks to run first */
+    bool dump_battle;                 /* with --dump: centre the view on the busiest explosion area */
     int depth;                        /* --depth 8 | 16: the starting colour depth (gGameBitsPerPixel), 16 by default */
     bool self_test;
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
@@ -69,7 +71,7 @@ static void print_usage(void)
             "usage: dune2000 --data <Data directory> [--map 2PLAY1 | --map path/to/file.MAP]\n"
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
-            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select]] [--depth 8|16]\n"
+            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]] [--depth 8|16]\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
@@ -117,6 +119,10 @@ static bool parse_options(int argc, char **argv, Options *options)
             if (options->depth != 8 && options->depth != 16) return false;
         } else if (strcmp(argv[i], "--dump-mouse") == 0 && has_value) {
             if (sscanf(argv[++i], "%d,%d", &options->dump_mouse_x, &options->dump_mouse_y) != 2) return false;
+        } else if (strcmp(argv[i], "--dump-ticks") == 0 && has_value) {
+            options->dump_ticks = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--dump-battle") == 0) {
+            options->dump_battle = true;
         } else if (strcmp(argv[i], "--dump-select") == 0) {
             options->dump_select = true;
         } else if (strcmp(argv[i], "--dump-page") == 0 && has_value) {
@@ -531,7 +537,15 @@ static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cu
     framebuffer_clear(buffer, 0);
     map_view_draw_tiles(buffer, view, &session->world.map, tiles, true);
     map_view_draw_buildings(buffer, view, &session->world, sprites, &session->data.sprite_index, &session->shade);
-    map_view_draw_units(buffer, view, &session->world, sprites, &session->data.sprite_index, &session->shade);
+    /* BlitVehicles order (0x410600 .. 0x411d8e): ground units, low explosions,
+       aircraft, high explosions; then the bullets (0x40f850) */
+    const SpriteIndex *sprite_index = &session->data.sprite_index;
+    map_view_draw_units(buffer, view, &session->world, sprites, sprite_index, &session->shade, 0);
+    map_view_draw_explosions(buffer, view, &session->world, sprites, sprite_index, &session->shade, false);
+    map_view_draw_units(buffer, view, &session->world, sprites, sprite_index, &session->shade, 1);
+    map_view_draw_explosions(buffer, view, &session->world, sprites, sprite_index, &session->shade, true);
+    map_view_draw_units(buffer, view, &session->world, sprites, sprite_index, &session->shade, 2);
+    map_view_draw_bullets(buffer, view, &session->world, sprites, sprite_index, &session->shade);
     hud_draw_selection(buffer, &session->interface, &session->world, &session->data);
     hud_draw_overlays(buffer, &session->interface, &session->world, &session->data);
     map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
@@ -581,6 +595,31 @@ static int run_dump(Session *session, const char *path)
         framebuffer_clear(frame, 0);
         menu_draw(menu, frame);
     } else {
+        for (int t = 0; t < session->options->dump_ticks; t++) world_tick(&session->world);
+        if (session->options->dump_battle) {
+            int explosions = 0, bullets = 0;
+            for (int s = 0; s < SIDE_COUNT; s++) {
+                explosions += session->world.sides[s].lists[OBJECT_EXPLOSION].count;
+                bullets += session->world.sides[s].lists[OBJECT_BULLET].count;
+            }
+            fprintf(stderr, "dump: %d explosions, %d bullets\n", explosions, bullets);
+            /* centre the view on the first explosion over explored ground */
+            bool centred = false;
+            for (int s = 0; s < SIDE_COUNT && !centred; s++) {
+                const Side *side = &session->world.sides[s];
+                for (uint16_t i = side_first(side, OBJECT_EXPLOSION); i != NO_OBJECT && !centred;
+                     i = side_object_const(side, i)->next) {
+                    const Explosion *explosion = &side_object_const(side, i)->as.explosion;
+                    int tile_x = (explosion->x >> 16) / TILE_PIXELS, tile_y = (explosion->y >> 16) / TILE_PIXELS;
+                    if (!map_contains(&session->world.map, tile_x, tile_y)) continue;
+                    if (!shroud_is_revealed(&session->world.map.cells[tile_y * session->world.map.width + tile_x])) continue;
+                    session->interface.view.scroll_x = (explosion->x >> 16) - VIEW_WIDTH / 2;
+                    session->interface.view.scroll_y = (explosion->y >> 16) - VIEW_HEIGHT / 2;
+                    map_view_clamp(&session->interface.view, &session->world.map);
+                    centred = true;
+                }
+            }
+        }
         if (session->options->dump_select) {
             /* every unit of the player and the first building, to check the selection boxes */
             const Side *side = &session->world.sides[session->world.local_side];

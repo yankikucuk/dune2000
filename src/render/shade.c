@@ -21,6 +21,25 @@ void shade_tables_build(ShadeTables *tables, const Palette *palette)
                                                                  blue + (63 - blue) * level / SHADE_LEVELS, 0, SEARCH_LIMIT);
         }
         tables->half[c] = palette_nearest_in_range(palette, red / 2, green / 2, blue / 2, 0, SEARCH_LIMIT);
+        int grey = (red + green + blue) / 3 + 3;
+        if (grey > 63) grey = 63;
+        tables->grey[c] = palette_nearest_in_range(palette, grey, grey, grey, 0, SEARCH_LIMIT);
+    }
+    /* the 50 % blend and the additive tables (PALETTE.RES +0x4000 / +0x14000) */
+    for (int a = 0; a < 256; a++) {
+        int ra = palette->red[a] >> 2, ga = palette->green[a] >> 2, ba = palette->blue[a] >> 2;
+        for (int b = a; b < 256; b++) {
+            int rb = palette->red[b] >> 2, gb = palette->green[b] >> 2, bb = palette->blue[b] >> 2;
+            uint8_t mixed = palette_nearest_in_range(palette, (ra + rb) / 2, (ga + gb) / 2, (ba + bb) / 2, 0, SEARCH_LIMIT);
+            tables->blend[a][b] = tables->blend[b][a] = mixed;
+            int r = ra + rb > 63 ? 63 : ra + rb, g = ga + gb > 63 ? 63 : ga + gb, bl = ba + bb > 63 ? 63 : ba + bb;
+            uint8_t sum = palette_nearest_in_range(palette, r, g, bl, 0, SEARCH_LIMIT);
+            tables->additive[a][b] = tables->additive[b][a] = sum;
+        }
+    }
+    for (int c = 0; c < 256; c++) {
+        tables->blend[0][c] = (uint8_t)c;
+        tables->blend[c][0] = (uint8_t)c;
     }
     /* the sprites keep their house pixels at 240..255; each side colour owns the
        palette block 128 + colour * 16 (0x44ace0 fills it from COLOURS.BIN) */

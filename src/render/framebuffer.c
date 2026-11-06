@@ -290,3 +290,184 @@ void framebuffer_blit_image(Framebuffer *buffer, const ClipRect *clip, const Res
     }
     framebuffer_blit_transparent(buffer, clip, x, y, image->pixels, image->width, image->height);
 }
+
+/* ---- effect blits of explosions and bullets (spec 4.7, the shade family) ---- */
+
+/* The 5:5:5 colour an 8-bit source pixel stands for in 16-bit mode: the
+   image's own palette (DATA.R16), else the shown palette. */
+static inline uint16_t source_colour15(const Framebuffer *buffer, const ResourceImage *image, uint8_t index)
+{
+    return image->palette != NULL ? (uint16_t)(image->palette[index] & 0x7fff) : buffer->lut[index];
+}
+
+static inline uint16_t add15(uint16_t a, uint16_t b)
+{
+    int red = ((a >> 10) & 31) + ((b >> 10) & 31), green = ((a >> 5) & 31) + ((b >> 5) & 31), blue = (a & 31) + (b & 31);
+    return (uint16_t)(((red > 31 ? 31 : red) << 10) | ((green > 31 ? 31 : green) << 5) | (blue > 31 ? 31 : blue));
+}
+
+static inline uint16_t average15(uint16_t a, uint16_t b)
+{
+    int red = (((a >> 10) & 31) + ((b >> 10) & 31)) / 2, green = (((a >> 5) & 31) + ((b >> 5) & 31)) / 2;
+    int blue = ((a & 31) + (b & 31)) / 2;
+    return (uint16_t)((red << 10) | (green << 5) | blue);
+}
+
+void framebuffer_blit_lighten(Framebuffer *buffer, const ClipRect *clip, int x, int y,
+                              const uint8_t *levels, int width, int height, const uint8_t lighten[32][256])
+{
+    int source_left, source_top, visible_width, visible_height;
+    if (!clip_blit(clip, &x, &y, width, height, &source_left, &source_top, &visible_width, &visible_height)) return;
+    for (int row = 0; row < visible_height; row++) {
+        const uint8_t *source = levels + (source_top + row) * width + source_left;
+        int offset = (y + row) * SCREEN_WIDTH + x;
+        for (int column = 0; column < visible_width; column++, offset++) {
+            int level = source[column] & 31;
+            if (buffer->true_colour) {
+                buffer->rgb[offset] = add15(buffer->rgb[offset], (uint16_t)((level << 10) | (level << 5) | level));
+            } else {
+                buffer->pixels[offset] = lighten[level][buffer->pixels[offset]];
+            }
+        }
+    }
+}
+
+void framebuffer_blit_additive(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y,
+                               const uint8_t additive[256][256])
+{
+    if (image == NULL || image->pixels == NULL || image->depth != 8) return;
+    int source_left, source_top, visible_width, visible_height;
+    if (!clip_blit(clip, &x, &y, image->width, image->height, &source_left, &source_top, &visible_width, &visible_height)) return;
+    for (int row = 0; row < visible_height; row++) {
+        const uint8_t *source = image->pixels + (source_top + row) * image->width + source_left;
+        int offset = (y + row) * SCREEN_WIDTH + x;
+        for (int column = 0; column < visible_width; column++, offset++) {
+            uint8_t value = source[column];
+            if (buffer->true_colour) {
+                buffer->rgb[offset] = add15(buffer->rgb[offset], source_colour15(buffer, image, value));
+            } else {
+                buffer->pixels[offset] = additive[value][buffer->pixels[offset]];
+            }
+        }
+    }
+}
+
+void framebuffer_blit_blend(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y,
+                            const uint8_t blend[256][256], const uint8_t remap[256])
+{
+    if (image == NULL || image->pixels == NULL || image->depth != 8) return;
+    int source_left, source_top, visible_width, visible_height;
+    if (!clip_blit(clip, &x, &y, image->width, image->height, &source_left, &source_top, &visible_width, &visible_height)) return;
+    for (int row = 0; row < visible_height; row++) {
+        const uint8_t *source = image->pixels + (source_top + row) * image->width + source_left;
+        int offset = (y + row) * SCREEN_WIDTH + x;
+        for (int column = 0; column < visible_width; column++, offset++) {
+            uint8_t value = source[column];
+            if (value == 0) continue;
+            if (buffer->true_colour) {
+                buffer->rgb[offset] = average15(buffer->rgb[offset], source_colour15(buffer, image, value));
+            } else {
+                buffer->pixels[offset] = blend[remap != NULL ? remap[value] : value][buffer->pixels[offset]];
+            }
+        }
+    }
+}
+
+void framebuffer_blit_shadow(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y,
+                             const uint8_t half[256])
+{
+    if (image == NULL || image->pixels == NULL || image->depth != 8) return;
+    int source_left, source_top, visible_width, visible_height;
+    if (!clip_blit(clip, &x, &y, image->width, image->height, &source_left, &source_top, &visible_width, &visible_height)) return;
+    for (int row = 0; row < visible_height; row++) {
+        const uint8_t *source = image->pixels + (source_top + row) * image->width + source_left;
+        int offset = (y + row) * SCREEN_WIDTH + x;
+        for (int column = 0; column < visible_width; column++, offset++) {
+            if (source[column] == 0) continue;
+            if (buffer->true_colour) buffer->rgb[offset] = half15(buffer->rgb[offset]);
+            else buffer->pixels[offset] = half[buffer->pixels[offset]];
+        }
+    }
+}
+
+/* ---- cloaking draw modes (0x41aee0, 0x41d530, 0x41d010) ---- */
+
+void framebuffer_blit_stealth(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y,
+                              const ResourceImage *shade_map, int threshold, const uint8_t darken[32][256])
+{
+    if (image == NULL || image->pixels == NULL || image->depth != 8 || shade_map == NULL || shade_map->pixels == NULL) return;
+    int source_left, source_top, visible_width, visible_height;
+    if (!clip_blit(clip, &x, &y, image->width, image->height, &source_left, &source_top, &visible_width, &visible_height)) return;
+    for (int row = 0; row < visible_height; row++) {
+        int image_row = source_top + row;
+        const uint8_t *source = image->pixels + image_row * image->width + source_left;
+        int offset = (y + row) * SCREEN_WIDTH + x;
+        for (int column = 0; column < visible_width; column++, offset++) {
+            uint8_t value = source[column];
+            if (value == 0) continue;
+            int image_column = source_left + column;
+            int level = 0;
+            if (image_row < shade_map->height && image_column < shade_map->width) {
+                level = shade_map->pixels[image_row * shade_map->width + image_column] - threshold;
+            }
+            if (value == 1) level = 1;    /* the sprite's shadow pixels darken by one step */
+            if (level < 0) level = 0;
+            level &= 31;
+            if (buffer->true_colour) buffer->rgb[offset] = darken15(buffer->rgb[offset], level);
+            else buffer->pixels[offset] = darken[level][buffer->pixels[offset]];
+        }
+    }
+}
+
+void framebuffer_blit_masked(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y,
+                             const ResourceImage *mask, const uint8_t remap[256], const uint8_t half[256],
+                             const uint16_t *house)
+{
+    if (image == NULL || image->pixels == NULL || image->depth != 8 || mask == NULL || mask->pixels == NULL) return;
+    int source_left, source_top, visible_width, visible_height;
+    if (!clip_blit(clip, &x, &y, image->width, image->height, &source_left, &source_top, &visible_width, &visible_height)) return;
+    for (int row = 0; row < visible_height; row++) {
+        int image_row = source_top + row;
+        const uint8_t *source = image->pixels + image_row * image->width + source_left;
+        int offset = (y + row) * SCREEN_WIDTH + x;
+        for (int column = 0; column < visible_width; column++, offset++) {
+            int image_column = source_left + column;
+            uint8_t gate = 0;
+            if (image_row < mask->height && image_column < mask->width) gate = mask->pixels[image_row * mask->width + image_column];
+            uint8_t value = source[column] & gate;
+            if (value == 0) continue;
+            if (buffer->true_colour) {
+                if (value == 1) buffer->rgb[offset] = half15(buffer->rgb[offset]);
+                else if (house != NULL && value >= 240) buffer->rgb[offset] = house[value - 240] & 0x7fff;
+                else buffer->rgb[offset] = source_colour15(buffer, image, value);
+            } else {
+                buffer->pixels[offset] = value == 1 ? half[buffer->pixels[offset]] : remap[value];
+            }
+        }
+    }
+}
+
+void framebuffer_blit_grey(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y,
+                           const uint8_t grey[256])
+{
+    if (image == NULL || image->pixels == NULL || image->depth != 8) return;
+    int source_left, source_top, visible_width, visible_height;
+    if (!clip_blit(clip, &x, &y, image->width, image->height, &source_left, &source_top, &visible_width, &visible_height)) return;
+    for (int row = 0; row < visible_height; row++) {
+        const uint8_t *source = image->pixels + (source_top + row) * image->width + source_left;
+        int offset = (y + row) * SCREEN_WIDTH + x;
+        for (int column = 0; column < visible_width; column++, offset++) {
+            uint8_t value = source[column];
+            if (value == 0) continue;
+            if (buffer->true_colour) {
+                /* 0x41a810: g = (R + G + B) / 3 + 3 in every channel */
+                uint16_t colour = source_colour15(buffer, image, value);
+                int g = (((colour >> 10) & 31) + ((colour >> 5) & 31) + (colour & 31)) / 3 + 3;
+                if (g > 31) g = 31;
+                buffer->rgb[offset] = (uint16_t)((g << 10) | (g << 5) | g);
+            } else {
+                buffer->pixels[offset] = grey[value];
+            }
+        }
+    }
+}

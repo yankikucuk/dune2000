@@ -149,6 +149,7 @@ typedef struct Building {
     uint8_t selected;             /* +0x35 */
     uint8_t turret_turn_countdown;/* +0x36 */
     uint8_t reload_countdown;     /* +0x37 */
+    uint8_t flash_countdown;      /* +0x38: grey while & 2, set to 7 when targeted (0x487580) */
     uint8_t death_countdown;      /* +0x3b */
     uint8_t target_side;          /* +0x3c */
     uint8_t smoke_timer;          /* +0x3d */

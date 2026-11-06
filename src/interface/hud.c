@@ -225,10 +225,19 @@ void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const W
                 /* the primary marker (num1, 0x411738) */
                 blit_plain(buffer, data, index->digit[1], left + 2, top - top_right->height + SELECTION_HEIGHT[class] - 4);
             }
-            if (building->flags & BUILDING_REPAIR_ON && (world->ticks & 32)) {
-                int cx = left + template->width_px / 2, cy = top + template->height_px / 2;
-                blit_sprite(buffer, &VIEW_CLIP, data, index->spanner, cx, cy);
+            /* refinery and silo fill (0x4117a1): 15 or 7 blobs 3 pixels apart
+               below the box, full ones first, n = spice * 16 / capacity
+               (refinery) or * 8 (silo), at most 15 / 7 */
+            int total = template->kind == BUILDING_KIND_REFINERY ? 16 : template->kind == BUILDING_KIND_SILO ? 8 : 0;
+            if (total > 0 && side->spice_capacity > 0) {
+                int full = (int)((int64_t)side->spice * total / side->spice_capacity);
+                if (full > total - 1) full = total - 1;
+                for (int blob = 0; blob < total - 1; blob++) {
+                    blit_plain(buffer, data, blob < full ? index->blob[1] : index->blob[0], left - 1 + 3 * (blob + 1),
+                               top + SELECTION_HEIGHT[class] - 1);
+                }
             }
+            /* the repair spanner is drawn by the map pass on every repairing building */
         }
     }
 }

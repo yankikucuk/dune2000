@@ -22,10 +22,9 @@ void map_view_clamp(MapView *view, const Map *map);
 void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *map,
                          const Resource *tileset, bool draw_shroud);
 
-/* Draw the shroud edges over the view (spec 6.10): a cell with shape 2..15
-   receives the Shroud2 tile of its variant row and shape column through
-   the darkening shade blit; fully hidden cells were skipped by the tile
-   pass and stay black. */
+/* Draw the shroud over the view (0x40b850): fully hidden cells (shape 1)
+   get an opaque copy of their Shroud2 cell, shapes 2..15 the edge cell
+   through the darkening shade blit. */
 void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *map,
                           const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
 
@@ -34,9 +33,22 @@ void map_view_draw_shroud(Framebuffer *buffer, const MapView *view, const Map *m
 void map_view_draw_buildings(Framebuffer *buffer, const MapView *view, const World *world,
                              const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
 
-/* Draw the ground and air units of every side (BlitVehicles 0x410600):
-   body sprite by element, animation row and facing frame, then the turret. */
+/* Draw one unit layer of every side (BlitVehicles 0x410600, air pass
+   0x411da0): 0 the ground units, 1 the aircraft shadows, carried units and
+   aircraft below 20 px, 2 the aircraft from 20 px up. Body sprite by
+   element, animation row and facing frame, then the turret (recoiled in
+   the tick of a shot); cloaked and flashing units take their draw modes;
+   harvesters at a refinery show the EX_HARV frame. */
 void map_view_draw_units(Framebuffer *buffer, const MapView *view, const World *world,
-                         const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
+                         const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade, int layer);
+
+/* Draw the explosions (0x40fad0) below 20 px of height (high_layer false,
+   before the aircraft) or from 20 px up (after them), with their draw flags. */
+void map_view_draw_explosions(Framebuffer *buffer, const MapView *view, const World *world,
+                              const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade, bool high_layer);
+
+/* Draw the bullets in flight (0x40f850): ground shadow, then the sprite at its height. */
+void map_view_draw_bullets(Framebuffer *buffer, const MapView *view, const World *world,
+                           const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade);
 
 #endif

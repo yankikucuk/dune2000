@@ -151,7 +151,7 @@ typedef struct Templates {
     int32_t bullet_facing_frames[MAX_BULLET_TEMPLATES]; /* block 13 */
     int32_t building_element_images[120];            /* block 16 */
     uint8_t special_ids[86];                         /* block 24 */
-    uint8_t explosion_default_flags[256];            /* block 25 */
+    uint32_t explosion_default_flags[64];            /* block 25: i32 per explosion type (0x6de290, read as dwords at 0x43e8a6) */
     uint8_t building_activity_frames[100];           /* block 26 */
     uint8_t building_buildup_frames[100];            /* block 27 */
     char unit_type_names[MAX_UNIT_TEMPLATES][NAME_FIELD];        /* block 22 */
