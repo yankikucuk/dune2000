@@ -73,8 +73,8 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Map set-up
 
-- **awaiting decision — duplicate sandworms in skirmish (original defect,
-  reproduced).** The skirmish set-up adds the map's sandworms after each
+- **decided 2026-11-06: keep as original for now — duplicate sandworms
+  in skirmish (original defect, reproduced).** The skirmish set-up adds the map's sandworms after each
   player's units while a worm count, kept across the players, stays within
   the worms option (`0x4530b4`). With more worms allowed than the map
   holds, the next player's pass adds the first worms again on the same
