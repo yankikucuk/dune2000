@@ -6,6 +6,7 @@
 #include "data/templates.h"
 
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #define PLACEMENT_RADIUS 6
@@ -47,26 +48,33 @@ static bool free_square_near(World *world, int centre_x, int centre_y, int radiu
     return false;
 }
 
-/* Players take flags farthest from the flags already taken (0x452e43..0x452ee6). */
-static void assign_flags(const World *world, int players, int chosen[])
+/* 0x452ded..0x452f15: the first player (the local side) takes a random
+   flag (rand() % flag count); every later player takes the free flag
+   whose nearest taken flag is farthest away, the distance being the
+   square root truncated to an integer, the first flag winning a tie. */
+static void assign_flags(World *world, int players, int chosen[])
 {
     bool used[MAX_FLAGS] = {false};
     for (int p = 0; p < players; p++) {
         int best = -1;
-        long best_distance = -1;
-        for (int f = 0; f < world->flag_count; f++) {
-            if (used[f]) continue;
-            long nearest = -1;
-            for (int q = 0; q < p; q++) {
-                long dx = world->flag_x[f] - world->flag_x[chosen[q]];
-                long dy = world->flag_y[f] - world->flag_y[chosen[q]];
-                long distance = dx * dx + dy * dy;
-                if (nearest < 0 || distance < nearest) nearest = distance;
-            }
-            if (p == 0) nearest = 0;
-            if (best < 0 || nearest > best_distance) {
-                best = f;
-                best_distance = nearest;
+        if (p == 0) {
+            if (world->flag_count > 0) best = rng_next(&world->rng) % world->flag_count;
+        } else {
+            long best_distance = 0;
+            for (int f = 0; f < world->flag_count; f++) {
+                if (used[f]) continue;
+                long nearest = 0xfffff;
+                for (int q = 0; q < world->flag_count; q++) {
+                    if (!used[q]) continue;
+                    long dx = world->flag_x[f] - world->flag_x[q];
+                    long dy = world->flag_y[f] - world->flag_y[q];
+                    long distance = (long)sqrt((double)(dx * dx + dy * dy));
+                    if (distance < nearest) nearest = distance;
+                }
+                if (nearest > best_distance) {
+                    best = f;
+                    best_distance = nearest;
+                }
             }
         }
         chosen[p] = best;
