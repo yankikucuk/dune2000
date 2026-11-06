@@ -117,7 +117,7 @@ int combat_best_bullet(World *world, int primary, int secondary, int64_t distanc
         const ArmourTable *armour_table = &world->data->armour;
         int64_t value_primary = (int64_t)armour_table->percent[templates->bullets[primary].warhead][armour] * templates->bullets[primary].damage;
         int64_t value_secondary = (int64_t)armour_table->percent[templates->bullets[secondary].warhead][armour] * templates->bullets[secondary].damage;
-        return value_primary >= value_secondary ? primary : secondary;
+        return value_primary > value_secondary ? primary : secondary;    /* a tie goes to the secondary (0x486df1) */
     }
     return long_weapon;
 }
@@ -136,18 +136,20 @@ static GameObject *unit_on_tile(World *world, int side, int x, int y)
     return NULL;
 }
 
-/* Square spiral around a tile (tables 0x4e710c..): the callback returns true to stop. */
+/* Square spiral around a tile (tables 0x4e710c..), as in EnemyUnitInRange
+   (0x4a15ca): each cell is reached by a step before it is examined, so the
+   centre tile is never visited; `legs` legs are walked, two of each length
+   1, 2, ... The callback returns true to stop. */
 typedef bool (*SpiralVisitor)(World *world, int x, int y, void *context);
 
-static bool spiral_search(World *world, int centre_x, int centre_y, int rings, SpiralVisitor visit, void *context)
+static bool spiral_search(World *world, int centre_x, int centre_y, int legs, SpiralVisitor visit, void *context)
 {
     static const int DX[4] = {-1, 0, 1, 0};
     static const int DY[4] = {0, 1, 0, -1};
     static const int LEG_GROWTH[4] = {0, 1, 0, 1};
     int x = centre_x, y = centre_y;
-    if (visit(world, x, y, context)) return true;
     int leg = 1, direction = 0;
-    for (int ring = 0; ring < rings; ring++) {
+    for (int walked = 0; walked < legs; walked++) {
         for (int step = 0; step < leg; step++) {
             x += DX[direction];
             y += DY[direction];
@@ -177,7 +179,9 @@ static bool visit_ground_unit(World *world, int x, int y, void *context)
     if (world->diplomacy[search->side][occupant] != 1) return false;
     GameObject *object = unit_on_tile(world, occupant, x, y);
     if (object == NULL || object->as.unit.state == UNIT_STATE_DYING) return false;
-    if (unit_is_hidden(&object->as.unit)) return false;
+    /* 0x4a1f8e: only a fully cloaked unit (bit 2) is skipped; one that is
+       fading in can be targeted */
+    if (object->as.unit.flags & UNIT_HIDDEN) return false;
     int px = x * TILE_PIXELS + 16, py = y * TILE_PIXELS + 16;
     if (!combat_in_range(search->x, search->y, px, py, search->range)) return false;
     search->out->x = object->as.unit.x >> 16;
@@ -224,15 +228,16 @@ bool combat_find_enemy_unit(World *world, int side, int x, int y, int range, int
         int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
         search.range = r1 > r2 ? r1 : r2;
     }
-    int rings = (2 * search.range / TILE_PIXELS + 2) * 2;
-    if (spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, rings, visit_ground_unit, &search)) return true;
+    /* the walk stops once the leg length reaches 2r / 32 + 2 (0x4a16f9) */
+    int legs = (2 * search.range / TILE_PIXELS + 1) * 2;
+    if (spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, legs, visit_ground_unit, &search)) return true;
     if (!include_air) return false;
     bool aa1 = weapon_anti_air(world, primary), aa2 = weapon_anti_air(world, secondary);
     if (!aa1 && !aa2) return false;
     int r1 = aa1 ? weapon_range(world, primary) : 0, r2 = aa2 ? weapon_range(world, secondary) : 0;
     search.range = r1 > r2 ? r1 : r2;
-    rings = (2 * search.range / TILE_PIXELS + 2) * 2;
-    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, rings, visit_air_unit, &search);
+    legs = (2 * search.range / TILE_PIXELS + 1) * 2;
+    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, legs, visit_air_unit, &search);
 }
 
 static bool visit_building(World *world, int x, int y, void *context)
@@ -264,8 +269,8 @@ bool combat_find_enemy_building(World *world, int side, int x, int y, int range,
         int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
         search.range = r1 > r2 ? r1 : r2;
     }
-    int rings = (2 * search.range / TILE_PIXELS + 2) * 2;
-    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, rings, visit_building, &search);
+    int legs = (2 * search.range / TILE_PIXELS + 1) * 2;
+    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, legs, visit_building, &search);
 }
 
 #define SPECIAL_ID_WHITEN 58             /* 0x6cec52: EX_WHITEN1 */
@@ -347,9 +352,11 @@ void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int 
         }
         return;
     }
-    if (unit_is_hidden(unit) && unit->cloak_timer == 0) {
-        unit->flags &= ~(uint32_t)UNIT_HIDDEN;      /* decloak to fire (0x487800), not while a transition runs */
-        unit->cloak_timer = CLOAK_TRANSITION;
+    if (unit_is_hidden(unit)) {
+        /* 0x47df9e: a hidden or still fading unit does not fire; it starts
+           to decloak (0x487800, only once no transition runs) and shoots
+           when the fade is nearly over */
+        unit_decloak(unit);
         return;
     }
     /* the flash at the unit's centre along the body (or turret) facing, the
@@ -708,6 +715,14 @@ void combat_damage_tiles(World *world, int x, int y, int32_t height, int bullet_
 
 /* ---- cloaking ---- */
 
+void unit_decloak(Unit *unit)
+{
+    if ((unit->flags & UNIT_HIDDEN) && unit->cloak_timer == 0) {
+        unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+        unit->cloak_timer = CLOAK_TRANSITION;
+    }
+}
+
 bool unit_is_hidden(const Unit *unit)
 {
     if (!(unit->flags & UNIT_CAN_CLOAK)) return false;
@@ -715,25 +730,28 @@ bool unit_is_hidden(const Unit *unit)
     return unit->cloak_timer > 1;
 }
 
-/* 0x487990: a hostile unit or armed building within the 3 x 3 neighbourhood. */
+/* 0x487990: whether another side's infantry, or an armed wall / turret
+   cell (terrain bit 10 with a building whose template has a weapon),
+   stands in the 3 x 3 box around (x, y). Vehicles do not count and
+   diplomacy is not consulted; the box is clipped to [0, width - 1) and
+   [0, height - 1), so the last column and row are never scanned. */
 static bool enemy_nearby(World *world, int x, int y, int side)
 {
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            int cx = x + dx, cy = y + dy;
-            if (!map_contains(&world->map, cx, cy)) continue;
+    int first_x = x - 1 > 0 ? x - 1 : 0;
+    int first_y = y - 1 > 0 ? y - 1 : 0;
+    int end_x = x + 2 < world->map.width - 1 ? x + 2 : world->map.width - 1;
+    int end_y = y + 2 < world->map.height - 1 ? y + 2 : world->map.height - 1;
+    for (int cy = first_y; cy < end_y; cy++) {
+        for (int cx = first_x; cx < end_x; cx++) {
             const MapCell *cell = map_cell(&world->map, cx, cy);
-            int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
-            if (occupant == side) continue;
+            if ((int)(cell->flags & CELL_OCCUPANT_SIDE_MASK) == side) continue;
             if (cell->flags & INFANTRY_SLOT_MASK) return true;
-            if (cell->flags & CELL_VEHICLE_OR_BUILDING) {
-                if (!(cell->flags & CELL_BUILDING)) return true;
-                int owner;
-                GameObject *building = building_on_cell(world, cx, cy, &owner);
-                if (building != NULL
-                    && templates_of(world)->buildings[building->as.building.template_index].primary_weapon != NO_WEAPON) {
-                    return true;
-                }
+            if (!(cell->flags & CELL_WALL_ORIGIN)) continue;
+            int owner;
+            GameObject *building = building_on_cell(world, cx, cy, &owner);
+            if (building != NULL
+                && templates_of(world)->buildings[building->as.building.template_index].primary_weapon != NO_WEAPON) {
+                return true;
             }
         }
     }

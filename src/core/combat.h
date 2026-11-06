@@ -66,6 +66,10 @@ void unit_kill_body(struct World *world, int side, uint16_t index, int killer_si
 void unit_cloak_tick(struct World *world, int side, Unit *unit, int x, int y);
 bool unit_is_hidden(const Unit *unit);
 
+/** 0x487800: a fully cloaked unit with no transition running starts to
+    show itself (bit 2 cleared, 22-tick fade); anything else is left alone. */
+void unit_decloak(Unit *unit);
+
 /* 0x487ab0: a neutral side that is attacked becomes hostile. */
 void combat_neutral_becomes_hostile(struct World *world, int victim_side, int attacker_side);
 

@@ -257,7 +257,14 @@ static void test_crush_and_cloak(void)
     EXPECT(unit->flags & UNIT_CAN_CLOAK);
     run(world, 60);
     EXPECT(unit_is_hidden(unit));
-    unit_spawn(world, 0, INFANTRY, 13, 12, 13, 12, 0, 0);     /* an enemy next door */
+    /* an enemy vehicle next door neither uncovers it (0x487990 counts
+       infantry and armed turret cells only) nor draws its fire: a hidden
+       unit never opens fire on its own (0x4806b2) */
+    uint16_t neighbour = unit_spawn(world, 0, TANK, 11, 12, 11, 12, 0, 0);
+    const Unit *vehicle = &side_object(&world->sides[0], neighbour)->as.unit;
+    run(world, 60);
+    EXPECT((unit->flags & UNIT_HIDDEN) && vehicle->hit_points == data->templates.units[TANK].hit_points);
+    unit_spawn(world, 0, INFANTRY, 13, 12, 13, 12, 0, 0);     /* an enemy soldier next door */
     run(world, 30);
     EXPECT(!(unit->flags & UNIT_HIDDEN));
     free(world);

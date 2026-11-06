@@ -1,5 +1,6 @@
 #include "core/movement.h"
 #include "core/building.h"
+#include "core/combat.h"
 #include "core/specials.h"
 #include "core/unit.h"
 #include "core/world.h"
@@ -923,6 +924,14 @@ bool move_unit(World *world, Side *side, GameObject *object, int random_word)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
+    /* 0x47c713: a unit waiting for its route (+0x78) fires back on its
+       phase tick or at its target, unless it is hidden or fading, attacking
+       a tile on its route (state 10) or a sandworm */
+    if (unit->steps_left == 0 && unit->route_wait != 0
+        && ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT)
+        && !unit_is_hidden(unit) && unit->state != STATE_ATTACK_TILE_ON_ROUTE && template->special_kind != KIND_SANDWORM) {
+        unit_guard_fire(world, side, object);
+    }
     if (unit->steps_left == 0) {
         if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y) {
             if (unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) {

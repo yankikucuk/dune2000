@@ -320,12 +320,13 @@ void transport_wait_for_lift(World *world, Side *side, GameObject *object)
             found = true;
         }
     }
-    if (!found) {
-        unit_set_state(world, object, UNIT_STATE_IDLE);
-        return;
-    }
+    /* 0x4823a4: without its request the unit falls back to idle but still
+       runs the rest of the tick. A waiting unit shows itself (0x487800)
+       and, like an idle one, guards only when not hidden or fading. */
+    if (!found) unit_set_state(world, object, UNIT_STATE_IDLE);
     unit->ticks_stationary = 0;
-    if ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT) {
-        unit_guard_fire(world, side, object);
-    }
+    if (unit_is_hidden(unit)) unit_decloak(unit);
+    if ((world->ticks & 7) != (uint32_t)(object->index & 7) && unit->target_index == NO_OBJECT) return;
+    if (unit_is_hidden(unit)) return;
+    unit_guard_fire(world, side, object);
 }

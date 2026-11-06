@@ -770,7 +770,10 @@ bool building_update(World *world, Side *side, GameObject *object)
     if (building->target_index != NO_OBJECT) {
         GameObject *target = building->target_side < SIDE_COUNT ? side_object(&world->sides[building->target_side], building->target_index) : NULL;
         bool gone = target == NULL || target->kind == OBJECT_FREE
-                 || (target->kind == OBJECT_UNIT && (target->as.unit.state == UNIT_STATE_DYING || unit_is_hidden(&target->as.unit)))
+                 /* 0x483c03: a cloaked or undrawn unit, or one riding a carryall */
+                 || (target->kind == OBJECT_UNIT && (target->as.unit.state == UNIT_STATE_DYING
+                     || (target->as.unit.flags & (UNIT_NOT_DRAWN | UNIT_HIDDEN))
+                     || ((target->as.unit.flags & UNIT_CARRIED) && !(target->as.unit.flags & UNIT_AIR))))
                  || (target->kind == OBJECT_BUILDING && target->as.building.state == BUILDING_STATE_DYING);
         if (gone) {
             building->target_index = NO_OBJECT;

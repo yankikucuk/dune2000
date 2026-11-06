@@ -657,9 +657,12 @@ static void state_idle(World *world, Side *side, GameObject *object)
         unit_set_state(world, object, UNIT_STATE_TRAVEL);
         return;
     }
-    if ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT) {
-        if (unit_guard_fire(world, side, object)) return;
-    }
+    /* 0x480691: on the unit's phase tick, or with a target, a unit that is
+       not hidden or fading (0x487830) guards; when GuardFire finds nothing
+       the turret sweeps (0x48106e). Hidden units never open fire alone. */
+    if ((world->ticks & 7) != (uint32_t)(object->index & 7) && unit->target_index == NO_OBJECT) return;
+    if (unit_is_hidden(unit)) return;
+    if (unit_guard_fire(world, side, object)) return;
     turret_sweep(world, unit);
 }
 
@@ -1439,43 +1442,64 @@ static bool attack_tile(World *world, Side *side, GameObject *object)
 
 static void state_hunt(World *world, Side *side, GameObject *object)
 {
+    /* State 9, hunt (0x480da3). With a target and no step pending: a unit
+       target 6 tiles or more away (Euclidean, 16.16 difference / 32 rounded
+       toward zero) or a sandworm is dropped; an aircraft or carried one is
+       shot at directly, any other goes to AttackUnit; a building goes to
+       AttackBuilding. Otherwise the unit heads for its hunt point, guarding
+       on its phase tick or while it has a target, and attacks the first
+       enemy unit within 0xc0 of that point straight away. Once there it
+       guards and sweeps its turret, except a unit that can cloak. */
     Unit *unit = &object->as.unit;
-    if (unit->target_index != NO_OBJECT) {
+    uint16_t target_at_start = unit->target_index;
+    if (unit->target_index != NO_OBJECT && unit->steps_left == 0) {
         GameObject *target = target_of(world, unit);
         if (target != NULL && target->kind == OBJECT_UNIT) {
             const Unit *enemy = &target->as.unit;
-            bool far = abs(enemy->tile_x - unit->tile_x) > 6 || abs(enemy->tile_y - unit->tile_y) > 6;
-            if (far || template_of(world, enemy)->special_kind == KIND_SANDWORM || enemy->state == UNIT_STATE_DYING) {
+            int dx = (unit->x - enemy->x) / 32 / 65536, dy = (unit->y - enemy->y) / 32 / 65536;
+            if (dx * dx + dy * dy >= 36 || template_of(world, enemy)->special_kind == KIND_SANDWORM) {
                 unit->target_index = NO_OBJECT;
-            } else if ((enemy->flags & UNIT_AIR) || unit_is_hidden(enemy)) {
+                unit->target_side = 0xff;
+            } else if (enemy->flags & (UNIT_AIR | UNIT_CARRIED)) {
                 if (unit->reload_countdown == 0) {
-                    unit_shoot(world, side, object, enemy->x >> 16, enemy->y >> 16, unit->target_index, unit->target_side, OBJECT_UNIT);
+                    unit_shoot(world, side, object, enemy->x / 65536, enemy->y / 65536, unit->target_index, unit->target_side,
+                               OBJECT_UNIT);
                 }
-                return;
-            } else if (attack_unit(world, side, object)) {
-                return;
+            } else {
+                attack_unit(world, side, object);
             }
         } else if (target != NULL && target->kind == OBJECT_BUILDING) {
-            if (attack_building(world, side, object)) return;
-            unit->target_index = NO_OBJECT;
-        } else {
-            unit->target_index = NO_OBJECT;
+            attack_building(world, side, object);
         }
+        return;
     }
-    if (unit_guard_fire(world, side, object)) return;
+    if (unit->steps_left > 0) {
+        unit->destination_x = unit->saved_destination_x;
+        unit->destination_y = unit->saved_destination_y;
+        move_unit(world, side, object, world->tick_random);
+        return;
+    }
+    bool phase_tick = (world->ticks & 7) == (uint32_t)(object->index & 7);
+    if ((!phase_tick && target_at_start == NO_OBJECT) || unit_guard_fire(world, side, object)) {
+        move_unit(world, side, object, world->tick_random);
+        return;
+    }
     TargetSearch found;
     const UnitTemplate *template = template_of(world, unit);
     int cx = unit->saved_destination_x * TILE_PIXELS + 16, cy = unit->saved_destination_y * TILE_PIXELS + 16;
     if (combat_find_enemy_unit(world, side->index, cx, cy, 0xc0, template->primary_weapon, template->secondary_weapon, false, &found)) {
         unit->target_side = found.side;
         unit->target_index = found.index;
+        attack_unit(world, side, object);
         return;
     }
-    if (unit->tile_x != unit->saved_destination_x || unit->tile_y != unit->saved_destination_y) {
-        unit->destination_x = unit->saved_destination_x;
-        unit->destination_y = unit->saved_destination_y;
-        move_unit(world, side, object, world->tick_random);
-    }
+    unit->destination_x = unit->saved_destination_x;
+    unit->destination_y = unit->saved_destination_y;
+    unit->waypoint_count = 0;
+    if (move_unit(world, side, object, world->tick_random)) return;
+    if (template->infantry) unit_set_animation(world, unit, 0);
+    if (unit->flags & UNIT_CAN_CLOAK) return;
+    if (!unit_guard_fire(world, side, object)) turret_sweep(world, unit);
 }
 
 static void state_attack_unit(World *world, Side *side, GameObject *object)
@@ -1999,6 +2023,14 @@ static void prologue(World *world, Side *side, GameObject *object)
                  || (target->kind == OBJECT_UNIT && target->as.unit.state == UNIT_STATE_DYING)
                  || (target->kind == OBJECT_BUILDING && target->as.building.state == BUILDING_STATE_DYING)
                  || world->diplomacy[side->index][unit->target_side] == 0;
+        if (!drop && target->kind == OBJECT_UNIT) {
+            /* 0x4800ed: a hostile target that has cloaked, been used up or
+               been picked up is let go, and so is any target riding a
+               carryall (carried but not itself an aircraft) */
+            uint32_t flags = target->as.unit.flags;
+            drop = (flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_HIDDEN))
+                   || ((flags & UNIT_CARRIED) && !(flags & UNIT_AIR));
+        }
         if (drop) unit->target_index = NO_OBJECT;
     }
     if ((unit->flags & UNIT_DEVIATED) && (world->ticks & 7) == 0) {
@@ -2039,23 +2071,26 @@ static void prologue(World *world, Side *side, GameObject *object)
             unit->ticks_since_shot++;
         }
     }
-    if ((world->ticks & 7) == 0) {
-        if (unit->flags & UNIT_JUST_HIT) {
-            unit->ticks_since_hit = 0;
-        } else if (unit->ticks_since_hit < 0xff) {
-            unit->ticks_since_hit++;
+    bool phase_tick = (world->ticks & 7) == (uint32_t)(object->index & 7);
+    /* +0x2c (0x480231): on the phase tick a ground unit whose pixel
+       position lies in its own tile counts up, else restarts (aircraft
+       reuse the byte as their delivery slot) */
+    if (phase_tick && !(unit->flags & UNIT_AIR)) {
+        int pixel_tile_x = (unit->x / 65536) / TILE_PIXELS, pixel_tile_y = (unit->y / 65536) / TILE_PIXELS;
+        if (pixel_tile_x == unit->tile_x && pixel_tile_y == unit->tile_y) {
+            if (unit->ticks_stationary < 0xff) unit->ticks_stationary++;
+        } else {
+            unit->ticks_stationary = 0;
         }
-        /* delivery carriers reuse +0x2b and +0x2c for their drop wait and slot */
-        if (!(unit->flags & UNIT_DELIVERY_FLIGHT)) {
-            if (unit->steps_left == 0) {
-                if (unit->ticks_stationary < 0xff) unit->ticks_stationary++;
-            } else {
-                unit->ticks_stationary = 0;
-            }
-        }
-        if (unit->ticks_since_hit > 100) {
-            unit->flags &= ~(uint32_t)UNIT_PROTECTION_DONE;
-        }
+    }
+    /* +0x2a (0x48029f): reset in the tick the unit is hit, else counted up
+       on its phase tick unless it rides a carryall; past 100 the
+       opponent's protection mark lapses */
+    if (unit->flags & UNIT_JUST_HIT) {
+        unit->ticks_since_hit = 0;
+    } else if (phase_tick && !(unit->flags & UNIT_CARRIED)) {
+        if (unit->ticks_since_hit < 0xff) unit->ticks_since_hit++;
+        if (unit->ticks_since_hit > 100) unit->flags &= ~(uint32_t)UNIT_PROTECTION_DONE;
     }
     unit->flags &= ~(uint32_t)(UNIT_JUST_HIT | UNIT_FIRED);
 }
