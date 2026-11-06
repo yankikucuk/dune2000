@@ -149,7 +149,12 @@ static bool voice_queued_or_playing(const Audio *audio, int sound)
 void audio_queue_voice(Audio *audio, int sound, bool unique, int interval, int priority)
 {
     if (!audio->enabled || sound < 0 || sound >= SOUND_CACHE_SLOTS) return;
-    if (interval > 0 && audio->last_played[sound] != 0 && audio->tick - audio->last_played[sound] < (uint32_t)interval) return;
+    if (interval > 0) {
+        /* 0x45879a: the time stamp moves before the duplicate check, so a
+           request dropped as a duplicate still restarts the interval */
+        if (audio->last_played[sound] != 0 && audio->tick - audio->last_played[sound] < (uint32_t)interval) return;
+        audio->last_played[sound] = audio->tick;
+    }
     if (!unique) {
         if (audio->queues[0].count > 0 || audio->queues[1].count > 0 || audio->channels[0].busy) return;
     } else if (voice_queued_or_playing(audio, sound)) {
@@ -158,7 +163,6 @@ void audio_queue_voice(Audio *audio, int sound, bool unique, int interval, int p
     VoiceQueue *queue = &audio->queues[priority ? 1 : 0];
     if (queue->count >= VOICE_QUEUE_SLOTS) return;
     queue->sounds[queue->count++] = sound;
-    audio->last_played[sound] = audio->tick;
 }
 
 /* The driver of the voice queues (0x4589e0): one speech sample on channel 0 at a time. */
@@ -215,12 +219,15 @@ static const char *message_key(GameMessage message)
 
 void audio_announce(Audio *audio, GameMessage message)
 {
-    /* effects rather than speech */
-    switch (message) {
-    case MESSAGE_POWER_DOWN: audio_play_sample(audio, audio_sound_id(audio, "S_POWERDOWN"), PAN_CENTRE, 100 * audio->sfx_volume / 100, 1, 5, POLICY_ALWAYS_STEAL); return;
-    case MESSAGE_POWER_UP: audio_play_sample(audio, audio_sound_id(audio, "S_POWERUP"), PAN_CENTRE, 100 * audio->sfx_volume / 100, 1, 5, POLICY_ALWAYS_STEAL); return;
-    case MESSAGE_RADAR_ONLINE: audio_play_sample(audio, audio_sound_id(audio, "S_RADARONLINE"), PAN_CENTRE, 100 * audio->sfx_volume / 100, 1, 5, POLICY_ALWAYS_STEAL); return;
-    default: break;
+    /* the power transition effects go through the voice queue as
+       non-unique entries (0x4328c0 -> 0x458760(id, 0, 0, 0)): dropped while
+       anything is queued or speaking, never on top of the EVA voice */
+    const char *effect = message == MESSAGE_POWER_DOWN ? "S_POWERDOWN"
+                       : message == MESSAGE_POWER_UP ? "S_POWERUP"
+                       : message == MESSAGE_RADAR_ONLINE ? "S_RADARONLINE" : NULL;
+    if (effect != NULL) {
+        audio_queue_voice(audio, audio_sound_id(audio, effect), false, 0, 0);
+        return;
     }
     const char *key = message_key(message);
     if (key == NULL) return;

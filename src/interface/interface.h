@@ -69,6 +69,9 @@ typedef struct Interface {
     int frame;
     int pressed_button;                     /* sidebar button held down, -1 none */
     bool map_toggle;                        /* radar shows the score panel */
+    int radar_fade_next;                    /* 0x50efec: next fade step of the house emblem while the radar is off (1..65) */
+    int radar_fade_step;                    /* step drawn this frame, 1..64; 0 draws the emblem plainly */
+    bool radar_seen;                        /* the radar was on once, so the emblem fades in over the last map */
     bool starport_tab;                      /* the side owns a starport: the STARPORT tab shows (0x50ef3c) */
     bool upgrade_tab;                       /* an upgrade is possible: the UPGRADE tab shows (0x50ef24) */
     uint16_t groups[CONTROL_GROUPS][SELECTION_MAX];

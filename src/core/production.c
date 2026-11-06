@@ -16,6 +16,10 @@
 #define STARPORT_MAX_TOTAL 6
 #define STARPORT_MAX_PER_TYPE 5
 #define STARPORT_MAX_STOCK 5
+#define SPECIAL_ID_REFINERY_TYPE 7    /* 0x6cec1f */
+/* Height of the power bar images (POWERG / POWERY / POWERR): the bar never
+   remembers a ratio above it (0x40d0d5). */
+#define POWER_BAR_HEIGHT 200
 
 static const Templates *templates_of(const World *world)
 {
@@ -100,9 +104,15 @@ int production_unit_factor(const World *world, const Side *side, int template_in
 {
     const UnitTemplate *template = &templates_of(world)->units[template_index];
     int kind = template->special_kind;
-    if (kind == KIND_ORNITHOPTER || kind == KIND_SABOTEUR || kind == KIND_FREMEN) return 100;
-    if (kind == KIND_DEATH_HAND) return side->power_ratio < 100 ? 0 : 100;
-    int factor = power_scaled(side, factor_for_count(factory_count(world, side, template)));
+    int factor;
+    if (kind == KIND_ORNITHOPTER || kind == KIND_SABOTEUR || kind == KIND_FREMEN) {
+        factor = 100;    /* palace items ignore factories and power (0x42a928) ... */
+    } else if (kind == KIND_DEATH_HAND) {
+        factor = side->power_ratio < 100 ? 0 : 100;    /* ... except the Death Hand, which stops below 100 % */
+    } else {
+        factor = power_scaled(side, factor_for_count(factory_count(world, side, template)));
+    }
+    /* all of them still follow the difficulty speed (0x42a92d -> 0x42a840) */
     return factor * credits_speed_percent(production_level(world, side)) / 100;
 }
 
@@ -530,10 +540,13 @@ void production_tick(World *world, Side *side)
             }
         }
     }
-    if (side->power_ratio < 100 && side->power_supply > 0 && (world->ticks % 600) == 0) {
+    /* 0x42ebf2: checked every tick; the voice queue's 2000-tick interval
+       spaces the warnings, so the first one comes the moment power drops */
+    if (side->power_ratio < 100 && side->power_supply > 0) {
         world_announce(world, side->index, MESSAGE_LOW_POWER);
     }
-    if (side->spice + 100 > side->spice_capacity && side->spice_capacity > 0 && (world->ticks % 600) == 0) {
+    int refinery_type = templates->special_ids[SPECIAL_ID_REFINERY_TYPE];
+    if (side->spice + 100 > side->spice_capacity && refinery_type != 0xff && side->buildings_of_type[refinery_type] > 0) {
         world_announce(world, side->index, MESSAGE_SILOS_NEEDED);
     }
 }
@@ -565,16 +578,65 @@ void production_repairs(World *world, Side *side)
     }
 }
 
-void production_update_power(World *world, Side *side)
+/* 0x42a7f0(side, kind): the side owns a building of the kind. */
+static bool side_has_kind(const World *world, const Side *side, int kind)
 {
     const Templates *templates = templates_of(world);
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        if (templates->buildings[side_object_const(side, i)->as.building.template_index].kind == kind) return true;
+    }
+    return false;
+}
+
+/* 0x4328c0 (local side only): the ratio against the one the power bar
+   showed last (0xffff after loading: silent). Falling below 100 % plays
+   S_POWERDOWN; rising to 100 % plays S_RADARONLINE when an outpost stands,
+   else S_POWERUP; at full power an outpost that has not announced itself
+   yet (a new outpost, or one owned at the start) plays S_RADARONLINE once
+   (flag 0x50eff1, cleared while there is no outpost). */
+static void power_transition_sounds(World *world, Side *side)
+{
+    int32_t shown = side->shown_power_ratio;
+    int32_t ratio = side->power_ratio;
+    if (shown != POWER_RATIO_UNSHOWN) {
+        if (ratio < 100 && shown >= 100) world_announce(world, side->index, MESSAGE_POWER_DOWN);
+        if (ratio >= 100) {
+            bool outpost = side_has_kind(world, side, BUILDING_KIND_OUTPOST);
+            if (shown < 100) {
+                if (outpost) {
+                    world_announce(world, side->index, MESSAGE_RADAR_ONLINE);
+                    world->radar_announced = true;
+                } else {
+                    world_announce(world, side->index, MESSAGE_POWER_UP);
+                }
+            } else if (!outpost) {
+                world->radar_announced = false;
+            } else if (!world->radar_announced) {
+                world_announce(world, side->index, MESSAGE_RADAR_ONLINE);
+                world->radar_announced = true;
+            }
+        }
+    }
+    /* the power bar (0x40d1e4) remembers the ratio it drew, at most its height */
+    side->shown_power_ratio = ratio < POWER_BAR_HEIGHT ? ratio : POWER_BAR_HEIGHT;
+}
+
+void production_update_power(World *world, Side *side)
+{
+    /* 0x455920: producers give |power| scaled by their whole hit point
+       percentage, consumers take their full value; every building in the
+       list counts, dying ones included. Supply > 0 adds 200 to both sides
+       of the ratio; no demand gives 200 %, no buildings at all 0 %. */
+    const Templates *templates = templates_of(world);
     int32_t supply = 0, demand = 0;
+    bool any = false;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
         const BuildingTemplate *template = &templates->buildings[building->template_index];
-        if (building->state == BUILDING_STATE_DYING) continue;
+        any = true;
         if (template->power < 0) {
-            supply += -template->power * building->hit_points / (template->hit_points > 0 ? template->hit_points : 1);
+            int32_t percent = building->hit_points * 100 / (template->hit_points > 0 ? template->hit_points : 1);
+            supply += -template->power * percent / 100;
         } else {
             demand += template->power;
         }
@@ -584,12 +646,9 @@ void production_update_power(World *world, Side *side)
         demand += 200;
     }
     side->power_supply = supply;
-    side->power_ratio = demand > 0 ? supply * 100 / demand : 200;
-    if (side->shown_power_ratio >= 100 && side->power_ratio < 100) world_announce(world, side->index, MESSAGE_POWER_DOWN);
-    if (side->shown_power_ratio < 100 && side->power_ratio >= 100 && side->shown_power_ratio != 0) {
-        world_announce(world, side->index, MESSAGE_POWER_UP);
-    }
-    side->shown_power_ratio = side->power_ratio;
+    side->power_demand = demand;
+    side->power_ratio = !any ? 0 : demand > 0 ? supply * 100 / demand : 200;
+    if (side->index == world->local_side) power_transition_sounds(world, side);
 }
 
 /* ---- starport ---- */

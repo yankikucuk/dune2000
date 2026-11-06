@@ -199,6 +199,37 @@ static void test_production_and_power(void)
     free(data);
 }
 
+/* 0x455920 / 0x4328c0 / 0x42ebf2: no buildings is 0 %, producers count by
+   whole hp percent, the warnings start the moment power drops. */
+static void test_power_details(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    run(world, 2);
+    EXPECT(side->power_ratio == 0 && side->shown_power_ratio == 0);
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    uint16_t windtrap = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    Building *trap = &side_object(side, windtrap)->as.building;
+    trap->hit_points = data->templates.buildings[WINDTRAP].hit_points * 409 / 1000;   /* 40.9 % -> 40 % */
+    run(world, 1);
+    EXPECT(side->power_supply == 40 + 200 && side->power_demand == 30 + 200 && side->power_ratio == 104);
+    while (world_next_message(world) != MESSAGE_NONE) {}
+    trap->hit_points = 1;    /* below 1 %: nothing, the ratio collapses */
+    run(world, 1);
+    bool down = false, low = false;
+    GameMessage m;
+    while ((m = world_next_message(world)) != MESSAGE_NONE) {
+        down |= m == MESSAGE_POWER_DOWN;
+        low |= m == MESSAGE_LOW_POWER;
+    }
+    EXPECT(side->power_supply == 0 && side->power_ratio == 0);
+    EXPECT(down);          /* S_POWERDOWN on the drop */
+    EXPECT(!low);          /* no supply at all: no LOWPOWER (0x42ec03) */
+    free(world);
+    free(data);
+}
+
 static void test_unit_production_and_sale(void)
 {
     GameData *data = make_data();
@@ -349,6 +380,7 @@ int main(void)
     test_skirt();
     test_placement_and_cells();
     test_production_and_power();
+    test_power_details();
     test_unit_production_and_sale();
     test_refinery_delivery();
     test_starport();

@@ -249,6 +249,7 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
     for (int i = 0; i < SIDE_COUNT; i++) {
         Side *side = &world->sides[i];
         side->cash = side->starting_cash;
+        side->shown_power_ratio = POWER_RATIO_UNSHOWN;
         for (int t = 0; t < TYPE_COUNT; t++) {
             side->buildable_building[t] = -1;
             side->buildable_unit[t] = -1;

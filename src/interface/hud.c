@@ -518,21 +518,9 @@ static void draw_score_panel(Framebuffer *buffer, const Interface *interface, co
     }
 }
 
-static void draw_radar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
-                       const HudAssets *assets)
+/* The minimap pixels, the units on it and the view rectangle. */
+static void draw_radar_map(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data)
 {
-    const Side *side = &world->sides[interface->local_side];
-    bool outpost = false;
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
-        if (data->templates.buildings[side_object_const(side, i)->as.building.template_index].kind == BUILDING_KIND_OUTPOST) outpost = true;
-    }
-    if (interface->map_toggle) {
-        draw_score_panel(buffer, interface, world, data, assets);
-        return;
-    }
-    int frame_index = UI_SINGLE_RADAR_FRAME_FIRST + (side->house < 3 ? side->house : 3);
-    blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[frame_index], RADAR_X, RADAR_Y);
-    if (!outpost || side->power_ratio < 100 || interface->map_toggle) return;
     const Radar *radar = &world->radar;
     int offset_x = RADAR_X + (RADAR_SIZE - radar->width) / 2;
     int offset_y = RADAR_Y + (RADAR_SIZE - radar->height) / 2;
@@ -559,6 +547,76 @@ static void draw_radar(Framebuffer *buffer, const Interface *interface, const Wo
     framebuffer_hline(buffer, &radar_clip, view_x, view_y + view_h, view_w, white);
     framebuffer_vline(buffer, &radar_clip, view_x, view_y, view_h, white);
     framebuffer_vline(buffer, &radar_clip, view_x + view_w, view_y, view_h, white);
+}
+
+/* One 5:5:5 channel of ColourFadeIn: (emblem * step + under * (64 - step)) / 64. */
+static uint16_t blend15(uint16_t under, uint16_t emblem, int weight)
+{
+    uint16_t result = 0;
+    for (int shift = 0; shift <= 10; shift += 5) {
+        int a = (under >> shift) & 31, b = (emblem >> shift) & 31;
+        result |= (uint16_t)(((b * weight + a * (64 - weight)) / 64) << shift);
+    }
+    return result;
+}
+
+/* The emblem fading in over the last radar picture (16-bit only; the 8-bit
+   path of 0x40d200 blits it plainly). The original blends into a screen it
+   does not redraw, so the picture under step n is already the blend of
+   steps 1..n-1; replaying those steps over the redrawn map gives the same
+   result. */
+static void draw_radar_fade(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                            const ResourceImage *emblem)
+{
+    static uint16_t under[RADAR_SIZE * RADAR_SIZE * 4];
+    int width = emblem->width, height = emblem->height;
+    if (width * height > (int)(sizeof under / sizeof under[0])) {
+        blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
+        return;
+    }
+    if (interface->radar_seen) {
+        blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
+        draw_radar_map(buffer, interface, world, data);
+    } else {
+        ClipRect area = {RADAR_X, RADAR_Y, RADAR_X + width, RADAR_Y + height};
+        framebuffer_fill(buffer, &area, RADAR_X, RADAR_Y, width, height, 0);
+    }
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) under[y * width + x] = buffer->rgb[(RADAR_Y + y) * SCREEN_WIDTH + RADAR_X + x];
+    }
+    blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            uint16_t *pixel = &buffer->rgb[(RADAR_Y + y) * SCREEN_WIDTH + RADAR_X + x];
+            uint16_t picture = under[y * width + x];
+            for (int step = 1; step <= interface->radar_fade_step; step++) picture = blend15(picture, *pixel, step);
+            *pixel = picture;
+        }
+    }
+}
+
+static void draw_radar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                       const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    bool outpost = false;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        if (data->templates.buildings[side_object_const(side, i)->as.building.template_index].kind == BUILDING_KIND_OUTPOST) outpost = true;
+    }
+    if (interface->map_toggle) {
+        draw_score_panel(buffer, interface, world, data, assets);
+        return;
+    }
+    int frame_index = UI_SINGLE_RADAR_FRAME_FIRST + (side->house < 3 ? side->house : 3);
+    const ResourceImage *emblem = &assets->ui->singles[frame_index];
+    if (outpost && side->power_ratio >= 100) {
+        blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
+        draw_radar_map(buffer, interface, world, data);
+    } else if (buffer->true_colour && interface->radar_fade_step > 0 && emblem->pixels != NULL) {
+        draw_radar_fade(buffer, interface, world, data, emblem);
+    } else {
+        blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
+    }
 }
 
 /* The power bar (0x40d070): the background image, then the bar image of the

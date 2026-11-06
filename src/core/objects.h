@@ -129,7 +129,8 @@ enum BuildingFlag {
     BUILDING_NO_CONCRETE = 0x400000,
     BUILDING_DRAW_MODE = 0x800000,
     BUILDING_BEING_ENTERED = 0x1000000,
-    BUILDING_CAPTURED = 0x2000000
+    BUILDING_CAPTURED = 0x2000000,
+    BUILDING_OPPONENT_SOLD = 0x4000000    /* sold by DoOverrides, never picked again (0x409923) */
 };
 
 /* Building record (spec 7.3.1). */

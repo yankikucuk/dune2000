@@ -989,38 +989,63 @@ static void monitor_harvesters(World *world, Opponent *opponent)
 /* DoOverrides (0x409700, every 8 ticks): broke / storage flags, emergency windtrap repair, emergency sale. */
 static void do_overrides(World *world, Opponent *opponent)
 {
-    if ((world->ticks & 7) != 0 || opponent_param_u8(opponent, P_DONT_SELL)) return;
+    /* DoOverrides (0x409700): on the side's own eighth of the ticks. */
+    if ((world->ticks & 7) != opponent->side || opponent_param_u8(opponent, P_DONT_SELL)) return;
     Side *side = own_side(world, opponent);
-    int32_t credits = credits_total(side);
-    opponent->broke = credits < 400;
-    opponent->storage_full = side->spice_capacity > 0 && side->spice + 100 > side->spice_capacity;
-    opponent->pressure = opponent->broke || opponent->storage_full;
     const Templates *templates = &world->data->templates;
-    if (side->power_ratio < 100) {
-        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-            Building *building = &side_object(side, i)->as.building;
-            const BuildingTemplate *template = &templates->buildings[building->template_index];
-            if (template->power < 0 && building->hit_points < template->hit_points) building->flags |= BUILDING_REPAIR_ON;
+    /* storage exactly full: build without minding the stash */
+    opponent->storage_full = opponent->pressure = side->spice == side->spice_capacity;
+    bool can_build = false;
+    for (int t = 0; t < TYPE_COUNT; t++) can_build |= side->buildable_building[t] >= 0;
+    if (!can_build) return;
+    /* 0x4097a9: with no money at all the side is broke and stops here while
+       it owns a refinery or has no harvester left */
+    int32_t credits = credits_total(side);
+    if (credits == 0) {
+        opponent->broke = true;
+        if (refinery_count(world, opponent) > 0 || side->live_harvesters == 0) return;
+    }
+    opponent->broke = false;
+    /* 0x4097c5: the rest only while the supply falls short of the demand */
+    if (side->power_supply >= side->power_demand) return;
+    bool repairing = false;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Building *building = &side_object(side, i)->as.building;
+        const BuildingTemplate *template = &templates->buildings[building->template_index];
+        if (template->power < 0 && building->hit_points < template->hit_points) {
+            building->flags |= BUILDING_REPAIR_ON;
+            repairing = true;
         }
     }
-    if (credits >= 400 || side->lists[OBJECT_BUILDING].count <= 3) return;
+    opponent->pressure = true;
+    if (repairing || credits >= 400) return;
+    /* the emergency sale (0x40983f): a building that needs power (the large
+       gun turret), else one below 10 % hp younger than 10, else the highest
+       sell priority */
     uint16_t victim = NO_OBJECT;
-    int best_priority = -1;
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && victim == NO_OBJECT; i = side_object(side, i)->next) {
+        if (templates->buildings[side_object(side, i)->as.building.template_index].needs_power) victim = i;
+    }
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && victim == NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
         const BuildingTemplate *template = &templates->buildings[building->template_index];
-        if (building->state == BUILDING_STATE_DYING || template->kind == BUILDING_KIND_CONSTRUCTION_YARD
-            || template->kind == BUILDING_KIND_REFINERY || (building->flags & (BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW))) continue;
-        if (building->hit_points < template->hit_points / 10 && building->age < 10) {
-            victim = i;
-            break;
-        }
-        if (template->sell_priority > best_priority) {
-            best_priority = template->sell_priority;
-            victim = i;
+        if ((float)building->hit_points < (float)template->hit_points * 0.1f && building->age < 10) victim = i;
+    }
+    int best_priority = 0;
+    if (victim == NO_OBJECT) {
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+            int priority = templates->buildings[side_object(side, i)->as.building.template_index].sell_priority;
+            if (priority > best_priority) {
+                best_priority = priority;
+                victim = i;
+            }
         }
     }
-    if (victim != NO_OBJECT) building_sell(world, side, side_object(side, victim));
+    if (victim == NO_OBJECT) return;
+    Building *building = &side_object(side, victim)->as.building;
+    if (building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW | BUILDING_OPPONENT_SOLD)) return;
+    building_sell(world, side, side_object(side, victim));
+    building->flags |= BUILDING_OPPONENT_SOLD;
 }
 
 /* DoAttackBuildings (0x403400): periodic attack groups from the base group. */

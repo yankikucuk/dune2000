@@ -71,6 +71,7 @@ typedef struct World {
     ParticleList particles;           /* the sandworm's sand specks (0x6b2460) */
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
     bool worms_option;                /* 0x6b2378 */
+    bool radar_announced;             /* 0x50eff1: S_RADARONLINE played for the current outpost */
     Opponent opponents[SIDE_COUNT];
     Campaign campaign;
     int message_text[32];             /* text.uib ids for MESSAGE_TEXT entries of the ring */

@@ -25,6 +25,7 @@ void interface_init(Interface *interface, const World *world, int local_side)
     interface->selection.building = NO_OBJECT;
     interface->pressed_button = -1;
     interface->place_type = -1;
+    interface->radar_fade_next = 1;    /* 0x429bc2 */
     for (int i = 0; i < VIEW_BOOKMARKS; i++) {
         interface->bookmark_x[i] = 0;
         interface->bookmark_y[i] = 0;
@@ -791,9 +792,29 @@ static void count_down_flashes(World *world)
     }
 }
 
+/* The radar-off emblem (0x40d7a0): while the radar is off the house emblem
+   is blended over what the radar showed with weights 1/64 .. 64/64 on
+   consecutive frames (ColourFadeIn 0x40d200), then stays; an online radar
+   restarts the sequence at 1 (0x40d78d). */
+static void update_radar_fade(Interface *interface, const World *world)
+{
+    if (radar_online(world, interface->local_side)) {
+        interface->radar_fade_next = 1;
+        interface->radar_fade_step = 0;
+        interface->radar_seen = true;
+        return;
+    }
+    if (interface->radar_fade_next <= 64) {
+        interface->radar_fade_step = interface->radar_fade_next++;
+    } else {
+        interface->radar_fade_step = 0;
+    }
+}
+
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
 {
     interface->frame++;
+    update_radar_fade(interface, world);
     count_down_flashes(world);
     update_tabs(interface, world);
     interface->response_count = 0;

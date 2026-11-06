@@ -60,6 +60,9 @@ typedef struct CarryallRequest {
     int32_t saved_state;         /* the waiting unit's state to restore */
 } CarryallRequest;
 
+/* shown_power_ratio after loading a mission (0x429ee8): no power sound yet. */
+#define POWER_RATIO_UNSHOWN 0xffff
+
 typedef struct Side {
     GameObject pool[SIDE_POOL_SIZE];
     uint16_t free_stack[SIDE_POOL_SIZE];  /* free records; the original pops the tail of a list, so a stack */
@@ -80,8 +83,9 @@ typedef struct Side {
     int32_t starting_cash;        /* 0x6b1330[side] */
 
     int32_t power_supply;         /* +0x245a8 */
+    int32_t power_demand;         /* +0x245ac */
     int32_t power_ratio;          /* +0x245b0 percent */
-    int32_t shown_power_ratio;    /* +0x245b4 */
+    int32_t shown_power_ratio;    /* +0x245b4, POWER_RATIO_UNSHOWN until the bar is drawn */
     int32_t live_harvesters;      /* +0x245b8 */
     int32_t live_carryalls;       /* +0x245c0 */
     uint8_t carryalls_in_requests;/* +0x2688d */
