@@ -76,8 +76,29 @@ int main(void)
     EXPECT(strcmp(menu_text(menu, campaign->text_id), "Start New Game") == 0);
     MenuWidget *logo = menu_find_widget(menu_top(menu), "duneLogo");
     EXPECT(logo != NULL && logo->frame_count == 72);
+    /* the jukebox page lists the music_<stem> titles of the music directory */
+    const char *music = getenv("DUNE2000_MUSIC");
+    if (music != NULL && music[0] != 0) {
+        snprintf(menu->music_directory, sizeof menu->music_directory, "%s", music);
+        EXPECT(menu_open(menu, "SOUNDOPTIONS"));
+        MenuWidget *tracks = menu_find_widget(menu_top(menu), "musicList");
+        EXPECT(tracks != NULL && tracks->entry_count == 15 && strcmp(tracks->entries[0], "The Ambush") == 0);
+        EXPECT(strcmp(menu->track_stems[0], "ambush") == 0);
+        menu_close_top(menu);
+    }
     menu_free(menu);
     free(menu);
+
+    /* tooltip names: every template's type name has a text.uib entry */
+    for (int i = 0; i < t->unit_count; i++) {
+        EXPECT(uib_find_key_nocase(&data->text, t->unit_type_names[t->units[i].type_id]) >= 0);
+    }
+    for (int i = 0; i < t->building_count; i++) {
+        EXPECT(uib_find_key_nocase(&data->text, t->building_type_names[t->buildings[i].type_id]) >= 0);
+    }
+    int light_infantry = uib_find_key_nocase(&data->text, t->unit_type_names[t->units[0].type_id]);
+    EXPECT(light_infantry >= 0 && strcmp(data->text.entries[light_infantry].value, "Light Infantry") == 0);
+    EXPECT(strcmp(data->text.entries[229].value, "Spice") == 0);    /* the TILEATR terrain text id */
     printf("real data ok: %zu sprites, %zu texts\n", data->sprites.count, data->text.count);
     game_data_free(data);
     free(data);

@@ -209,7 +209,8 @@ void unit_set_animation(World *world, Unit *unit, int animation)
     }
 }
 
-/* 0x47c400: the idle animation of infantry (frames every 3 ticks, fidgets). */
+/* 0x47c400: the infantry animation step (a frame every 3 ticks; at the end of
+   the range the stand / prone / fidget choice). Runs from the prologue. */
 static void infantry_fidget(World *world, Unit *unit)
 {
     if (template_of(world, unit)->infantry == 0) {
@@ -238,10 +239,16 @@ static void infantry_fidget(World *world, Unit *unit)
         unit->animation_id = ANIMATION_STAND;
     }
     if (unit->ticks_since_hit == 0xff && rng_next(&world->rng) % 400 <= 1) {
+        /* TurnBody (0x47d7d0) one step towards a facing the fidget frames
+           are drawn for, then restart the current animation */
         if (unit->facing < 8) {
-            unit->facing = 8;
+            unit_turn_body(world, unit, 8);
+            unit->animation_frame = (uint8_t)ANIMATION_RANGE[unit->animation_id < 16 ? unit->animation_id : 0][0];
+            return;
         } else if (unit->facing > 24) {
-            unit->facing = 24;
+            unit_turn_body(world, unit, 24);
+            unit->animation_frame = (uint8_t)ANIMATION_RANGE[unit->animation_id < 16 ? unit->animation_id : 0][0];
+            return;
         } else {
             unit->animation_id += ANIMATION_FIDGET_OFFSET;
         }
@@ -588,7 +595,6 @@ static void state_idle(World *world, Side *side, GameObject *object)
         if (unit_guard_fire(world, side, object)) return;
     }
     turret_sweep(world, unit);
-    infantry_fidget(world, unit);
 }
 
 static void state_travel(World *world, Side *side, GameObject *object)
@@ -844,8 +850,6 @@ static bool state_dying(World *world, Side *side, GameObject *object)
         unit->death_delay--;
         if (unit->flags & UNIT_AIR) {
             unit_fly_to_target(world, side, object, true);
-        } else {
-            infantry_fidget(world, unit);
         }
         return true;
     }
@@ -1596,8 +1600,12 @@ static void prologue(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
-    if (template->infantry && !(unit->flags & UNIT_AIR)) {
-        combat_crush_check(world, side, object);
+    if (template->infantry) {
+        if (!(unit->flags & UNIT_AIR)) combat_crush_check(world, side, object);
+        /* 0x47ff03: the frame of every infantry animation (walking, firing,
+           crawling, dying, fidgeting) advances here, once per tick in every
+           state, not only while idle */
+        infantry_fidget(world, unit);
         if (unit->state == UNIT_STATE_DYING) return;
     }
     if ((unit->flags & UNIT_REGENERATES) && unit->hit_points < template->hit_points / 2 && (world->ticks & 3) == 0) {
@@ -1701,7 +1709,6 @@ bool unit_update(World *world, Side *side, GameObject *object)
     case 19: break;    /* being carried: the carrier moves the record */
     default:
         turret_sweep(world, unit);
-        infantry_fidget(world, unit);
         break;
     }
     /* the common tail (0x4838b8): a loaded carryall carries its cargo along */

@@ -59,8 +59,19 @@ the port does not have, the substitution is explicit:
   DirectPlay it replaces `startMultiplayer` with a "Practice" button
   that opens the skirmish page. Network play is deferred, so the port
   always takes that branch.
-- **Network, jukebox and CD checks.** Their commands parse and do
-  nothing; the CD check always passes.
+- **Network and CD checks.** Their commands parse and do nothing; the
+  CD check always passes.
+- **Jukebox.** `GetCDTracks`, `PlayCDTrack`, `StopCDTrack` and
+  `ResetToggleButton` work as in the retail build over the `.aud` files
+  of the music directory; the list is sorted by file name, which is the
+  order `FindFirstFile` gave on the original's file systems. The shipped
+  `sound.uil` lacks the `TOGGLEBUTTON` line of its Repeat toggle and the
+  retail code never reads `gRepeatTrack`, so the page has no Repeat
+  button, exactly as in the original.
+- **Tooltip colours in 16-bit mode.** The original draws the tooltip
+  box and text in exact 5:5:5 colours in 16-bit mode; the port picks the
+  nearest palette colours in both modes, which differ by at most a step
+  per channel.
 
 ## Consequences
 

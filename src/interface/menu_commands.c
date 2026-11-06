@@ -262,6 +262,48 @@ static void fill_map_list(MenuSystem *menu, MenuWidget *list)
 #endif
 }
 
+static int compare_stems(const void *left, const void *right)
+{
+    return strcasecmp((const char *)left, (const char *)right);
+}
+
+/* GetCDTracks (0x45e6f0): one row per .aud file in the music directory whose
+   music_<stem> text exists, showing that text; the track playing is
+   selected. The retail build lists in FindFirstFile order (alphabetical on
+   NTFS); the port sorts the names so every file system gives that order. */
+static void fill_track_list(MenuSystem *menu, MenuWidget *list)
+{
+    menu_list_clear(list);
+#ifndef _WIN32
+    if (menu->music_directory[0] == 0) return;
+    DIR *stream = opendir(menu->music_directory);
+    if (stream == NULL) return;
+    char stems[MENU_LIST_ENTRIES][16];
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(stream)) != NULL && count < MENU_LIST_ENTRIES) {
+        size_t length = strlen(entry->d_name);
+        if (length < 5 || length - 4 >= sizeof stems[0] || strcasecmp(entry->d_name + length - 4, ".aud") != 0) continue;
+        snprintf(stems[count], sizeof stems[0], "%.*s", (int)(length - 4), entry->d_name);
+        for (char *c = stems[count]; *c; c++) *c = (char)tolower((unsigned char)*c);
+        count++;
+    }
+    closedir(stream);
+    qsort(stems, (size_t)count, sizeof stems[0], compare_stems);
+    for (int i = 0; i < count; i++) {
+        char key[MENU_NAME_LENGTH];
+        snprintf(key, sizeof key, "music_%s", stems[i]);
+        int id = menu_text_id(menu, key);
+        if (id < 0) continue;
+        menu_list_add(list, menu_text(menu, id), COLOUR_NONE);
+        snprintf(menu->track_stems[list->entry_count - 1], sizeof menu->track_stems[0], "%s", stems[i]);
+        if (menu->playing_track != NULL && strcasecmp(menu->playing_track, stems[i]) == 0) list->selected = list->entry_count;
+    }
+#else
+    (void)menu; (void)list;
+#endif
+}
+
 static void fill_save_list(MenuSystem *menu, MenuWidget *list)
 {
     bool empty_slot = list->empty_slot;
@@ -320,7 +362,11 @@ void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget
     case CMD_ENTER_ACTIONS: widget->enter_actions = true; break;
     case CMD_GET_GAME_SAVES: fill_save_list(menu, widget); break;
     case CMD_GET_MAP_LIST: fill_map_list(menu, widget); break;
-    case CMD_GET_CD_TRACKS: break;    /* CD audio tracks: no jukebox in the port */
+    case CMD_GET_CD_TRACKS: fill_track_list(menu, widget); break;
+    case CMD_GET_TOGGLE_STATUS:
+        /* the toggle starts down when the variable differs from the "up" value */
+        if (widget->type == WIDGET_TOGGLE) widget->toggle_state = menu_get_int(menu, a0) != argument_value(a1);
+        break;
     case CMD_LOAD_GFX_IF_VALUE_U1_IS:
         if (menu_get_int(menu, a1) == argument_value(a2)) widget->image[0] = menu_page_image(menu, page, a0);
         break;
@@ -545,6 +591,26 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
     }
     case CMD_PLAY_SAMPLE:
         return true;       /* a no-op in the retail build */
+    case CMD_PLAY_CD_TRACK: {
+        /* 0x45e610: play the list's selected row and remember its stem */
+        MenuWidget *list = menu_find_widget(page, a0);
+        if (list == NULL || list->type != WIDGET_LISTBOX || list->selected <= 0) return true;
+        menu_request(menu, MENU_REQUEST_PLAY_TRACK, menu->track_stems[list->selected - 1], 0);
+        return true;
+    }
+    case CMD_STOP_CD_TRACK:
+        /* 0x45e5d0: stop the music; no track is current any more */
+        menu_request(menu, MENU_REQUEST_STOP_TRACK, NULL, 0);
+        return true;
+    case CMD_RESET_TOGGLE_BUTTON: {
+        /* 0x45eb70: the named toggle pops up and gRepeatTrack is cleared. The
+           retail sound.uil lacks the TOGGLEBUTTON line of its "repeat" toggle,
+           so the page shows none, and gRepeatTrack is never read (5.1). */
+        MenuWidget *toggle = menu_find_widget(page, a0);
+        if (toggle != NULL && toggle->type == WIDGET_TOGGLE) toggle->toggle_state = false;
+        menu_set_int(menu, "gRepeatTrack", 0);
+        return true;
+    }
     case CMD_RESTART_GAME:
         menu_request(menu, MENU_REQUEST_RESTART, NULL, 0);
         return true;

@@ -93,6 +93,9 @@ void audio_set_music_directory(Audio *audio, const char *directory);
    track accepted by TrackForHouse (0x469870, 0x469b10); -1 turns it off. */
 void audio_set_music_rotation(Audio *audio, int house);
 
+/* Stop the music; no track is current afterwards (StopCDTrack 0x45e5d0). */
+void audio_stop_music(Audio *audio);
+
 /* Mix `frames` stereo 16-bit frames at 22,050 Hz. */
 void audio_mix(Audio *audio, int16_t *out, int frames);
 

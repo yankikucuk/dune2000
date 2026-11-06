@@ -18,6 +18,7 @@
 #include "data/ui_resource.h"
 #include "data/vqa.h"
 #include "interface/hud.h"
+#include "interface/tooltip.h"
 #include "interface/interface.h"
 #include "interface/menu.h"
 #include "interface/score.h"
@@ -55,6 +56,7 @@ typedef struct Options {
     const char *save_path;            /* F5 writes it, F8 reads it */
     const char *dump_path;
     const char *dump_page;            /* with --dump: draw this menu page instead of the map */
+    int dump_mouse_x, dump_mouse_y;   /* with --dump: the pointer rests here (tooltips), -1 none */
     int depth;                        /* --depth 8 | 16: the starting colour depth (gGameBitsPerPixel), 16 by default */
     bool self_test;
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
@@ -66,7 +68,7 @@ static void print_usage(void)
             "usage: dune2000 --data <Data directory> [--map 2PLAY1 | --map path/to/file.MAP]\n"
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
-            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU]] [--depth 8|16]\n"
+            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y]] [--depth 8|16]\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
@@ -77,6 +79,7 @@ static bool parse_options(int argc, char **argv, Options *options)
     options->map_name = "2PLAY1";
     options->tileset = "BLOXBASE";
     options->attributes = "TILEATR2";
+    options->dump_mouse_x = options->dump_mouse_y = -1;
     options->mission_number = 1;
     for (int i = 1; i < argc; i++) {
         bool has_value = i + 1 < argc;
@@ -111,6 +114,8 @@ static bool parse_options(int argc, char **argv, Options *options)
         } else if (strcmp(argv[i], "--depth") == 0 && has_value) {
             options->depth = atoi(argv[++i]);
             if (options->depth != 8 && options->depth != 16) return false;
+        } else if (strcmp(argv[i], "--dump-mouse") == 0 && has_value) {
+            if (sscanf(argv[++i], "%d,%d", &options->dump_mouse_x, &options->dump_mouse_y) != 2) return false;
         } else if (strcmp(argv[i], "--dump-page") == 0 && has_value) {
             options->dump_page = argv[++i];
         } else if (strcmp(argv[i], "--self-test") == 0) {
@@ -235,6 +240,7 @@ typedef struct Session {
     int mission_number;
     char stem[16];             /* campaign mission stem, e.g. A1V2 */
     char save_directory[1024]; /* GameSave: next to the working directory, or per user for the bundle */
+    Tooltip tooltip;           /* the in-game tooltip (0x4333a0) */
     char mission_path[1024], map_path[1024];
 } Session;
 
@@ -369,6 +375,7 @@ static bool start_mission(Session *session)
         }
     }
     interface_init(&session->interface, &session->world, local_side);
+    tooltip_init(&session->tooltip);
     /* the initial view: the primary construction yard, else the first unit (0x455e30) */
     Side *mine = &session->world.sides[local_side];
     uint16_t yard = mine->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
@@ -482,6 +489,8 @@ static bool load_session(Session *session)
         snprintf(session->save_directory, sizeof session->save_directory, "GameSave");
     }
     snprintf(session->menu.save_directory, sizeof session->menu.save_directory, "%s", session->save_directory);
+    snprintf(session->menu.music_directory, sizeof session->menu.music_directory, "%s", session->audio.music_directory);
+    session->menu.playing_track = session->audio.music_stem;
     session->in_game = !options->menu_mode;
     return true;
 }
@@ -525,6 +534,7 @@ static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cu
     map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
                          &session->shade);
     hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud);
+    tooltip_draw(buffer, &session->tooltip, &session->hud);
     if (with_cursor) hud_draw_cursor(buffer, &session->interface, &session->data, NULL);
 }
 
@@ -568,8 +578,18 @@ static int run_dump(Session *session, const char *path)
         framebuffer_clear(frame, 0);
         menu_draw(menu, frame);
     } else {
+        if (session->options->dump_mouse_x >= 0) {
+            /* the pointer rests long enough for the map and button tooltips */
+            session->interface.hover_x = session->options->dump_mouse_x;
+            session->interface.hover_y = session->options->dump_mouse_y;
+            const TooltipSources sources = {&session->ui, &session->attributes, &session->data.text, &session->font,
+                                            session->data.font_map};
+            for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) {
+                tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
+            }
+        }
         begin_frame(frame, session, &session->game_palette);
-        draw_frame(frame, session, false);
+        draw_frame(frame, session, session->options->dump_mouse_x >= 0);
     }
     bool written = write_ppm(path, frame, page != NULL ? &session->menu.palette : &session->game_palette);
     free(frame);
@@ -720,6 +740,7 @@ static bool load_from_slot(Session *session, int slot)
     if (!save_game_read(path, &session->world, &header)) return false;
     session->world.data = &session->data;
     interface_init(&session->interface, &session->world, session->world.local_side);
+    tooltip_init(&session->tooltip);
     session->interface.view.scroll_x = header.scroll_x;
     session->interface.view.scroll_y = header.scroll_y;
     return true;
@@ -878,6 +899,14 @@ static bool handle_requests(Session *session, bool *quit)
             audio_set_music_rotation(&session->audio, -1);    /* menu tracks loop */
             audio_play_music(&session->audio, request->text);
             break;
+        case MENU_REQUEST_PLAY_TRACK:
+            /* the jukebox: in a mission the rotation continues after this track
+               (0x469870 runs while the mission is running), in the menus it loops */
+            audio_play_music(&session->audio, request->text);
+            break;
+        case MENU_REQUEST_STOP_TRACK:
+            audio_stop_music(&session->audio);
+            break;
         case MENU_REQUEST_SAMPLE: {
             int sound = audio_sound_id(&session->audio, request->text);
             if (sound >= 0) audio_play_sample(&session->audio, sound, 0x40, 100, 0, 5, 0);
@@ -1009,8 +1038,12 @@ static int run_game(Session *session)
             session->interface.hover_y = input.mouse_y;
             session->interface.cursor_id = 0;
             session->interface.cursor_frame = 0;
+            tooltip_hide(&session->tooltip);
         } else if (session->in_game) {
             interface_update(&session->interface, &session->world, &input, &session->ui);
+            const TooltipSources sources = {&session->ui, &session->attributes, &session->data.text, &session->font,
+                                            session->data.font_map};
+            tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
             if (options->save_path != NULL && input.pressed[KEY_F5]) {
                 SaveHeader header;
                 memset(&header, 0, sizeof header);
@@ -1027,6 +1060,7 @@ static int run_game(Session *session)
                 if (save_game_read(options->save_path, &session->world, &header)) {
                     session->world.data = &session->data;
                     interface_init(&session->interface, &session->world, session->world.local_side);
+                    tooltip_init(&session->tooltip);
                     session->interface.view.scroll_x = header.scroll_x;
                     session->interface.view.scroll_y = header.scroll_y;
                 }

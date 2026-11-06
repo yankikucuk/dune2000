@@ -219,6 +219,31 @@ static void test_infantry_leaves_cells_clean(void)
     free(data);
 }
 
+/* A walking soldier steps through the walk frames 1..6 (0x47c400 runs from
+   the prologue in every state, not only while idle). */
+static void test_infantry_walk_animates(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    uint16_t index = unit_spawn(world, 1, INFANTRY, 2, 2, 2, 2, 0, 0);
+    GameObject *soldier = side_object(&world->sides[1], index);
+    Unit *unit = &soldier->as.unit;
+    EXPECT(unit_order_move(world, &world->sides[1], soldier, 13, 2));
+    bool seen[7] = {false};
+    int walking_ticks = 0;
+    for (int t = 0; t < 400 && unit->state == UNIT_STATE_TRAVEL; t++) {
+        world_tick(world);
+        if (unit->animation_id == 1 && unit->animation_frame <= 6) {
+            seen[unit->animation_frame] = true;
+            walking_ticks++;
+        }
+    }
+    EXPECT(walking_ticks > 30);
+    for (int frame = 1; frame <= 6; frame++) EXPECT(seen[frame]);
+    free(world);
+    free(data);
+}
+
 static void test_harvesting(void)
 {
     GameData *data = make_data();
@@ -281,6 +306,7 @@ int main(void)
     test_passability();
     test_route_and_move();
     test_infantry_leaves_cells_clean();
+    test_infantry_walk_animates();
     test_harvesting();
     test_death();
     return 0;

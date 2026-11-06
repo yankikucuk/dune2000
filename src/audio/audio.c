@@ -304,6 +304,16 @@ void audio_set_music_rotation(Audio *audio, int house)
     audio->music_rotation_house = house;
 }
 
+void audio_stop_music(Audio *audio)
+{
+    if (audio->music_loaded) {
+        pcm_free(&audio->music);
+        audio->music_loaded = false;
+    }
+    audio->music_stem[0] = 0;
+    audio->music_position = 0;
+}
+
 /* TrackForHouse (0x469b10): the shared tracks, plus the house's own ones. */
 static bool track_for_house(const char *stem, int house)
 {

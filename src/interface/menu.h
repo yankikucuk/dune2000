@@ -140,7 +140,9 @@ typedef enum MenuRequestType {
     MENU_REQUEST_MUSIC,                /* text = stem */
     MENU_REQUEST_SAMPLE,               /* text = samples.uib key */
     MENU_REQUEST_LANGUAGE,
-    MENU_REQUEST_MOVIE                 /* text = movie file stem (text.uib value of the MOVIE widget), "" none */
+    MENU_REQUEST_MOVIE,                /* text = movie file stem (text.uib value of the MOVIE widget), "" none */
+    MENU_REQUEST_PLAY_TRACK,           /* the jukebox's PlayCDTrack: text = music stem */
+    MENU_REQUEST_STOP_TRACK            /* the jukebox's StopCDTrack */
 } MenuRequestType;
 
 typedef struct MenuRequest {
@@ -189,6 +191,9 @@ typedef struct MenuSystem {
     char player_name[MENU_STRING_LENGTH];
     char chosen_stem[16];        /* the globe's pick */
     char map_stems[MENU_LIST_ENTRIES][16];   /* GetMapList rows -> map file stems */
+    char music_directory[1024];  /* the .aud music tracks (set by the application), "" none */
+    char track_stems[MENU_LIST_ENTRIES][16]; /* GetCDTracks rows -> music file stems */
+    const char *playing_track;   /* stem of the music playing (gCurrentCDTrack's name, 0x790568), may be NULL */
     bool last_mission_lost;
     bool cd_check_passed;
     unsigned eyes_ms, logo_ms;   /* the main menu's animation timers (0x790058, 0x79005c) */

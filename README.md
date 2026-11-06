@@ -17,7 +17,7 @@ plain C.
 | `src/data/` | readers for the original data files (`PALETTE.BIN`, `.R8/.R16`, `.MAP`, `TILEATR*.BIN`, …) |
 | `src/render/` | software renderer: frame buffer, blits, map view, display list |
 | `src/audio/` | the sample manager, voice queues and mixer; reads `GAMESFX` and `SOUND.RS` |
-| `src/interface/` | the in-game interface (selection, orders, sidebar, HUD) and the menu engine (`menu.c` pages and widgets, `menu_commands.c` script commands, `score.c`, `globe.c`) |
+| `src/interface/` | the in-game interface (selection, orders, sidebar, HUD, `tooltip.c` tooltips) and the menu engine (`menu.c` pages and widgets, `menu_commands.c` script commands, `score.c`, `globe.c`) |
 | `src/platform/` | SDL3 layer (window, input, audio, presenting the frame buffer) |
 | `src/main.c` | entry point and the frame loop |
 | `tests/` | self-contained C tests (CTest) with synthetic fixtures |
@@ -113,7 +113,9 @@ table (`Templates.bin`, `ARMOUR`, `SPEED`, `VARS`, `TILEDATA`, `BUILEXP`,
 tables) and exits;
 `--depth 8|16` starts in 8-bit or 16-bit colour (16 by default, switchable
 from Game Options); `--dump frame.ppm` renders one frame to a PPM file and exits (debugging aid);
-`--dump-page MAINMENU` draws a menu page instead of the map.
+`--dump-page MAINMENU` draws a menu page instead of the map;
+`--dump-mouse X,Y` rests the pointer at a screen point first, so the dump
+shows the tooltip and the cursor there.
 Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
 an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).
 

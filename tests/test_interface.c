@@ -5,6 +5,7 @@
 #include "core/shroud.h"
 #include "core/unit.h"
 #include "interface/interface.h"
+#include "interface/tooltip.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -254,10 +255,84 @@ static void test_sidebar(void)
     free(data);
 }
 
+/* Tooltips (0x4333a0): sidebar icons at once with name and price, the map
+   and the buttons after the pointer rested 18 frames, hidden when it moves. */
+static void test_tooltips(void)
+{
+    GameData *data = make_data();
+    snprintf(data->templates.building_type_names[0], NAME_FIELD, "CONSTRUCTION_YARD");
+    snprintf(data->templates.building_type_names[3], NAME_FIELD, "WIND_TRAP");
+    static UibEntry entries[] = {{"None", "", {0, 0}}, {"Wind_Trap", "Wind Trap", {0, 0}},
+                                 {"Construction_Yard", "Construction Yard", {0, 0}}, {"Repair", "Repair", {0, 0}},
+                                 {"Unrevealed", "Unrevealed Terrain", {0, 0}}, {"Spice", "Spice", {0, 0}}};
+    UibTable text = {NULL, entries, sizeof entries / sizeof entries[0]};
+    static TileAttributes attributes;
+    for (int i = 0; i < 800; i++) attributes.text_id[i] = -1;
+    attributes.text_id[7] = 5;
+    static Font font;
+    font.spacing = 6;          /* no glyphs: every character is 6 pixels wide */
+    font.space_advance = 6;
+    font.line_height = 10;
+    static uint8_t font_map[256];
+    World *world = make_world(data);
+    UiResource *ui = make_ui();
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    Tooltip tooltip;
+    tooltip_init(&tooltip);
+    const TooltipSources sources = {ui, &attributes, &text, &font, font_map};
+
+    /* the windtrap icon (row 1 of the building column): at once, left of the column */
+    interface->hover_x = BUILDING_COLUMN_X + 10;
+    interface->hover_y = ICON_COLUMN_Y + ICON_PITCH + 10;
+    tooltip_update(&tooltip, interface, world, &sources);
+    char price[16];
+    snprintf(price, sizeof price, "$%d", (int)production_building_cost(world, &world->sides[0], WINDTRAP, 0));
+    EXPECT(tooltip.visible && strcmp(tooltip.text, "Wind Trap") == 0 && strcmp(tooltip.price, price) == 0);
+    EXPECT(tooltip.name_box.right == BUILDING_COLUMN_X && tooltip.price_box.top == tooltip.name_box.bottom - 1);
+    EXPECT(tooltip.name_box.bottom - tooltip.name_box.top == 12);
+
+    /* a shrouded map cell: nothing until the pointer rested 18 frames */
+    interface->hover_x = 300;
+    interface->hover_y = 300;
+    tooltip_update(&tooltip, interface, world, &sources);    /* the pointer arrives */
+    EXPECT(!tooltip.visible && tooltip.rest_frames == 0);
+    for (int f = 1; f < TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(!tooltip.visible);
+    tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(tooltip.visible && strcmp(tooltip.text, "Unrevealed Terrain") == 0 && tooltip.price[0] == 0);
+    EXPECT(tooltip.name_box.left == 314 && tooltip.name_box.top == 314);
+    /* moving hides it and the rest starts again */
+    interface->hover_x = 301;
+    tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(!tooltip.visible && tooltip.rest_frames == 0);
+
+    /* a revealed cell shows its terrain name in grey */
+    world->map.cells[9 * world->map.width + 9].shroud = 0;
+    world->map.cells[9 * world->map.width + 9].tile = 7;
+    interface->hover_x = 9 * TILE_PIXELS + 4;
+    interface->hover_y = VIEW_TOP + 9 * TILE_PIXELS + 4;
+    for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(tooltip.visible && tooltip.terrain && strcmp(tooltip.text, "Spice") == 0);
+
+    /* the repair button: after the rest, left of the button on the row at y 160 */
+    interface->hover_x = 500;
+    interface->hover_y = 150;
+    for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(tooltip.visible && strcmp(tooltip.text, "Repair") == 0);
+    EXPECT(tooltip.name_box.right == ui->buttons[UI_BUTTON_REPAIR].x && tooltip.name_box.top == 160);
+    free(interface);
+    free(ui);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_order_queue();
     test_selection_and_clicks();
     test_sidebar();
+    test_tooltips();
     return 0;
 }
