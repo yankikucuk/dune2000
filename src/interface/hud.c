@@ -70,6 +70,34 @@ void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, i
     }
 }
 
+/* "Ready" / "Hold" over a sidebar icon (BlitUIIcons 0x40e670): the colour font
+   centred in the 60-pixel icon width, 16 pixels down (GL_DrawStringCentered
+   0x4161d0). Its palette handle is rewritten every frame from the blink counter
+   0x50b7c8 (0..40): entries 2..15 become (R, G, B) = (c + 20, c + 210, c + 20),
+   a pulsing green; entry 1 keeps the black outline of FONTCOL.FPL. */
+static void draw_icon_label(Framebuffer *buffer, const GameData *data, const HudAssets *assets, const Interface *interface,
+                            int x, int y, const char *text)
+{
+    const Font *font = assets->font_colour;
+    int counter = (int)(interface->frame % 41);
+    uint8_t remap[256] = {0};
+    remap[1] = palette_nearest_in_range(&data->palette, 0, 0, 0, 1, 240);
+    uint8_t green = palette_nearest_in_range(&data->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240);
+    for (int i = 2; i < 16; i++) remap[i] = green;
+    int width = font_string_width(font, assets->font_map, text);
+    int left = x + (ICON_WIDTH - width) / 2;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == ' ') {
+            left += font->space_advance;
+            continue;
+        }
+        const Glyph *glyph = font_glyph(font, assets->font_map, *p);
+        if (glyph == NULL) continue;
+        framebuffer_blit_remap(buffer, &SCREEN_CLIP, left, y + ICON_LABEL_Y, glyph->pixels, glyph->width, glyph->height, remap);
+        left += glyph->width + font->spacing;
+    }
+}
+
 /* ---- selection marks ---- */
 
 static void draw_health_line(Framebuffer *buffer, const GameData *data, int x, int y, int width, int hp, int max_hp)
@@ -204,7 +232,7 @@ static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, c
             double dx = column - image->width / 2.0, dy = row - image->height / 2.0;
             double angle = atan2(dx, -dy) * 180.0 / 3.14159265358979;
             if (angle < 0) angle += 360.0;
-            bool revealed = progress >= PROGRESS_COMPLETE || angle <= sweep;
+            bool revealed = progress >= PROGRESS_COMPLETE || (progress > 0 && angle <= sweep);
             uint8_t value = image->pixels[row * image->width + column];
             if (!revealed) value = assets->grey_remap[value];
             int sx = x + column, sy = y + row;
@@ -268,9 +296,9 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
         if (side->building_build.type == type) {
             draw_icon_with_progress(buffer, data, assets, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
             if (side->building_build.on_hold) {
-                hud_draw_text(buffer, assets, BUILDING_COLUMN_X + 4, y + 4, "Hold", 255);
-            } else if (side->building_build.progress >= PROGRESS_COMPLETE && (interface->frame / 20) % 2 == 0) {
-                hud_draw_text(buffer, assets, BUILDING_COLUMN_X + 4, y + 4, "Ready", 255);
+                draw_icon_label(buffer, data, assets, interface, BUILDING_COLUMN_X, y, "Hold");
+            } else if (side->building_build.progress >= PROGRESS_COMPLETE) {
+                draw_icon_label(buffer, data, assets, interface, BUILDING_COLUMN_X, y, "Ready");
             }
         } else {
             draw_icon(buffer, data, assets, icon, BUILDING_COLUMN_X, y, false);
@@ -292,9 +320,9 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
         }
         if (record != NULL) {
             draw_icon_with_progress(buffer, data, assets, icon, UNIT_COLUMN_X, y, record->progress);
-            if (record->on_hold) hud_draw_text(buffer, assets, UNIT_COLUMN_X + 4, y + 4, "Hold", 255);
-            else if (record->progress >= PROGRESS_COMPLETE && (interface->frame / 20) % 2 == 0) {
-                hud_draw_text(buffer, assets, UNIT_COLUMN_X + 4, y + 4, "Ready", 255);
+            if (record->on_hold) draw_icon_label(buffer, data, assets, interface, UNIT_COLUMN_X, y, "Hold");
+            else if (record->progress >= PROGRESS_COMPLETE) {
+                draw_icon_label(buffer, data, assets, interface, UNIT_COLUMN_X, y, "Ready");
             }
         } else {
             draw_icon(buffer, data, assets, icon, UNIT_COLUMN_X, y, false);
@@ -341,13 +369,15 @@ static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, c
         }
         int template_index = building_house_version(world, side, type);
         if (template_index < 0) continue;
-        bool greyed = side->buildings_of_type[type] == 0 || side->upgrade_level[type] >= 3;
         int icon = data->sprite_index.building_icon[template_index];
         if (side->upgrade_build.type == type) {
             draw_icon_with_progress(buffer, data, assets, icon, x, y, side->upgrade_build.progress);
-            if (side->upgrade_build.on_hold) hud_draw_text(buffer, assets, x + 4, y + 4, "Hold", 255);
+            if (side->upgrade_build.on_hold) draw_icon_label(buffer, data, assets, interface, x, y, "Hold");
+        } else if (production_can_upgrade(world, side, type)) {
+            draw_icon(buffer, data, assets, icon, x, y, false);
         } else {
-            draw_icon(buffer, data, assets, icon, x, y, greyed);
+            /* not upgradeable now: the greyscale copy (0x41a810, the panel 0x40f090) */
+            draw_icon_with_progress(buffer, data, assets, icon, x, y, 0);
         }
     }
 }
@@ -391,20 +421,21 @@ static void draw_radar(Framebuffer *buffer, const Interface *interface, const Wo
     framebuffer_vline(buffer, &radar_clip, view_x + view_w, view_y, view_h, white);
 }
 
+/* The power bar (0x40d070): the background image, then the bar image of the
+   level cut to `ratio` pixels from the bottom (the ratio is the supply as a
+   percentage of the demand, at most the 200-pixel image height): red at
+   50 % or less, yellow below 100 %, green from 100 %. */
 static void draw_power_bar(Framebuffer *buffer, const World *world, const Interface *interface, const HudAssets *assets)
 {
     const Side *side = &world->sides[interface->local_side];
     blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[UI_SINGLE_POWER_BACK], POWER_BAR_X, POWER_BAR_Y);
-    int32_t supply = side->power_supply;
-    int32_t demand = side->power_ratio > 0 ? supply * 100 / side->power_ratio : 0;
-    int height = supply > 0 ? (int)((int64_t)POWER_BAR_HEIGHT * demand / (supply > demand ? supply : demand)) : 0;
-    if (height > POWER_BAR_HEIGHT) height = POWER_BAR_HEIGHT;
-    if (height <= 0) return;
-    int percent = height * 100 / POWER_BAR_HEIGHT;
-    const ResourceImage *bar = &assets->ui->singles[percent <= 50 ? UI_SINGLE_POWER_GREEN : percent < 100 ? UI_SINGLE_POWER_YELLOW : UI_SINGLE_POWER_RED];
+    int ratio = side->power_ratio;
+    if (ratio <= 0) return;
+    const ResourceImage *bar = &assets->ui->singles[ratio >= 100 ? UI_SINGLE_POWER_GREEN : ratio > 50 ? UI_SINGLE_POWER_YELLOW
+                                                                                                         : UI_SINGLE_POWER_RED];
     if (bar->pixels == NULL) return;
-    int top = POWER_BAR_HEIGHT - height;
-    ClipRect clip = {POWER_BAR_X, POWER_BAR_Y + top, POWER_BAR_X + bar->width, POWER_BAR_Y + POWER_BAR_HEIGHT};
+    int height = ratio < bar->height ? ratio : bar->height;
+    ClipRect clip = {POWER_BAR_X, POWER_BAR_Y + bar->height - height, POWER_BAR_X + bar->width, POWER_BAR_Y + bar->height};
     framebuffer_blit_transparent(buffer, &clip, POWER_BAR_X, POWER_BAR_Y, bar->pixels, bar->width, bar->height);
 }
 

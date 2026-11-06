@@ -765,7 +765,7 @@ static int list_visible_rows(const MenuSystem *menu, const MenuWidget *list)
 
 static void value_bar_from_mouse(MenuSystem *menu, MenuPage *page, MenuWidget *bar, int x)
 {
-    int knob = bar->image[1] != NULL ? 0 : bar->width / 5;
+    int knob = bar->width / 5;
     int span = bar->width - knob;
     if (span <= 0 || bar->maximum <= bar->minimum) return;
     int relative = x - bar->x - knob / 2;
@@ -1134,25 +1134,43 @@ static void draw_listbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
     else fill(buffer, column_x, w->y, 16, 16, w->colour[6]);
     if (w->image[4] != NULL) blit(buffer, w->image[4], column_x, w->y + w->height - 16);
     else fill(buffer, column_x, w->y + w->height - 16, 16, 16, w->colour[6]);
+    /* the slider: a thumb sized by the visible share of the rows, the bar picture
+       clipped to it like the value bar knob; the track keeps the button colours */
     int track = w->height - 32;
-    if (w->image[1] != NULL && track > 0) {
-        int slider_height = w->image[1]->height < track ? w->image[1]->height : track;
+    if (track > 0) {
+        bevel(buffer, column_x, w->y + 16, 16, track, w->colour[5], w->colour[4]);
+        int thumb = w->entry_count > rows ? track * rows / w->entry_count : track;
+        if (thumb < 12) thumb = 12;
         int range = w->entry_count > rows ? w->entry_count - rows : 0;
-        int offset = range > 0 ? (track - slider_height) * w->top / range : 0;
-        framebuffer_blit_transparent(buffer, &SCREEN_CLIP, column_x, w->y + 16 + offset, w->image[1]->pixels,
-                                     w->image[1]->width, slider_height);
+        int offset = range > 0 ? (track - thumb) * w->top / range : 0;
+        ClipRect thumb_clip = {column_x, w->y + 16 + offset, column_x + 16, w->y + 16 + offset + thumb};
+        if (w->image[1] != NULL) {
+            framebuffer_blit_transparent(buffer, &thumb_clip, column_x, w->y + 16 + offset, w->image[1]->pixels,
+                                         w->image[1]->width, w->image[1]->height);
+        } else {
+            fill(buffer, column_x, w->y + 16 + offset, 16, thumb, w->colour[6]);
+        }
     }
 }
 
-static void draw_checkbox(Framebuffer *buffer, const MenuWidget *w)
+/* CCheckBox::Draw (0x4731b0): the checked / unchecked picture, else a box
+   filled with the on colour and framed with the border colour when checked,
+   plain off colour when not (0x415780 fills, then draws the top-left and
+   bottom-right edges); the text (EnterText) is centred, in the on colour
+   when checked and the border colour when not. */
+static void draw_checkbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
     const UiImage *image = w->checked ? w->image[0] : w->image[1];
     if (image != NULL) {
         blit(buffer, image, w->x, w->y);
-        return;
+    } else if (w->checked) {
+        fill(buffer, w->x, w->y, w->width, w->height, w->colour[1]);
+        bevel(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[0]);
+    } else {
+        fill(buffer, w->x, w->y, w->width, w->height, w->colour[2]);
     }
-    fill(buffer, w->x, w->y, w->width, w->height, w->checked ? w->colour[1] : w->colour[2]);
-    bevel(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[0]);
+    MenuColour text_colour = w->checked ? w->colour[1] : w->colour[0];
+    menu_draw_text_line(menu, buffer, w->x, w->y, w->width, w->height, widget_text(menu, w), text_colour, TEXT_CENTRE);
 }
 
 static void draw_multistate(Framebuffer *buffer, const MenuWidget *w)
@@ -1169,6 +1187,10 @@ static void draw_multistate(Framebuffer *buffer, const MenuWidget *w)
 static void draw_editbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
     fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
+    /* the focused box is outlined in its cursor colour (JBoxOutLine in the shipped
+       scripts, CEditBox::Draw 0x473b28), the bar colour frames it otherwise */
+    MenuColour frame = w->focused ? w->colour[1] : w->colour[0];
+    bevel(buffer, w->x, w->y, w->width, w->height, frame, frame);
     const Font *font = menu->hud->font;
     int text_width = font_string_width(font, menu->hud->font_map, w->text);
     int top = w->y + (w->height - font->line_height) / 2;
@@ -1186,18 +1208,16 @@ static void draw_valuebar(MenuSystem *menu, Framebuffer *buffer, const MenuWidge
         fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
         bevel(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[3]);
     }
+    /* the knob is width / 5 wide (0x4743f0); the bar picture is blitted with the
+       knob rectangle as its clip (0x4750d1), so only its left part shows, moving */
     int range = w->maximum - w->minimum;
+    int knob = w->width / 5;
+    int offset = range > 0 ? (w->width - knob) * (w->value - w->minimum) / range : 0;
     if (w->image[1] != NULL) {
-        /* the bar image fills from the left up to the value (the shipped bar images are as wide as the box) */
-        int filled = range > 0 ? w->image[1]->width * (w->value - w->minimum) / range : 0;
-        for (int row = 0; row < w->image[1]->height && filled > 0; row++) {
-            framebuffer_blit_transparent(buffer, &SCREEN_CLIP, w->x, w->y + row,
-                                         w->image[1]->pixels + (size_t)row * (size_t)w->image[1]->width, filled, 1);
-        }
+        ClipRect knob_clip = {w->x + offset, w->y, w->x + offset + knob, w->y + w->height};
+        framebuffer_blit_transparent(buffer, &knob_clip, w->x + offset, w->y, w->image[1]->pixels,
+                                     w->image[1]->width, w->image[1]->height);
     } else {
-        int knob = w->width / 5;
-        int span = w->width - knob;
-        int offset = range > 0 ? span * (w->value - w->minimum) / range : 0;
         fill(buffer, w->x + offset, w->y, knob, w->height, w->colour[1]);
         bevel(buffer, w->x + offset, w->y, knob, w->height, w->colour[2], w->colour[3]);
     }
@@ -1229,12 +1249,16 @@ static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
     if (page->has_background) {
         framebuffer_blit_opaque(buffer, &SCREEN_CLIP, 0, 0, page->background.pixels, page->background.width, page->background.height);
     }
-    /* group boxes first, then the rest in script order (CInterface::Draw 0x424630) */
-    for (int pass = 0; pass < 2; pass++) {
+    /* CInterface::Draw (0x424630) draws by kind, not script order: group boxes,
+       buttons, toggles, list boxes, check boxes, multistate boxes, edit boxes,
+       text boxes, value bars, animations, the movie */
+    static const MenuWidgetType ORDER[] = {WIDGET_GROUPBOX, WIDGET_BUTTON, WIDGET_TOGGLE, WIDGET_LISTBOX, WIDGET_CHECKBOX,
+                                           WIDGET_MULTISTATE, WIDGET_EDITBOX, WIDGET_TEXTBOX, WIDGET_VALUEBAR,
+                                           WIDGET_ANIMATION, WIDGET_MOVIE};
+    for (size_t pass = 0; pass < sizeof ORDER / sizeof ORDER[0]; pass++) {
         for (int i = 0; i < page->widget_count; i++) {
             const MenuWidget *w = &page->widgets[i];
-            bool group = w->type == WIDGET_GROUPBOX;
-            if (group != (pass == 0)) continue;
+            if (w->type != ORDER[pass]) continue;
             switch (w->type) {
             case WIDGET_GROUPBOX:
                 if (w->image[0] != NULL) blit(buffer, w->image[0], w->x, w->y);
@@ -1245,7 +1269,7 @@ static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
                 break;
             case WIDGET_BUTTON: case WIDGET_TOGGLE: draw_button(menu, buffer, w); break;
             case WIDGET_LISTBOX: draw_listbox(menu, buffer, w); break;
-            case WIDGET_CHECKBOX: draw_checkbox(buffer, w); break;
+            case WIDGET_CHECKBOX: draw_checkbox(menu, buffer, w); break;
             case WIDGET_MULTISTATE: draw_multistate(buffer, w); break;
             case WIDGET_EDITBOX: draw_editbox(menu, buffer, w); break;
             case WIDGET_TEXTBOX: draw_textbox(menu, buffer, w); break;

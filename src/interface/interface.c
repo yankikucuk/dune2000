@@ -314,6 +314,7 @@ static void press_button(Interface *interface, World *world, int button)
     case UI_BUTTON_REPAIR: interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_REPAIR ? CURSOR_MODE_NORMAL : CURSOR_MODE_REPAIR; break;
     case UI_BUTTON_SELL: interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_SELL ? CURSOR_MODE_NORMAL : CURSOR_MODE_SELL; break;
     case UI_BUTTON_MAP: interface->map_toggle = !interface->map_toggle; break;
+    case UI_BUTTON_OPTIONS: interface->menu_requested = true; break;    /* the top-left Options button: the in-game menu */
     case UI_BUTTON_GUARD: queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT); break;
     case UI_BUTTON_RETREAT: {
         /* the retreat point (0x457310): the own base centre, else the first ground unit */
@@ -650,7 +651,7 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
     }
     if (input->pressed[KEY_ESCAPE]) {
         if (interface->cursor_mode != CURSOR_MODE_NORMAL) interface->cursor_mode = CURSOR_MODE_NORMAL;
-        else interface->quit_requested = true;
+        else interface->menu_requested = true;
     }
 }
 
@@ -687,6 +688,8 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
             interface->cursor_id = CURSOR_ATTACK;
         } else if (kind == OBJECT_FREE && interface->selection.unit_count > 0) {
             interface->cursor_id = CURSOR_MOVE;
+        } else if (kind != OBJECT_FREE && side == interface->local_side) {
+            interface->cursor_id = CURSOR_SELECT;
         }
         break;
     }

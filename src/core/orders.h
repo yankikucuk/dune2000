@@ -13,7 +13,7 @@ struct World;
 
 #define ORDER_MAX_ENTRIES 64
 #define ORDER_QUEUE_SIZE 256
-#define ORDER_LATENCY_SINGLE 40     /* 0x4ddca0 in single player (spec 6.2) */
+#define ORDER_LATENCY_SINGLE 2      /* 0x4ddca0 for campaign and skirmish: InitNetwork 0x442d02 copies 0x4ddcdc (2) */
 
 enum OrderType {
     ORDER_MOVE = 19, ORDER_ATTACK_UNIT = 20, ORDER_ATTACK_BUILDING = 21, ORDER_ATTACK_TILE = 22,

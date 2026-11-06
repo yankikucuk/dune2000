@@ -44,6 +44,10 @@ void production_cancel_building(struct World *world, Side *side);
 bool production_place_building(struct World *world, Side *side, int type_id, int x, int y);
 bool production_pick_unit(struct World *world, Side *side, int template_index);
 void production_cancel_unit(struct World *world, Side *side, int template_index);
+/* CanUpgrade (0x42b0b0): the side owns a building of the type, its level is below 3
+   and the tech level of the next upgrade level is within the side's tech level. */
+bool production_can_upgrade(const struct World *world, const struct Side *side, int type_id);
+
 bool production_pick_upgrade(struct World *world, Side *side, int type_id);
 void production_cancel_upgrade(struct World *world, Side *side);
 

@@ -20,6 +20,7 @@
 #define ICON_WIDTH 60
 #define ICON_HEIGHT 47
 #define ICON_PITCH 47
+#define ICON_LABEL_Y 16                /* "Ready" / "Hold" below the icon top (0x40e9d8) */
 #define BUILDING_COLUMN_X 501
 #define UNIT_COLUMN_X 563
 #define ICON_COLUMN_Y 184
@@ -41,7 +42,9 @@ enum SidebarPage { PAGE_BUILD = 1, PAGE_STARPORT = 2, PAGE_UPGRADE = 3 };
 
 /* Mouse cursor ids of MOUSE.R8 (33 cursors x 8 frames, set through 0x434200). */
 enum CursorId {
-    CURSOR_ARROW = 0, CURSOR_RADAR = 1, CURSOR_ATTACK = 5, CURSOR_MOVE = 6, CURSOR_SELL = 7, CURSOR_REPAIR = 8,
+    /* MOUSE.R8 cursor ids, identified from the pictures (spec 4.8 does not name them):
+       1 green arrowed ring, 2 red ring, 5 pulsing corner brackets, 6 a small green ring */
+    CURSOR_ARROW = 0, CURSOR_MOVE = 1, CURSOR_ATTACK = 2, CURSOR_SELECT = 5, CURSOR_RADAR = 1, CURSOR_SELL = 7, CURSOR_REPAIR = 8,
     CURSOR_ORNITHOPTER = 9, CURSOR_SELL_OK = 10, CURSOR_REPAIR_OK = 11, CURSOR_SCROLL_FIRST = 22, CURSOR_DEATH_HAND = 30
 };
 
@@ -75,7 +78,7 @@ typedef struct Interface {
     int message_age[4];
     bool placement_valid;
     int hover_x, hover_y;
-    bool quit_requested;
+    bool menu_requested;                    /* Escape or the Options button: open the in-game menu */
     GameMessage new_messages[16];           /* announcements drained this frame, for the audio layer */
     int new_message_count;
     int response_count;                     /* unit responses requested this frame */

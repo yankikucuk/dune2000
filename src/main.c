@@ -796,9 +796,9 @@ static int run_game(Session *session)
                     session->interface.view.scroll_y = header.scroll_y;
                 }
             }
-            if (session->interface.quit_requested) {
+            if (session->interface.menu_requested) {
                 /* ESC opens the in-game menu above the paused game (11.4) */
-                session->interface.quit_requested = false;
+                session->interface.menu_requested = false;
                 refresh_save_slots(session);
                 menu->over_game = true;
                 menu_open(menu, "INGAME");

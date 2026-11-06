@@ -241,7 +241,7 @@ static void test_special_weapons_and_protection(void)
     }
     EXPECT(launches == 1 && side->unit_queue[0].launched == 1);
     /* the next pass of the same phase comes 256 ticks later: by then the order
-       has run (latency 40) and consumed the slot, so nothing is queued again */
+       has run (latency 2) and consumed the slot, so nothing is queued again */
     world->ticks = 127 + 256;
     world_tick(world);
     launches = 0;

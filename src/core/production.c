@@ -1,4 +1,6 @@
 #include "core/production.h"
+
+#define SOUND_BUILD_CONCRETE 42    /* samples.uib S_BUILDCONC */
 #include "core/building.h"
 #include "core/credits.h"
 #include "core/delivery.h"
@@ -251,6 +253,7 @@ bool production_place_building(World *world, Side *side, int type_id, int x, int
     if (record->type != type_id || record->progress < PROGRESS_COMPLETE) return false;
     if (template->kind == BUILDING_KIND_CONCRETE) {
         building_lay_concrete(world, side->index, template->solid_mask, x, y);
+        world_sound_at(world, SOUND_BUILD_CONCRETE, x, y);    /* S_BUILDCONC, 0x44020a */
     } else {
         if (!building_footprint_free(world, template_index, x, y)) {
             world_announce(world, side->index, MESSAGE_CANT_BUILD);
@@ -310,10 +313,7 @@ void production_cancel_unit(World *world, Side *side, int template_index)
 bool production_pick_upgrade(World *world, Side *side, int type_id)
 {
     ProductionRecord *record = &side->upgrade_build;
-    if (type_id < 0 || type_id >= TYPE_COUNT || side->buildings_of_type[type_id] == 0) return false;
-    int template_index = building_house_version(world, side, type_id);
-    if (template_index < 0 || side->upgrade_level[type_id] >= 3) return false;
-    if (templates_of(world)->buildings[template_index].cost[side->upgrade_level[type_id] + 1] <= 0) return false;
+    if (!production_can_upgrade(world, side, type_id)) return false;    /* 0x42b0b0 */
     if (record->type == type_id && record->on_hold) {
         record->on_hold = 0;
         return true;
@@ -549,6 +549,27 @@ void production_starport_offers(World *world, Side *side)
         if (version < 0 || !templates->units[version].starport) continue;
         side->starport_offers[count++] = (uint8_t)version;
     }
+    /* the eight upgrade slots: every building type with a tech level for upgrade
+       level 1 (template +0x11 != 0xff), in template order, once per type */
+    bool listed[TYPE_COUNT] = {false};
+    count = 0;
+    for (int i = 0; i < STARPORT_OFFERS; i++) side->starport_upgrades[i] = 0xff;
+    for (int i = 0; i < templates->building_count && count < STARPORT_OFFERS; i++) {
+        const BuildingTemplate *template = &templates->buildings[i];
+        if (template->tech_level[1] == 0xff || template->type_id >= TYPE_COUNT || listed[template->type_id]) continue;
+        listed[template->type_id] = true;
+        side->starport_upgrades[count++] = template->type_id;
+    }
+}
+
+bool production_can_upgrade(const World *world, const Side *side, int type_id)
+{
+    if (type_id < 0 || type_id >= TYPE_COUNT || side->buildings_of_type[type_id] == 0) return false;
+    int level = side->upgrade_level[type_id];
+    if (level >= 3) return false;
+    int template_index = building_house_version(world, side, type_id);
+    if (template_index < 0) return false;
+    return templates_of(world)->buildings[template_index].tech_level[level + 1] <= side->tech_level;
 }
 
 void production_starport_tick(World *world, Side *side)

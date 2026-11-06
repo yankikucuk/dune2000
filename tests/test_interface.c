@@ -243,7 +243,7 @@ static void test_sidebar(void)
     input.left_released = false;
     input.pressed[KEY_ESCAPE] = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->quit_requested);
+    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->menu_requested);
     /* placement: adjacent to the yard only */
     EXPECT(interface_placement_valid(world, 0, WINDTRAP, 4, 2));
     EXPECT(!interface_placement_valid(world, 0, WINDTRAP, 20, 20));
