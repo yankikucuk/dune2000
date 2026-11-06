@@ -1356,19 +1356,47 @@ static bool attack_building(World *world, Side *side, GameObject *object)
         }
     }
     if (kind == KIND_ENGINEER || kind == KIND_SABOTEUR) {
-        unit->destination_x = (uint8_t)best_x;
-        unit->destination_y = (uint8_t)best_y;
-        if (best <= 1 && unit->steps_left == 0) {
+        /* 0x47f177: once a solid cell of the building lies within one tile,
+           diagonals included (0x4a13e0), and no step is pending, the unit
+           goes in - or idles when the building is being entered, sold or
+           removed, or is not one it may enter (engineers 0x400, saboteurs
+           0x200). Going in releases its cells, uses it up, marks the
+           building and drops any cloak (0x487800). */
+        int cell_x = 0, cell_y = 0;
+        bool touching = false;
+        int unit_tile_x = (unit->x >> 16) / TILE_PIXELS, unit_tile_y = (unit->y >> 16) / TILE_PIXELS;
+        for (int row = 0; row < 4 && !touching; row++) {
+            for (int column = 0; column < 4 && !touching; column++) {
+                if (!((template->solid_mask >> (row * 4 + column)) & 1u)) continue;
+                int cx = building->origin_x + column, cy = building->origin_y + row;
+                if (abs(cx - unit_tile_x) <= 1 && abs(cy - unit_tile_y) <= 1) {
+                    touching = true;
+                    cell_x = cx;
+                    cell_y = cy;
+                }
+            }
+        }
+        if (touching && unit->steps_left == 0) {
             uint32_t needed = kind == KIND_ENGINEER ? BUILDING_CAPTURABLE : BUILDING_REAL;
-            if (!(building->flags & needed) || (building->flags & (BUILDING_BEING_ENTERED | BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW))) {
+            if ((building->flags & (BUILDING_BEING_ENTERED | BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW))
+                || !(building->flags & needed)) {
+                unit_set_state(world, object, UNIT_STATE_IDLE);
                 return true;
             }
-            target->as.building.flags |= BUILDING_BEING_ENTERED;
             unit_release_cells(world, object, side->index);
-            unit->flags |= UNIT_CONSUMED;
+            unit->destination_x = (uint8_t)cell_x;
+            unit->destination_y = (uint8_t)cell_y;
             unit_set_state(world, object, UNIT_STATE_ENTER_BUILDING);
+            unit->flags |= UNIT_CONSUMED;
+            target->as.building.flags |= BUILDING_BEING_ENTERED;
+            if ((unit->flags & UNIT_HIDDEN) && unit->cloak_timer == 0) {
+                unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+                unit->cloak_timer = 22;
+            }
             return true;
         }
+        unit->destination_x = (uint8_t)best_x;
+        unit->destination_y = (uint8_t)best_y;
         move_unit(world, side, object, world->tick_random);
         return true;
     }
@@ -1864,24 +1892,46 @@ static bool death_hand_flight(World *world, Side *side, GameObject *object)
 /* State 23: the engineer captures, the saboteur destroys (spec 7.1.2). */
 static void state_enter_building(World *world, Side *side, GameObject *object)
 {
+    /* State 23 (0x482423): first the unit walks onto the building cell; then,
+       if the building still stands and is not being sold or removed, the
+       engineer captures it (0x4565f0) or the saboteur blows it up
+       (0x484c70); either way the unit is used up (KillUnit 0x485030, the
+       saboteur's own blast included) */
     Unit *unit = &object->as.unit;
+    if (move_unit_simple(world, side, object, false, false)) return;
     GameObject *target = target_of(world, unit);
-    if (target != NULL && target->kind == OBJECT_BUILDING && target->as.building.state != BUILDING_STATE_DYING) {
+    int victim_side = unit->target_side;
+    if (target != NULL && target->kind == OBJECT_BUILDING
+        && !(target->as.building.flags & (BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW))) {
         int kind = template_of(world, unit)->special_kind;
-        int victim_side = unit->target_side;
+        Side *victim = &world->sides[victim_side];
         if (kind == KIND_ENGINEER) {
-            world_announce(world, victim_side, MESSAGE_BUILDING_LOST);
-            building_capture(world, victim_side, side->index, unit->target_index);
+            if (building_capture(world, victim_side, side->index, unit->target_index)) {
+                victim->buildings_lost++;
+                side->enemy_buildings_destroyed++;
+                side->buildings_captured++;
+                combat_neutral_becomes_hostile(world, victim_side, side->index);
+                if (side->index == world->local_side) {
+                    world_announce(world, side->index, MESSAGE_CAPTURE);
+                } else if (victim_side == world->local_side) {
+                    world_announce(world, victim_side, MESSAGE_BUILDING_LOST);
+                    int text = uib_find_key_nocase(&world->data->text, "BuildingEngineered");
+                    if (text >= 0) world_announce_text(world, text);
+                }
+            }
         } else {
+            victim->buildings_lost++;
+            side->enemy_buildings_destroyed++;
+            combat_neutral_becomes_hostile(world, victim_side, side->index);
             building_destroy(world, victim_side, unit->target_index, false);
+            world_announce(world, victim_side, MESSAGE_BUILDING_LOST);
         }
-        combat_neutral_becomes_hostile(world, victim_side, side->index);
     }
+    unit->flags |= UNIT_NOT_DRAWN;
+    unit_set_animation(world, unit, 0);
     side->units_lost++;
     side->units_lost_per_template[unit->template_index]++;
-    unit->death_delay = 0;
-    unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;
-    unit->state = UNIT_STATE_DYING;
+    unit_kill_body(world, side->index, object->index, side->index, 0);
 }
 
 /* 0x47ff55, every 16 ticks: while stealth is on the meter drains by 4 and,
@@ -2112,12 +2162,18 @@ bool unit_order_move(World *world, Side *side, GameObject *object, int x, int y)
 
 bool unit_order_attack(World *world, Side *side, GameObject *object, int target_side, uint16_t target_index, ObjectKind kind)
 {
+    /* orders 20 / 21 (0x43f6c8): no weapon test here - SetUnitState refuses
+       unarmed units except engineers and saboteurs against buildings; only
+       a unit that may be moved now takes the order, and the target is set
+       once the state was accepted */
     Unit *unit = &object->as.unit;
     (void)side;
-    if (template_of(world, unit)->primary_weapon == 0xff) return false;
+    if (!unit_can_be_displaced(world, object, true)) return false;
+    if (!unit_set_state(world, object, kind == OBJECT_UNIT ? UNIT_STATE_ATTACK_UNIT : UNIT_STATE_ATTACK_BUILDING)) return false;
+    unit->previous_state = 1;
     unit->target_side = (uint8_t)target_side;
     unit->target_index = target_index;
-    return unit_set_state(world, object, kind == OBJECT_UNIT ? UNIT_STATE_ATTACK_UNIT : UNIT_STATE_ATTACK_BUILDING);
+    return true;
 }
 
 bool unit_order_guard(World *world, Side *side, GameObject *object)

@@ -362,6 +362,18 @@ static void scroll_column(Interface *interface, int *scroll, int step, int count
     ui_sample(interface, "S_ICONSCROLL");
 }
 
+/* 0x4a25c0: every selected unit is of the special kind. */
+static bool selection_all_of_kind(const Interface *interface, const World *world, int kind)
+{
+    const Side *side = &world->sides[interface->local_side];
+    if (interface->selection.unit_count == 0) return false;
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        const Unit *unit = &side_object_const(side, interface->selection.units[i])->as.unit;
+        if (world->data->templates.units[unit->template_index].special_kind != kind) return false;
+    }
+    return true;
+}
+
 /* 0x4a24b0: one of the selected units carries a primary weapon. */
 static bool selection_has_armed_unit(const Interface *interface, const World *world)
 {
@@ -585,10 +597,17 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         return;
     }
     if (kind == OBJECT_BUILDING) {
-        side_object(&world->sides[side], index)->as.building.flash_countdown = 7;    /* 0x487580: +0x38 = 7 */
+        Building *building = &side_object(&world->sides[side], index)->as.building;
         if (interface->selection.unit_count > 0) {
+            /* 0x42d7aa: a selection of only saboteurs needs a building they
+               may enter (0x200), only engineers one they may capture (0x400);
+               otherwise nothing happens. The target flashes when ordered. */
+            if (selection_all_of_kind(interface, world, KIND_SABOTEUR) && !(building->flags & BUILDING_REAL)) return;
+            if (selection_all_of_kind(interface, world, KIND_ENGINEER) && !(building->flags & BUILDING_CAPTURABLE)) return;
+            building->flash_countdown = 7;    /* 0x487580: +0x38 = 7 */
             queue_selection_order(interface, world, ORDER_ATTACK_BUILDING, tile_x, tile_y, side, index);
         } else if (interface->selection.building != NO_OBJECT) {
+            building->flash_countdown = 7;
             queue_building_order(interface, world, ORDER_BUILDING_ATTACK_BUILDING, interface->selection.building, side, index);
         }
         return;
@@ -788,6 +807,26 @@ static int special_action_cursor(const Interface *interface, World *world, Objec
     return possible ? CURSOR_DEPLOY : CURSOR_NO_DEPLOY;
 }
 
+/* 0x42b6b5: over another side's building with units selected - attack
+   when one of them is armed, else sabotage for a selected saboteur over a
+   building it may enter (0x200), else "enter" for a selected engineer over
+   one it may capture (0x400), else the "no action" cursor. */
+static int enemy_building_cursor(const Interface *interface, const World *world, int side, uint16_t index)
+{
+    if (selection_has_armed_unit(interface, world)) return CURSOR_ATTACK;
+    uint32_t flags = side_object_const(&world->sides[side], index)->as.building.flags;
+    bool saboteur = false, engineer = false;
+    const Side *mine = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        int kind = world->data->templates.units[side_object_const(mine, interface->selection.units[i])->as.unit.template_index].special_kind;
+        saboteur |= kind == KIND_SABOTEUR;
+        engineer |= kind == KIND_ENGINEER;
+    }
+    if (saboteur) return (flags & BUILDING_REAL) ? CURSOR_SABOTAGE : CURSOR_NO_ACTION;
+    if (engineer && (flags & BUILDING_CAPTURABLE)) return CURSOR_ENTER;
+    return CURSOR_NO_ACTION;
+}
+
 static void choose_cursor(Interface *interface, World *world, const InputState *input)
 {
     int x = input->mouse_x, y = input->mouse_y;
@@ -822,7 +861,9 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
     case CURSOR_MODE_PLACE: interface->cursor_id = CURSOR_ARROW; break;
     default:
         kind = interface_object_at(world, &interface->view, x, y, &side, &index);
-        if (kind != OBJECT_FREE && side != interface->local_side && world->diplomacy[interface->local_side][side] != 0
+        if (kind == OBJECT_BUILDING && side != interface->local_side && interface->selection.unit_count > 0) {
+            interface->cursor_id = enemy_building_cursor(interface, world, side, index);
+        } else if (kind != OBJECT_FREE && side != interface->local_side && world->diplomacy[interface->local_side][side] != 0
             && (interface->selection.unit_count > 0 || interface->selection.building != NO_OBJECT)) {
             interface->cursor_id = CURSOR_ATTACK;
         } else if (kind == OBJECT_FREE && interface->selection.unit_count > 0) {

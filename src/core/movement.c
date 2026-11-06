@@ -880,7 +880,12 @@ static void reserve_next_tile(World *world, Side *side, Unit *unit, const UnitTe
 }
 
 /* Advance along the current step; hands the tile over at the half step. */
-static void advance_step(World *world, Side *side, GameObject *object, int32_t step, bool unblock_from)
+/* One tick of a tile step. MoveUnit hands the tile over only once the next
+   cell has been marked for the unit (flag bit 28); MoveUnitSimple
+   (0x47dd62..0x47de66, `simple`) hands it over unconditionally mid-step and
+   clears the half-way mark, so a unit walking into a building (state 23,
+   no blockTo) still arrives on the building cell. */
+static void advance_step(World *world, Side *side, GameObject *object, int32_t step, bool unblock_from, bool simple)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
@@ -892,8 +897,10 @@ static void advance_step(World *world, Side *side, GameObject *object, int32_t s
     if (unit->steps_left > 0) {
         unit->steps_left--;
     }
+    bool handed_over = unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y;
     if (unit->steps_left < unit->half_step || unit->steps_left == 0) {
-        if (unit->flags & UNIT_BLOCK_TO_MARKED) {
+        if (simple) unit->half_step = 0;
+        if (simple ? !handed_over : (unit->flags & UNIT_BLOCK_TO_MARKED) != 0) {
             if (unblock_from) {
                 release_cell(world, unit, template, unit->tile_x, unit->tile_y, unit->slot_current);
             }
@@ -979,7 +986,7 @@ bool move_unit(World *world, Side *side, GameObject *object, int random_word)
     if (template->infantry) {
         unit_set_animation(world, unit, 1);
     }
-    advance_step(world, side, object, unit->step, true);
+    advance_step(world, side, object, unit->step, true, false);
     return true;
 }
 
@@ -1035,6 +1042,6 @@ bool move_unit_simple(World *world, Side *side, GameObject *object, bool unblock
     if (template->infantry) {
         unit_set_animation(world, unit, 1);
     }
-    advance_step(world, side, object, unit->step, unblock_from);
+    advance_step(world, side, object, unit->step, unblock_from, true);
     return true;
 }

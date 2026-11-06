@@ -57,6 +57,11 @@ void combat_damage_tiles(struct World *world, int x, int y, int32_t height, int 
 /* Kill a unit (0x485030 with the counters of 0x487b30 / DamageTiles). */
 void unit_kill(struct World *world, int side, uint16_t index, int killer_side, uint16_t killer_index, int animation);
 
+/* KillUnit (0x485030) alone: the death animation, explosions, cry, the
+   saboteur / Sardaukar blast and the dying state, without the loss
+   counters or the "unit lost" voice (a unit entering a building). */
+void unit_kill_body(struct World *world, int side, uint16_t index, int killer_side, int animation);
+
 /* Cloaking (0x487850) and the hidden test (0x487830). */
 void unit_cloak_tick(struct World *world, int side, Unit *unit, int x, int y);
 bool unit_is_hidden(const Unit *unit);

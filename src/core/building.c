@@ -845,17 +845,19 @@ bool building_capture(World *world, int victim_side, int new_side, uint16_t inde
        forgotten. The primary bit stays as the new side's spawn decided it,
        and the "being entered" mark of the capture is dropped so the
        building can be sold later. */
-    uint32_t primary = new_building->flags & BUILDING_PRIMARY;
+    uint8_t was_selected = old_building->selected;
     *new_building = *old_building;
     new_building->hit_points = hit_points;
-    new_building->flags = (old_building->flags & ~(uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY | BUILDING_BEING_ENTERED
-                                                             | BUILDING_SILENT_REMOVAL))
-                        | primary | BUILDING_CAPTURED;
+    /* 0x4567eb: a primary loses that mark together with the busy flag; the
+       repair and "being entered" marks go, the captured mark comes */
+    uint32_t flags = old_building->flags & ~(uint32_t)BUILDING_SILENT_REMOVAL;
+    if (flags & BUILDING_PRIMARY) flags &= ~(uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY);
+    new_building->flags = (flags & ~(uint32_t)(BUILDING_REPAIR_ON | BUILDING_BEING_ENTERED)) | BUILDING_CAPTURED;
     new_building->state = BUILDING_STATE_IDLE;
     new_building->target_index = NO_OBJECT;
     new_building->attacker_index = NO_OBJECT;
     new_building->attacker_side = 0xff;
-    new_building->selected = 1;
+    new_building->selected = was_selected;    /* 0x456752: selected only if it was */
     if (template->kind == BUILDING_KIND_REFINERY || template->kind == BUILDING_KIND_SILO) {
         int32_t capacity = victim->spice_capacity > 0 ? victim->spice_capacity : 1;
         int32_t moved = victim->spice * 2000 / capacity;
@@ -864,7 +866,20 @@ bool building_capture(World *world, int victim_side, int new_side, uint16_t inde
     }
     old_building->death_countdown = 1;
     old_building->state = BUILDING_STATE_DYING;
-    old_building->flags |= BUILDING_NO_SURVIVORS;
-    world->sides[new_side].buildings_captured++;
+    old_building->flags |= BUILDING_NO_SURVIVORS | BUILDING_CAPTURE_MARK;    /* 0x4567e2: 0x110000 */
+    /* 0x456807: the victim's harvesters unloading at a captured refinery
+       change sides with it and stay docked at the new record */
+    for (uint16_t i = side_first(victim, OBJECT_UNIT); i != NO_OBJECT;) {
+        uint16_t next = side_object(victim, i)->next;
+        Unit *unit = &side_object(victim, i)->as.unit;
+        if (world->data->templates.units[unit->template_index].special_kind == KIND_HARVESTER
+            && unit->state == UNIT_STATE_UNLOAD && unit->refinery_index == index) {
+            victim->units_lost++;
+            victim->units_lost_per_template[unit->template_index]++;
+            uint16_t moved = unit_transfer_side(world, victim_side, i, new_side, true);
+            if (moved != NO_OBJECT) side_object(&world->sides[new_side], moved)->as.unit.refinery_index = copy;
+        }
+        i = next;
+    }
     return true;
 }

@@ -668,6 +668,7 @@ static const char *message_text(GameMessage message)
     case MESSAGE_PORT_ORDER: return "Starport order placed";
     case MESSAGE_SELL: return "Building sold";
     case MESSAGE_BUILDING_LOST: return "Building lost";
+    case MESSAGE_CAPTURE: return "Building captured";
     case MESSAGE_UNIT_LOST: return "Unit lost";
     case MESSAGE_UNDER_ATTACK: return "Base under attack";
     case MESSAGE_HARVESTER_ATTACKED: return "Harvester under attack";

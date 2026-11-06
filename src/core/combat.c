@@ -491,7 +491,18 @@ void unit_kill(World *world, int side_index, uint16_t index, int killer_side, ui
         && unit->target_index != NO_OBJECT) {
         unit_kill(world, side_index, unit->target_index, killer_side, killer_index, animation);   /* the cargo dies too */
     }
-    /* KillUnit (0x485030) */
+    unit_kill_body(world, side_index, index, killer_side, animation);
+}
+
+void unit_kill_body(World *world, int side_index, uint16_t index, int killer_side, int animation)
+{
+    /* KillUnit (0x485030): the counters and the "unit lost" voice belong
+       to its callers */
+    Side *side = &world->sides[side_index];
+    GameObject *object = side_object(side, index);
+    Unit *unit = &object->as.unit;
+    if (object->kind != OBJECT_UNIT || unit->state == UNIT_STATE_DYING) return;
+    const UnitTemplate *template = unit_template(world, unit);
     if (template->infantry) {
         /* a death animation 9..13, a random one of 9..12 when none was chosen */
         if (animation < ANIMATION_DEATH_FIRST || animation > ANIMATION_DEATH_LAST) {

@@ -210,6 +210,7 @@ static const char *message_key(GameMessage message)
     case MESSAGE_REPAIR_UNIT: return "REPAIRUNIT";
     case MESSAGE_UNIT_REPAIRED: return "UNITREPAIRED";
     case MESSAGE_BUILDING_LOST: return "BUILDINGLOST";
+    case MESSAGE_CAPTURE: return "CAPTURE";
     case MESSAGE_UNIT_LOST: return "UNITLOST";
     case MESSAGE_UNDER_ATTACK: return "UNDERATTACK";
     case MESSAGE_HARVESTER_ATTACKED: return "HARVATTACK";

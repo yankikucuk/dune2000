@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { TANK = 0, HARVESTER = 1, CARRYALL = 2, WORM = 3, DEVASTATOR = 4, THUMPER = 5, DEVIATOR = 6, MISSILE = 7 };
+enum { TANK = 0, HARVESTER = 1, CARRYALL = 2, WORM = 3, DEVASTATOR = 4, THUMPER = 5, DEVIATOR = 6, MISSILE = 7, ENGINEER = 8, SABOTEUR = 9 };
 enum { REFINERY = 0, PAD = 1, PALACE = 2 };
 enum { GUN = 0, DEV_BULLET = 1, DEVIATOR_BULLET = 2, WARHEAD_BULLET = 3 };
 
@@ -21,8 +21,8 @@ static GameData *make_data(void)
 {
     GameData *data = calloc(1, sizeof *data);
     Templates *t = &data->templates;
-    t->unit_count = 8;
-    for (int i = 0; i < 8; i++) {
+    t->unit_count = 10;
+    for (int i = 0; i < 10; i++) {
         UnitTemplate *u = &t->units[i];
         u->house_mask = 0xff;
         u->type_id = (uint8_t)i;
@@ -54,6 +54,10 @@ static GameData *make_data(void)
     t->units[MISSILE].special_kind = KIND_DEATH_HAND;
     t->units[MISSILE].primary_weapon = WARHEAD_BULLET;
     t->units[MISSILE].speed = 491520;    /* 7.5 px, the retail DEATH_HAND (the trig tables stop at 16 px) */
+    t->units[ENGINEER].special_kind = KIND_ENGINEER;
+    t->units[ENGINEER].infantry = 1;
+    t->units[SABOTEUR].special_kind = KIND_SABOTEUR;
+    t->units[SABOTEUR].infantry = 1;
     t->bullet_count = 4;
     for (int b = 0; b < 4; b++) {
         t->bullets[b].speed = 8 << 16;
@@ -266,6 +270,32 @@ static void test_devastator_deviator_repair(void)
     free(data);
 }
 
+/* Orders 21 (0x43f6c8) for unarmed infantry: the engineer walks into a
+   building it may capture and the building changes sides (0x4565f0); the
+   saboteur walks in and destroys it (0x482423). Both are used up. */
+static void test_engineer_and_saboteur(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    Side *enemy = &world->sides[1];
+    uint16_t refinery = building_spawn(world, 1, REFINERY, 10, 10, true, false, true);
+    side_object(enemy, refinery)->as.building.flags |= BUILDING_CAPTURABLE;
+    uint16_t engineer = unit_spawn(world, 0, ENGINEER, 6, 11, 6, 11, 0, 0);
+    EXPECT(unit_order_attack(world, side, side_object(side, engineer), 1, refinery, OBJECT_BUILDING));
+    run(world, 300);
+    EXPECT(enemy->lists[OBJECT_BUILDING].count == 0 && side->lists[OBJECT_BUILDING].count == 1);
+    EXPECT(side->lists[OBJECT_UNIT].count == 0 && side->buildings_captured == 1 && enemy->buildings_lost == 1);
+    uint16_t pad = building_spawn(world, 1, PAD, 20, 20, true, false, true);
+    uint16_t saboteur = unit_spawn(world, 0, SABOTEUR, 17, 21, 17, 21, 0, 0);
+    EXPECT(unit_order_attack(world, side, side_object(side, saboteur), 1, pad, OBJECT_BUILDING));
+    run(world, 300);
+    EXPECT(enemy->lists[OBJECT_BUILDING].count == 0 && side->lists[OBJECT_UNIT].count == 0);
+    EXPECT(enemy->buildings_lost == 2);
+    free(world);
+    free(data);
+}
+
 /* Palace items charge on their own (0x42e550) and, once charged, wait in
    the queue for order 48 instead of leaving the palace (0x42ee36). */
 static void test_palace_item_charges_and_waits(void)
@@ -329,5 +359,6 @@ int main(void)
     test_sandworm_and_thumper();
     test_devastator_deviator_repair();
     test_death_hand();
+    test_engineer_and_saboteur();
     return 0;
 }
