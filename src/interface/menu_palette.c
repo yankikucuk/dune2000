@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SAMPLE_LIMIT 262144
+#define PICTURE_SAMPLES 65536
 
 typedef struct ColourBox {
     uint32_t *first;
@@ -60,25 +60,28 @@ void menu_palette_build(Palette *out, const UibTable *colours, UiImage *const *i
     int first_free = MENU_NAMED_COLOURS + 1;
     int free_entries = 256 - first_free;
 
-    /* sample the opaque pixels of every picture, evenly */
-    size_t total = 0;
+    /* sample every picture on its own: small pictures (buttons, boxes) entirely,
+       large ones (backgrounds) thinned to PICTURE_SAMPLES, so the few colours of
+       a button are not drowned by a full-screen background */
+    size_t capacity = 0;
     for (int i = 0; i < image_count; i++) {
-        if (images[i] != NULL && images[i]->rgba != NULL) total += (size_t)images[i]->width * (size_t)images[i]->height;
+        if (images[i] == NULL || images[i]->rgba == NULL) continue;
+        size_t pixels = (size_t)images[i]->width * (size_t)images[i]->height;
+        capacity += pixels < PICTURE_SAMPLES ? pixels : PICTURE_SAMPLES + 1;
     }
-    if (total == 0) {
-        for (int i = first_free; i < 256; i++) out->red[i] = out->green[i] = out->blue[i] = (uint8_t)(i - first_free) * 2;
+    if (capacity == 0) {
+        for (int i = first_free; i < 256; i++) out->red[i] = out->green[i] = out->blue[i] = (uint8_t)((i - first_free) * 2);
         return;
     }
-    size_t step = total / SAMPLE_LIMIT + 1;
-    uint32_t *samples = malloc(sizeof *samples * (total / step + 1));
+    uint32_t *samples = malloc(sizeof *samples * capacity);
     if (samples == NULL) return;
-    size_t count = 0, seen = 0;
+    size_t count = 0;
     for (int i = 0; i < image_count; i++) {
         const UiImage *image = images[i];
         if (image == NULL || image->rgba == NULL) continue;
         size_t pixels = (size_t)image->width * (size_t)image->height;
-        for (size_t p = 0; p < pixels; p++, seen++) {
-            if (seen % step != 0) continue;
+        size_t step = pixels / PICTURE_SAMPLES + 1;
+        for (size_t p = 0; p < pixels; p += step) {
             const uint8_t *c = image->rgba + p * 4;
             if (c[3] == 0) continue;
             samples[count++] = ((uint32_t)c[0] << 16) | ((uint32_t)c[1] << 8) | c[2];

@@ -189,6 +189,8 @@ typedef struct MenuSystem {
     char map_stems[MENU_LIST_ENTRIES][16];   /* GetMapList rows -> map file stems */
     bool last_mission_lost;
     bool cd_check_passed;
+    unsigned eyes_ms, logo_ms;   /* the main menu's animation timers (0x790058, 0x79005c) */
+    bool eyes_started, logo_started;
     struct ScoreScreen *score;   /* the score page state (score.h), NULL when none */
     struct GlobeScreen *globe;
 } MenuSystem;

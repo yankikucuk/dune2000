@@ -103,9 +103,10 @@ MenuColour menu_colour(MenuSystem *menu, const char *name)
 {
     if (name == NULL || name[0] == 0) return COLOUR_NONE;
     if (strcmp(name, "Transparent") == 0 || strcmp(name, "None") == 0 || strcmp(name, "NONE") == 0) return COLOUR_NONE;
+    /* case-sensitive like 0x475f10; an unknown name (the main menu's "grey",
+       "JhighLightText") is row 0, Transparent */
     int row = uib_find_key(&menu->data->colours, name);
-    if (row < 0) row = uib_find_key_nocase(&menu->data->colours, name);   /* scripts misspell a few names */
-    if (row <= 0) return COLOUR_NONE;                                      /* row 0 is Transparent */
+    if (row <= 0) return COLOUR_NONE;
     if (!menu->over_game && menu_palette_named_index(row) > 0) return menu_palette_named_index(row);
     uint32_t packed = menu->data->colours.entries[row].extra[0];
     int blue = packed & 0xff, green = (packed >> 8) & 0xff, red = (packed >> 16) & 0xff;
@@ -339,11 +340,10 @@ static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block,
         if (widget->fps <= 0) widget->fps = 10;     /* "Cannot have Zero fps" */
         widget->image[0] = count > 0 ? menu_page_image(menu, page, tokens[0]) : NULL;
         widget->frame_count = (widget->image[0] != NULL && widget->width > 0) ? widget->image[0]->width / widget->width : 0;
-        /* Assumption: the constructor leaves the mode at its zero value; the
-           shipped pages that want motion set it with GetValueECInit. The
-           main menu's logo and eyes carry no mode, so cycling is used for
-           them to keep the screen alive (ADR 0004). */
-        widget->mode = ANIM_LOOP_FORWARD_CYCLE;
+        /* the constructor (0x4754ae) leaves the mode at AnimStopped; pages that want
+           motion set it with GetValueECInit, the main menu drives its logo and
+           eyes from the update loop (main_menu_animations) */
+        widget->mode = ANIM_STOPPED;
         widget->direction = 1;
         widget->frame_time_ms = menu->now_ms;
         break;
@@ -999,7 +999,15 @@ static void advance_animation(MenuSystem *menu, MenuWidget *anim)
         if (anim->frame + anim->direction < 0 || anim->frame + anim->direction > last) anim->direction = -anim->direction;
         anim->frame += anim->direction;
         break;
-    case ANIM_LOOP_FORWARD_ONCE: case ANIM_STEP_FORWARD_TO_END:
+    case ANIM_LOOP_FORWARD_ONCE:
+        /* 0x47575b: one pass, then stopped on the first frame */
+        if (anim->frame < last) anim->frame++;
+        else {
+            anim->mode = ANIM_STOPPED;
+            anim->frame = 0;
+        }
+        break;
+    case ANIM_STEP_FORWARD_TO_END:
         if (anim->frame < last) anim->frame++; else anim->mode = ANIM_STOPPED;
         break;
     case ANIM_LOOP_BACKWARD_ONCE: case ANIM_STEP_BACKWARD_TO_START:
@@ -1016,6 +1024,38 @@ static void advance_animation(MenuSystem *menu, MenuWidget *anim)
     if (anim->mode >= ANIM_STEP_FORWARD_CYCLE) anim->mode = ANIM_STOPPED;   /* Step* modes move one frame */
 }
 
+/* The main menu's own motion (0x45a612): the eyes blink every five minutes and
+   the logo shimmers every twenty seconds, each as one forward pass (mode 4). */
+#define EYES_INTERVAL_MS 300000u
+#define LOGO_INTERVAL_MS 20000u
+
+static void play_once(MenuPage *page, const char *name, unsigned now_ms)
+{
+    MenuWidget *anim = menu_find_widget(page, name);
+    if (anim == NULL || anim->type != WIDGET_ANIMATION) return;
+    anim->mode = ANIM_LOOP_FORWARD_ONCE;
+    anim->direction = 1;
+    anim->frame = 0;
+    anim->frame_time_ms = now_ms;
+}
+
+static void main_menu_animations(MenuSystem *menu, MenuPage *page)
+{
+    if (strcmp(page->name, "MAINMENU") != 0) return;
+    /* the timers start at zero against GetTickCount, so both play when the menu first shows */
+    if (!menu->eyes_started || menu->now_ms - menu->eyes_ms > EYES_INTERVAL_MS) {
+        play_once(page, "l_eye", menu->now_ms);
+        play_once(page, "r_eye", menu->now_ms);
+        menu->eyes_ms = menu->now_ms;
+        menu->eyes_started = true;
+    }
+    if (!menu->logo_started || menu->now_ms - menu->logo_ms > LOGO_INTERVAL_MS) {
+        play_once(page, "duneLogo", menu->now_ms);
+        menu->logo_ms = menu->now_ms;
+        menu->logo_started = true;
+    }
+}
+
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
 {
     menu->now_ms = now_ms;
@@ -1024,6 +1064,7 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     process_navigation(menu);
     MenuPage *page = menu_top(menu);
     if (page == NULL) return;
+    if (menu->page_count > 0) main_menu_animations(menu, menu->pages[0]);
     /* movies have no player: their commands run as soon as the page shows (ADR 0004) */
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
@@ -1032,13 +1073,18 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
             menu_execute(menu, page, widget, false);
             return;
         }
-        if (widget->type == WIDGET_ANIMATION) advance_animation(menu, widget);
+        (void)0;
         if (widget->type == WIDGET_BUTTON) {
             widget->hover = inside(widget, input->mouse_x, input->mouse_y) && !widget->disabled;
             if (widget->pressed && widget->frame_time_ms != 0 && now_ms - widget->frame_time_ms > BUTTON_HOLD_MS) {
                 widget->pressed = false;      /* ForceButtonDown's 500 ms look */
                 widget->frame_time_ms = 0;
             }
+        }
+    }
+    for (int p = 0; p < menu->page_count; p++) {
+        for (int i = 0; i < menu->pages[p]->widget_count; i++) {
+            if (menu->pages[p]->widgets[i].type == WIDGET_ANIMATION) advance_animation(menu, &menu->pages[p]->widgets[i]);
         }
     }
     if (input->left_pressed) mouse_down(menu, page, input->mouse_x, input->mouse_y);
