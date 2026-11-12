@@ -21,17 +21,19 @@ int main(void)
     for (int frame = 0; frame < 100; frame++) {
         if (game_clock_should_tick(&clock)) ticks++;
     }
-    /* step = 4 frames per tick over a 100-entry table -> 25 marks. */
-    EXPECT(ticks == 25);
+    /* step = 4 frames per tick over a 100-entry table -> 25 marks, but a
+       second runs at most its 15 target ticks (0x431826) */
+    EXPECT(ticks == 15);
+    game_clock_second_elapsed(&clock, 60);
+    EXPECT(clock.ticks_this_second == 0 && game_clock_should_tick(&clock));
 
     clock.speed_percent = 100;
-    clock.frames_per_second = 30;
-    game_clock_rebuild_schedule(&clock);
+    game_clock_second_elapsed(&clock, 30);
     EXPECT(clock.target_ticks_per_second == 60);
     ticks = 0;
     for (int frame = 0; frame < 100; frame++) {
         if (game_clock_should_tick(&clock)) ticks++;
     }
-    EXPECT(ticks == 100);   /* step clamps to one tick per frame */
+    EXPECT(ticks == 60);    /* one tick per frame, up to the 60 of the second */
     return 0;
 }

@@ -24,7 +24,9 @@ void game_clock_init(GameClock *clock);
    (0x443920): cap by PCT, subtract the slowdown, spread the ticks evenly. */
 void game_clock_rebuild_schedule(GameClock *clock);
 
-/* Called once per frame; returns true when a model tick must run (0x443aa0). */
+/* Called once per frame; returns true when a model tick must run: the
+   schedule says so (0x443aa0) and the ticks of this second have not yet
+   reached the target (0x431826). */
 bool game_clock_should_tick(GameClock *clock);
 
 /* Called once per second by the platform timer: stores the measured frame

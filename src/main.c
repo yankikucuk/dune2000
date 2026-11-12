@@ -271,6 +271,8 @@ typedef struct Session {
     Tooltip tooltip;           /* the in-game tooltip (0x4333a0) */
     char mission_path[1024], map_path[1024];
     unsigned menu_cursor_calls;       /* the menus' cursor frame counter (0x50b7c4) */
+    int pending_speed;                /* SetGameSpeed's order (0x4438a0): the new speed, 0 none */
+    uint32_t pending_speed_tick;      /* the model tick it takes effect (the order latency later) */
     MenuRequest deferred_start;       /* the start or load waiting behind the LOADING page */
     bool start_deferred;
     bool aborting_shown;              /* the ABORTING page is up for its one frame */
@@ -875,7 +877,11 @@ static void enter_game(Session *session)
     session->in_game = true;
     menu_close_all(&session->menu);
     session->menu.over_game = false;
+    /* the mission start rebuilds the schedule from the stored speed (0x42ef6d) */
     game_clock_init(&session->clock);
+    session->clock.speed_percent = menu_get_int(&session->menu, "gLimitedModelPct");
+    game_clock_rebuild_schedule(&session->clock);
+    session->pending_speed = 0;
     session->audio.local_house = session->world.sides[session->world.local_side].house;
     /* campaign missions move on to another track when one ends; skirmish loops arakatak */
     audio_set_music_rotation(&session->audio, session->house ? house_index(session->house) : -1);
@@ -1036,17 +1042,30 @@ static void finish_mission(Session *session)
     leave_game(session);
 }
 
-/* Apply the option variables the menus drive (11.3). */
+/* Apply the option variables the menus drive (11.3). A new game speed
+   (SetGameSpeed 0x4438a0) goes out as an order and takes effect when the
+   order runs, the order latency later (0x444d2b); in the menus it waits
+   for the next mission start. */
 static void apply_options(Session *session)
 {
     MenuSystem *menu = &session->menu;
     session->audio.sfx_volume = menu_get_int(menu, "gSFXVolume");
     session->audio.music_volume = menu_get_int(menu, "gCDVolume");
     int speed = menu_get_int(menu, "gLimitedModelPct");
-    if (speed > 0 && speed != session->clock.speed_percent) {
-        session->clock.speed_percent = speed;
-        game_clock_rebuild_schedule(&session->clock);
+    bool changed = speed != (session->pending_speed != 0 ? session->pending_speed : session->clock.speed_percent);
+    if (session->in_game && changed) {
+        session->pending_speed = speed;
+        session->pending_speed_tick = session->world.ticks + (uint32_t)session->world.order_latency;
     }
+}
+
+/* The speed order runs with the model's orders of its tick. */
+static void run_speed_order(Session *session)
+{
+    if (session->pending_speed == 0 || session->world.ticks < session->pending_speed_tick) return;
+    session->clock.speed_percent = session->pending_speed;
+    session->pending_speed = 0;
+    game_clock_rebuild_schedule(&session->clock);
 }
 
 /* 0x78e16c for the menus: a speech sample is waiting in the voice queues
@@ -1321,6 +1340,7 @@ static int run_game(Session *session)
             } else if (game_clock_should_tick(&session->clock)) {
                 world_tick(&session->world);
                 session->clock.game_ticks = session->world.ticks;
+                run_speed_order(session);
             }
         } else {
             quit = true;    /* nothing to show */

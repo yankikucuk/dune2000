@@ -61,6 +61,8 @@ bool game_clock_should_tick(GameClock *clock)
     if (clock->cursor >= 100) {
         clock->cursor = 0;
     }
+    /* 0x431826: no more ticks this second once the target is reached */
+    if (tick && clock->ticks_this_second >= clock->target_ticks_per_second) tick = false;
     if (tick) {
         clock->ticks_this_second++;
     }
