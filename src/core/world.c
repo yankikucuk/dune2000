@@ -42,6 +42,12 @@ void world_init(World *world, const GameData *data, uint32_t random_seed)
     for (int i = 0; i < 64; i++) {
         world->spice_pattern[i] = (uint8_t)(rng_next(&world->rng) & 3);
     }
+    /* Setup goes on with the crater jitter of the tile pass (0x44f325 ..
+       0x44f373): an x then a y offset per entry, each rand % 12 - 12 */
+    for (int i = 0; i < 16; i++) {
+        world->crater_jitter_x[i] = (int8_t)((int)(rng_next(&world->rng) % 12) - 12);
+        world->crater_jitter_y[i] = (int8_t)((int)(rng_next(&world->rng) % 12) - 12);
+    }
     world->mission_timer = -1;
     world->order_latency = ORDER_LATENCY_SINGLE;
     for (int i = 0; i < SIDE_COUNT; i++) opponent_init(&world->opponents[i], (uint8_t)i);
@@ -88,6 +94,7 @@ static void push_message(World *world, GameMessage message, int text_id)
     int slot = (world->message_head + world->message_count) % 32;
     world->messages[slot] = message;
     world->message_text[slot] = text_id;
+    world->message_tick[slot] = world->ticks;
     world->message_count++;
 }
 
@@ -108,12 +115,14 @@ void world_announce_text(World *world, int text_id)
 }
 
 static int last_message_text = -1;
+static uint32_t last_message_tick;
 
 GameMessage world_next_message(World *world)
 {
     if (world->message_count == 0) return MESSAGE_NONE;
     GameMessage message = world->messages[world->message_head];
     last_message_text = world->message_text[world->message_head];
+    last_message_tick = world->message_tick[world->message_head];
     world->message_head = (world->message_head + 1) % 32;
     world->message_count--;
     return message;
@@ -123,6 +132,12 @@ int world_last_message_text(const World *world)
 {
     (void)world;
     return last_message_text;
+}
+
+uint32_t world_last_message_tick(const World *world)
+{
+    (void)world;
+    return last_message_tick;
 }
 
 void world_place_buildings(World *world)
@@ -160,7 +175,8 @@ void world_place_units(World *world)
 static void resolve_bloom(World *world, int x, int y, int bursts)
 {
     int32_t timer = 2000 + rng_next(&world->rng) % 1000;
-    specials_add(world, x, y, timer, BLOOM_FIRST_STAGE, 4, bursts);    /* puff count 4 (0x4527f8) */
+    /* the image byte +4 starts at 4, the first bloom picture of Crate.bmp (0x4527f8) */
+    specials_add(world, x, y, timer, BLOOM_FIRST_STAGE, 4, bursts);
     MapCell *cell = map_cell(&world->map, x, y);
     cell->tile = SAND_TILE;
     cell->flags = BLOOM_FLAGS;

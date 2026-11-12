@@ -72,11 +72,14 @@ typedef struct World {
     int shake_offset;                 /* 0x51043c: rows the frame is shifted by this tick, -2..2 */
     ParticleList particles;           /* the sandworm's sand specks (0x6b2460) */
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
+    int8_t crater_jitter_x[16];       /* 0x4fc9e0: crater offsets of the tile pass, rand % 12 - 12 (0x44f325) */
+    int8_t crater_jitter_y[16];       /* 0x4fb930 */
     bool worms_option;                /* 0x6b2378 */
     bool radar_announced;             /* 0x50eff1: S_RADARONLINE played for the current outpost */
     Opponent opponents[SIDE_COUNT];
     Campaign campaign;
     int message_text[32];             /* text.uib ids for MESSAGE_TEXT entries of the ring */
+    uint32_t message_tick[32];        /* the game tick each entry of the ring was raised in (message line expiry, 0x40cff5) */
     SoundEvents sounds;
     OrderQueue orders;
     int order_latency;                /* 0x4ddca0 */
@@ -107,6 +110,7 @@ void world_announce_everyone(World *world, GameMessage message);
 /* Pop the oldest pending message, MESSAGE_NONE when there is none. */
 GameMessage world_next_message(World *world);
 int world_last_message_text(const World *world);   /* the text id of the message just popped */
+uint32_t world_last_message_tick(const World *world);   /* the game tick the message just popped was raised in */
 
 /* ActivateAI for a side (spec 9.1); the mission's record marks the computer sides. */
 void world_activate_opponent(World *world, int side);

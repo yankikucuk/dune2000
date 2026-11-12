@@ -19,6 +19,7 @@
 #include "data/ui_resource.h"
 #include "data/vqa.h"
 #include "interface/config.h"
+#include "interface/game_view.h"
 #include "interface/hud.h"
 #include "interface/tooltip.h"
 #include "interface/interface.h"
@@ -572,27 +573,14 @@ static void begin_frame(Framebuffer *buffer, Session *session, const Palette *pa
     session->hud.ui = buffer->true_colour && session->ui16.bytes != NULL ? &session->ui16 : &session->ui;
 }
 
-static void draw_frame(Framebuffer *buffer, const Session *session, bool with_cursor)
+/* The frame of the game: the map view (interface/game_view.c, which also
+   runs the original's draw-time counters, hence the mutable session), the
+   sidebar, the tooltip and the cursor. */
+static void draw_frame(Framebuffer *buffer, Session *session, bool with_cursor)
 {
-    const MapView *view = &session->interface.view;
-    const Resource *sprites = game_data_sprites(&session->data, buffer->true_colour);
     const Resource *tiles = buffer->true_colour && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset;
     framebuffer_clear(buffer, 0);
-    map_view_draw_tiles(buffer, view, &session->world.map, tiles, true);
-
-    /* BlitVehicles order (0x410600 .. 0x411d8e): ground units, low explosions,
-       aircraft, high explosions; then the bullets (0x40f850) */
-    const SpriteIndex *sprite_index = &session->data.sprite_index;
-    map_view_draw_ground(buffer, view, &session->world, sprites, sprite_index, &session->shade, tiles);
-    map_view_draw_explosions(buffer, view, &session->world, sprites, sprite_index, &session->shade, false);
-    map_view_draw_units(buffer, view, &session->world, sprites, sprite_index, &session->shade, 1);
-    map_view_draw_explosions(buffer, view, &session->world, sprites, sprite_index, &session->shade, true);
-    map_view_draw_units(buffer, view, &session->world, sprites, sprite_index, &session->shade, 2);
-    map_view_draw_bullets(buffer, view, &session->world, sprites, sprite_index, &session->shade);
-    hud_draw_selection(buffer, &session->interface, &session->world, &session->data);
-    hud_draw_overlays(buffer, &session->interface, &session->world, &session->data);
-    map_view_draw_shroud(buffer, view, &session->world.map, &session->data.sprites, &session->data.sprite_index,
-                         &session->shade);
+    game_view_draw(buffer, &session->interface, &session->world, &session->data, &session->shade, tiles, &session->hud);
     hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud);
     tooltip_draw(buffer, &session->tooltip, &session->hud);
     if (with_cursor) hud_draw_cursor(buffer, &session->interface, &session->data, NULL);
@@ -680,15 +668,18 @@ static int run_dump(Session *session, const char *path)
             }
         }
         if (session->options->dump_select) {
-            /* every unit of the player and the first building, to check the selection boxes */
-            const Side *side = &session->world.sides[session->world.local_side];
+            /* every unit of the player and the first building, to check the selection boxes
+               (the boxes follow the objects' own selected bytes) */
+            Side *side = &session->world.sides[session->world.local_side];
             Selection *selection = &session->interface.selection;
             selection->unit_count = 0;
             for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && selection->unit_count < SELECTION_MAX;
                  i = side_object_const(side, i)->next) {
                 selection->units[selection->unit_count++] = i;
+                side_object(side, i)->as.unit.selected = 1;
             }
             selection->building = side_first(side, OBJECT_BUILDING);
+            if (selection->building != NO_OBJECT) side_object(side, selection->building)->as.building.selected = 1;
         }
         if (session->options->dump_mouse_x >= 0) {
             /* the pointer rests long enough for the map and button tooltips */

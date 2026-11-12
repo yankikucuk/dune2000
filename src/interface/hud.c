@@ -10,15 +10,11 @@
 #include <string.h>
 
 #define COLOUR_BLACK 0
-#define SELECTION_CLASS_COUNT 6
 #define POWER_BAR_HEIGHT 200
-#define MESSAGE_LIFETIME 300
 
-static const int SELECTION_HEIGHT[SELECTION_CLASS_COUNT] = {19, 24, 32, 64, 96, 32};
 
 static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
 #define CURSOR_CELL_HALF 24
-static const ClipRect VIEW_CLIP = {0, VIEW_TOP, VIEW_WIDTH, SCREEN_HEIGHT};
 
 /* Interface pictures (UI_ENG.R8 / .R16) in either depth. */
 static void blit_image(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y)
@@ -115,173 +111,6 @@ static void draw_icon_label(Framebuffer *buffer, const HudAssets *assets, const 
         if (glyph == NULL) continue;
         framebuffer_blit_remap(buffer, &SCREEN_CLIP, left, y + ICON_LABEL_Y, glyph->pixels, glyph->width, glyph->height, remap);
         left += glyph->width + font->spacing;
-    }
-}
-
-/* ---- selection marks ---- */
-
-/* A sprite at its plain top-left corner: the selection pass blits through
-   BlitClipTImage (0x4188a0), which ignores the hot spot. */
-static void blit_plain(Framebuffer *buffer, const GameData *data, int sprite, int x, int y)
-{
-    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
-    if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) return;
-    framebuffer_blit_image(buffer, &VIEW_CLIP, &sprites->images[sprite], x, y, NULL);
-}
-
-static const ResourceImage *sprite_image(const Framebuffer *buffer, const GameData *data, int sprite)
-{
-    static const ResourceImage EMPTY = {0};
-    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
-    if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) return &EMPTY;
-    return &sprites->images[sprite];
-}
-
-/* The selection box of the display list pass (0x4115fe..0x411a19): the bar
-   image of the box class at (left, top), the four corners 4 pixels below
-   it (the right ones aligned to the bar's right edge, the bottom ones
-   `height` lower), and the health line, two pixels thick on rows 1 and 2
-   of the bar from left + 1, (bar width - 3) * hp / max hp long, red below
-   a third, yellow below half, green otherwise (colours 0x50ee2c /
-   0x50ee30 / 0x50ee24: nearest to 50/0/0, 55/55/0, 0/50/0 in 6 bits). */
-static void draw_selection_box(Framebuffer *buffer, const GameData *data, int left, int top, int class, int hp, int max_hp)
-{
-    if (class < 0 || class >= SELECTION_CLASS_COUNT) class = 0;
-    const SpriteIndex *index = &data->sprite_index;
-    const ResourceImage *bar = sprite_image(buffer, data, index->health_bar[class]);
-    const ResourceImage *top_right = sprite_image(buffer, data, index->selection_corner[1]);
-    int right = left + bar->width - top_right->width;
-    int bottom = top + SELECTION_HEIGHT[class] + 4 - top_right->height;
-    blit_plain(buffer, data, index->health_bar[class], left, top);
-    blit_plain(buffer, data, index->selection_corner[0], left, top + 4);
-    blit_plain(buffer, data, index->selection_corner[1], right, top + 4);
-    blit_plain(buffer, data, index->selection_corner[2], left, bottom);
-    blit_plain(buffer, data, index->selection_corner[3], right, bottom);
-    if (max_hp <= 0) max_hp = 1;
-    int length = (bar->width - 3) * hp / max_hp;
-    int red = palette_nearest_index(&data->palette, 50, 0, 0);
-    int yellow = palette_nearest_index(&data->palette, 55, 55, 0);
-    int green = palette_nearest_index(&data->palette, 0, 50, 0);
-    uint8_t colour = (uint8_t)(hp < max_hp / 3 ? red : hp < max_hp / 2 ? yellow : green);
-    /* 0x418a20 draws from left + 1 to left + 1 + length inclusive */
-    framebuffer_hline(buffer, &VIEW_CLIP, left + 1, top + 1, length + 1, colour);
-    framebuffer_hline(buffer, &VIEW_CLIP, left + 1, top + 2, length + 1, colour);
-}
-
-void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data)
-{
-    const Side *side = &world->sides[interface->local_side];
-    const SpriteIndex *index = &data->sprite_index;
-    for (int i = 0; i < interface->selection.unit_count; i++) {
-        const GameObject *object = side_object_const(side, interface->selection.units[i]);
-        if (object->kind != OBJECT_UNIT) continue;
-        const Unit *unit = &object->as.unit;
-        const UnitTemplate *template = &data->templates.units[unit->template_index];
-        int class = template->selection_class < SELECTION_CLASS_COUNT ? template->selection_class : 0;
-        int x = (unit->x >> 16) - interface->view.scroll_x;
-        int y = (unit->y >> 16) - (unit->altitude >> 16) - interface->view.scroll_y + VIEW_TOP;
-        /* units: the bar centred on the unit, 5/8 of the box height above it,
-           8 pixels more for infantry (0x4115ac) */
-        int left = x - sprite_image(buffer, data, index->health_bar[class])->width / 2;
-        int top = y - SELECTION_HEIGHT[class] * 5 / 8 - (template->infantry ? 8 : 0);
-        draw_selection_box(buffer, data, left, top, class, unit->hit_points, template->hit_points);
-        int digit_offset = 6;
-        if (template->special_kind == KIND_HARVESTER) {
-            /* seven cargo blobs 3 pixels apart below the box, full ones first (0x411a5b) */
-            for (int blob = 0; blob < 7; blob++) {
-                int sprite = blob < unit->cargo ? index->blob[1] : index->blob[0];
-                blit_plain(buffer, data, sprite, left - 1 + 3 * (blob + 1), top + SELECTION_HEIGHT[class] - 1);
-            }
-            digit_offset = 10;
-        }
-        if (unit->group < 10) {
-            /* the control group number in the lower left corner (0x411bed) */
-            blit_plain(buffer, data, index->digit[unit->group], left + 2, top + SELECTION_HEIGHT[class] - digit_offset);
-        }
-    }
-    if (interface->selection.building != NO_OBJECT) {
-        const GameObject *object = side_object_const(side, interface->selection.building);
-        if (object->kind == OBJECT_BUILDING) {
-            const Building *building = &object->as.building;
-            const BuildingTemplate *template = &data->templates.buildings[building->template_index];
-            int class = template->selection_class < SELECTION_CLASS_COUNT ? template->selection_class : 0;
-            /* buildings: the bar at the building's left edge and the top of its
-               body image (the hot spot of image A of the display record, the
-               base image when there is none), 6 pixels higher for silos and 12
-               with a turret (0x411523..0x4115aa) */
-            int left = (building->x >> 16) - interface->view.scroll_x;
-            int top = (building->y >> 16) - interface->view.scroll_y + VIEW_TOP;
-            int element = template->element;
-            if (element >= 0 && element < MAX_GRAPHICS_ELEMENTS) {
-                const ResourceImage *body = sprite_image(buffer, data, index->building_frame[element][0]);
-                if (body->width == 0) body = sprite_image(buffer, data, index->building_base[element]);
-                top -= body->hot_spot_y;
-            }
-            if (template->kind == BUILDING_KIND_SILO) top -= 6;
-            if (template->turret_element != -1) top -= 12;
-            draw_selection_box(buffer, data, left, top, class, building->hit_points, template->hit_points);
-            const ResourceImage *top_right = sprite_image(buffer, data, index->selection_corner[1]);
-            if (building->flags & BUILDING_PRIMARY) {
-                /* the primary marker (num1, 0x411738) */
-                blit_plain(buffer, data, index->digit[1], left + 2, top - top_right->height + SELECTION_HEIGHT[class] - 4);
-            }
-            /* refinery and silo fill (0x4117a1): 15 or 7 blobs 3 pixels apart
-               below the box, full ones first, n = spice * 16 / capacity
-               (refinery) or * 8 (silo), at most 15 / 7 */
-            int total = template->kind == BUILDING_KIND_REFINERY ? 16 : template->kind == BUILDING_KIND_SILO ? 8 : 0;
-            if (total > 0 && side->spice_capacity > 0) {
-                int full = (int)((int64_t)side->spice * total / side->spice_capacity);
-                if (full > total - 1) full = total - 1;
-                for (int blob = 0; blob < total - 1; blob++) {
-                    blit_plain(buffer, data, blob < full ? index->blob[1] : index->blob[0], left - 1 + 3 * (blob + 1),
-                               top + SELECTION_HEIGHT[class] - 1);
-                }
-            }
-            /* the repair spanner is drawn by the map pass on every repairing building */
-        }
-    }
-}
-
-/* ---- overlays ---- */
-
-void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data)
-{
-    if (interface->cursor_mode == CURSOR_MODE_PLACE && interface->place_type >= 0) {
-        const Side *side = &world->sides[interface->local_side];
-        int template_index = building_house_version(world, side, interface->place_type);
-        if (template_index >= 0) {
-            const BuildingTemplate *template = &data->templates.buildings[template_index];
-            int tile_x = (interface->hover_x + interface->view.scroll_x) / TILE_PIXELS;
-            int tile_y = (interface->hover_y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
-            /* each cell shows its own fitness (0x410039): green on bare
-               ground, the concrete mark on own slab, red where it cannot go */
-            uint32_t mask = building_placement_mask(template);
-            bool valid;
-            uint16_t ok = interface_placement_cells(world, interface->local_side, template_index, tile_x, tile_y, &valid);
-            for (int row = 0; row < 4; row++) {
-                for (int column = 0; column < 4; column++) {
-                    if (!((mask >> (row * 4 + column)) & 1u)) continue;
-                    int cx = tile_x + column, cy = tile_y + row;
-                    int sprite = data->sprite_index.placement_blocked;
-                    if ((ok >> (row * 4 + column)) & 1u) {
-                        const MapCell *cell = &world->map.cells[cy * world->map.width + cx];
-                        sprite = (cell->flags & CELL_CONCRETE) ? data->sprite_index.placement_concrete : data->sprite_index.placement_ok;
-                    }
-                    blit_sprite(buffer, &VIEW_CLIP, data, sprite,
-                                cx * TILE_PIXELS - interface->view.scroll_x, cy * TILE_PIXELS - interface->view.scroll_y + VIEW_TOP);
-                }
-            }
-        }
-    }
-    if (interface->dragging) {
-        int x0 = interface->drag_x, y0 = interface->drag_y, x1 = interface->hover_x, y1 = interface->hover_y;
-        if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
-        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-        uint8_t colour = palette_nearest_index(&data->palette, 63, 63, 63);
-        framebuffer_hline(buffer, &VIEW_CLIP, x0, y0, x1 - x0, colour);
-        framebuffer_hline(buffer, &VIEW_CLIP, x0, y1, x1 - x0, colour);
-        framebuffer_vline(buffer, &VIEW_CLIP, x0, y0, y1 - y0, colour);
-        framebuffer_vline(buffer, &VIEW_CLIP, x1, y0, y1 - y0, colour);
     }
 }
 
@@ -646,33 +475,25 @@ static void draw_power_bar(Framebuffer *buffer, const World *world, const Interf
     framebuffer_blit_image(buffer, &clip, bar, POWER_BAR_X, POWER_BAR_Y, NULL);
 }
 
-static const char *message_text(GameMessage message)
+/* The mission timer and the message lines (0x40ce00): the timer as
+   "%02d:%02d" (minutes = ticks / 1500, seconds = ticks / 25 % 60) at
+   (420, 24), the lines from the newest down from (8, 24), 20 pixels
+   apart, all in font slot 1 (the colour font of "Ready") with the
+   FontCol colours. The lines start 20 pixels lower while the chat page
+   PAGE_INGAME or GAMEMESSAGE is open, which only network play opens. */
+static void draw_timer_and_messages(Framebuffer *buffer, const Interface *interface, const World *world, const HudAssets *assets)
 {
-    switch (message) {
-    case MESSAGE_BUILD_READY: return "Construction complete";
-    case MESSAGE_UNIT_READY: return "Unit ready";
-    case MESSAGE_BUILDING: return "Building";
-    case MESSAGE_TRAINING: return "Training";
-    case MESSAGE_ON_HOLD: return "On hold";
-    case MESSAGE_CANCELLED: return "Cancelled";
-    case MESSAGE_LOW_MONEY: return "Insufficient funds";
-    case MESSAGE_LOW_POWER: return "Low power";
-    case MESSAGE_POWER_DOWN: return "Power down";
-    case MESSAGE_POWER_UP: return "Power restored";
-    case MESSAGE_RADAR_ONLINE: return "Radar online";
-    case MESSAGE_SILOS_NEEDED: return "Silos needed";
-    case MESSAGE_NEW_OPTIONS: return "New construction options";
-    case MESSAGE_CANT_BUILD: return "Cannot build there";
-    case MESSAGE_FRIGATE_IN: return "Frigate arriving";
-    case MESSAGE_REINFORCE: return "Reinforcements have arrived";
-    case MESSAGE_PORT_ORDER: return "Starport order placed";
-    case MESSAGE_SELL: return "Building sold";
-    case MESSAGE_BUILDING_LOST: return "Building lost";
-    case MESSAGE_CAPTURE: return "Building captured";
-    case MESSAGE_UNIT_LOST: return "Unit lost";
-    case MESSAGE_UNDER_ATTACK: return "Base under attack";
-    case MESSAGE_HARVESTER_ATTACKED: return "Harvester under attack";
-    default: return NULL;
+    if (world->mission_timer >= 0) {
+        char text[32];
+        int seconds = world->mission_timer / 25;
+        snprintf(text, sizeof text, "%02d:%02d", seconds / 60, seconds % 60);
+        hud_draw_text_colour(buffer, assets, 420, VIEW_TOP + 4, text);
+    }
+    const MessageLines *lines = &interface->message_lines;
+    int slot = lines->head;
+    for (int line = 0; line < lines->count; line++) {
+        slot = slot == 0 ? MESSAGE_LINES - 1 : slot - 1;
+        hud_draw_text_colour(buffer, assets, 8, VIEW_TOP + 4 + line * 20, lines->text[slot]);
     }
 }
 
@@ -706,27 +527,7 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     default: draw_build_page(buffer, interface, world, data, assets); break;
     }
     draw_credits(buffer, data, side->spice + side->cash);
-    char text[32];
-    if (world->mission_timer >= 0) {
-        int seconds = world->mission_timer / 25;
-        snprintf(text, sizeof text, "%02d:%02d", seconds / 60, seconds % 60);
-        hud_draw_text(buffer, assets, 420, 24, text, 255);
-    }
-    int line = 0;
-    for (int i = 0; i < 4; i++) {
-        const char *message = message_text(interface->message_log[i]);
-        if (interface->message_log[i] == MESSAGE_TEXT && interface->message_text_id[i] >= 0
-            && (size_t)interface->message_text_id[i] < data->text.count) {
-            message = data->text.entries[interface->message_text_id[i]].value;
-        }
-        if (message == NULL || interface->message_age[i] > MESSAGE_LIFETIME) continue;
-        hud_draw_text(buffer, assets, 8, VIEW_TOP + 4 + line * 20, message, 255);
-        line++;
-    }
-    if (world->won || world->lost) {
-        const ResourceImage *banner = &assets->ui->singles[world->won ? UI_SINGLE_BANNER_ACCOMPLISHED : UI_SINGLE_BANNER_FAILED];
-        blit_image(buffer, &SCREEN_CLIP, banner, (VIEW_WIDTH - banner->width) / 2, VIEW_TOP + 120);
-    }
+    draw_timer_and_messages(buffer, interface, world, assets);
 }
 
 void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data, const uint8_t *remap)

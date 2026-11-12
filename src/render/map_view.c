@@ -24,8 +24,37 @@ void map_view_clamp(MapView *view, const Map *map)
     if (view->scroll_y > max_y) view->scroll_y = max_y;
 }
 
+#define CRATER_WEAR_MINIMUM 0x10
+#define CRATER_VARIANTS 32
+
+int map_view_crater_sprite(const SpriteIndex *index, const MapCell *cell, int tile_x, int tile_y)
+{
+    /* MapCell.concrete_damage is the cell's wear byte (+9), raised by
+       DamageTiles for every surface, not only concrete */
+    if (cell->concrete_damage <= CRATER_WEAR_MINIMUM) return SPRITE_NONE;
+    int variant = (cell->concrete_damage >> 4) + 16 * ((tile_x + tile_y) & 1);
+    if (variant >= CRATER_VARIANTS) return SPRITE_NONE;
+    if (cell->flags & CELL_BUILD_ON) return index->crater[0][variant];
+    if (cell->flags & CELL_SAND) return index->crater[1][variant];
+    return SPRITE_NONE;
+}
+
+/* The crater over a cell just drawn (0x40b6cf .. 0x40b7d4): BlitClipTImage
+   (no hot spot) shifted by the jitter of (x + y) & 15 in both axes; the
+   original's second index is a running tile x + tile y + 16, so both
+   tables are read at the same index. */
+static void draw_crater(Framebuffer *buffer, const ClipRect *clip, const CraterSprites *craters, const MapCell *cell,
+                        int tile_x, int tile_y, int x, int y)
+{
+    int sprite = map_view_crater_sprite(craters->index, cell, tile_x, tile_y);
+    if (sprite == SPRITE_NONE || (size_t)sprite >= craters->sprites->count) return;
+    int jitter = (tile_x + tile_y) & 15;
+    framebuffer_blit_image(buffer, clip, &craters->sprites->images[sprite], x + craters->jitter_x[jitter],
+                           y + craters->jitter_y[jitter], NULL);
+}
+
 void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *map,
-                         const Resource *tileset, bool draw_shroud)
+                         const Resource *tileset, bool draw_shroud, const CraterSprites *craters)
 {
     const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
     /* fracX / fracY = scroll mod 32 with the signed-mod idiom of 0x40b5b4. */
@@ -56,6 +85,7 @@ void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *ma
             } else {
                 framebuffer_blit_opaque(buffer, &clip, x, y + VIEW_TOP, image->pixels, image->width, image->height);
             }
+            if (craters != NULL) draw_crater(buffer, &clip, craters, cell, tile_x, tile_y, x, y + VIEW_TOP);
         }
     }
 }
@@ -183,6 +213,24 @@ static int fixed_to_int(int32_t value)
     return (value + (value < 0 ? 0xffff : 0)) >> 16;
 }
 
+#define CONTROL_GROUP_NONE_FROM 10      /* +0x28 values of 10 and up (0xff) mean no group */
+
+/* An aircraft of the air pass (0x4120cc .. 0x412223): the body plainly
+   (BlitClipTImage, no flash or stealth), then the control group digit at
+   the image's top left at ground level, two pixels in. */
+static void draw_aircraft(Framebuffer *buffer, const ClipRect *clip, const Resource *sprites, const SpriteIndex *index,
+                          int body, int screen_x, int screen_y, int ground_y, const SideColours *colours, uint8_t group)
+{
+    if (body == SPRITE_NONE || (size_t)body >= sprites->count) return;
+    const ResourceImage *image = &sprites->images[body];
+    blit_sprite(buffer, clip, sprites, body, screen_x, screen_y, colours);
+    if (group >= CONTROL_GROUP_NONE_FROM) return;
+    int digit = index->digit[group];
+    if (digit == SPRITE_NONE || (size_t)digit >= sprites->count) return;
+    framebuffer_blit_image(buffer, clip, &sprites->images[digit], screen_x - image->hot_spot_x + 2, ground_y - image->hot_spot_y,
+                           NULL);
+}
+
 /* One unit in one layer of BlitVehicles / the air pass: layer 0 the
    ground units (display list), 1 the aircraft shadows, carried units and
    aircraft below 20 px, 2 the aircraft from 20 px up (0x411da0 with 0 / 1). */
@@ -259,6 +307,10 @@ static void draw_unit(Framebuffer *buffer, const ClipRect *clip, const MapView *
         }
     }
     if (shadow_only) return;
+    if (air) {
+        draw_aircraft(buffer, clip, sprites, index, body, screen_x, screen_y, ground_y, remap, unit->group);
+        return;
+    }
     blit_unit_sprite(buffer, clip, sprites, index, body, screen_x, screen_y, remap, shade, world, unit, s, i);
     int turret = template->turret_element;
     if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
@@ -361,18 +413,20 @@ static void draw_foundation(Framebuffer *buffer, const ClipRect *clip, const Wor
 
 /* A building's display record (0x4107c0 .. 0x41090c, drawn at 0x410c0b ..
    0x411440): A the body frame, B the turret, C the overlay, then the
-   blinking repair spanner. */
-static void draw_building_record(Framebuffer *buffer, const ClipRect *clip, const World *world, const MapView *view,
-                                 const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
-                                 const SideColours *remap, const Side *side, uint16_t i)
+   blinking repair spanner. Returns image A as the record holds it: the
+   undamaged body frame, or the build-up frame while that replaces the
+   body; SPRITE_NONE for elements without frames. */
+static int draw_building_record(Framebuffer *buffer, const ClipRect *clip, const World *world, const MapView *view,
+                                const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
+                                const SideColours *remap, const Side *side, uint16_t i)
 {
     const Templates *templates = &world->data->templates;
     const Building *building = &side_object_const(side, i)->as.building;
     BuildingLook look;
-    if (!building_look(world, view, index, building, &look)) return;
+    if (!building_look(world, view, index, building, &look)) return SPRITE_NONE;
     const BuildingTemplate *template = look.template;
     int element = look.element;
-    int body = SPRITE_NONE;
+    int body = SPRITE_NONE, image_a = SPRITE_NONE;
     if (look.frames > 0) {
         int frame = building->frame;
         if (template->kind == BUILDING_KIND_SILO && side->spice_capacity > 0) {
@@ -381,6 +435,7 @@ static void draw_building_record(Framebuffer *buffer, const ClipRect *clip, cons
         }
         if (frame >= look.frames) frame = 0;
         body = index->building_frame[element][frame];
+        image_a = body;
         if (look.damaged && !look.transforming && index->building_damaged[element][frame] != SPRITE_NONE) {
             body = index->building_damaged[element][frame];
         }
@@ -396,6 +451,7 @@ static void draw_building_record(Framebuffer *buffer, const ClipRect *clip, cons
     if (look.transforming) {
         if (body == SPRITE_NONE || look.transform_frame < template->buildup_body_frame) {
             body = look.transform_sprite;    /* the build-up / sell frame replaces body and turret */
+            image_a = body;
             turret_sprite = SPRITE_NONE;
         } else {
             overlay = look.transform_sprite; /* drawn over the body from that frame on */
@@ -434,6 +490,7 @@ static void draw_building_record(Framebuffer *buffer, const ClipRect *clip, cons
                                    y + centre->height / 2 - centre->hot_spot_y - mark->height / 2, NULL);
         }
     }
+    return image_a;
 }
 
 /* One entry of the display list (0x4fcd40, 1,000 records of 52 bytes). */
@@ -441,6 +498,7 @@ typedef struct DisplayRecord {
     uint8_t kind;               /* OBJECT_BUILDING or OBJECT_UNIT */
     uint8_t side;
     uint16_t index;
+    int x, y;                   /* the screen position */
     int sort_y;
     int next;                   /* -1 at the tail */
 } DisplayRecord;
@@ -458,7 +516,7 @@ static void display_add(DisplayRecord *records, int *count, int *head, uint8_t k
     if (y - DISPLAY_MARGIN >= VIEW_TOP + VIEW_HEIGHT || y + DISPLAY_MARGIN <= VIEW_TOP) return;
     if (*count >= DISPLAY_LIST_SIZE) return;    /* "Sort list too large" */
     int slot = (*count)++;
-    records[slot] = (DisplayRecord){kind, (uint8_t)side, index, sort_y, -1};
+    records[slot] = (DisplayRecord){kind, (uint8_t)side, index, x, y, sort_y, -1};
     int previous = -1, current = *head;
     while (current >= 0 && records[current].sort_y < sort_y) {
         previous = current;
@@ -505,9 +563,25 @@ static void draw_particles(Framebuffer *buffer, const MapView *view, const World
     }
 }
 
+/* BlitVehicles' first loop (0x410639 .. 0x410694): every active special
+   entry shows Crate.bmp cell `+4` (0 for crates, 4 .. 7 for a spice bloom's
+   stages) at its cell, without hot spot. */
+static void draw_specials(Framebuffer *buffer, const ClipRect *clip, const MapView *view, const World *world,
+                          const Resource *sprites, const SpriteIndex *index)
+{
+    for (int i = 0; i < SPECIAL_COUNT; i++) {
+        const SpecialEntry *entry = &world->specials.entries[i];
+        if (entry->active != 1 || entry->puff_count >= 8) continue;
+        int sprite = index->crate[entry->puff_count];
+        if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) continue;
+        framebuffer_blit_image(buffer, clip, &sprites->images[sprite], entry->x * TILE_SIZE - view->scroll_x,
+                               entry->y * TILE_SIZE + VIEW_TOP - view->scroll_y, NULL);
+    }
+}
+
 void map_view_draw_ground(Framebuffer *buffer, const MapView *view, const World *world,
                           const Resource *sprites, const SpriteIndex *index, const ShadeTables *shade,
-                          const Resource *tiles)
+                          const Resource *tiles, DisplayRecordHook hook, void *context)
 {
     const ClipRect clip = {0, VIEW_TOP, VIEW_WIDTH, VIEW_TOP + VIEW_HEIGHT};
     /* infantry under a vehicle first (0x4126d0) */
@@ -530,6 +604,7 @@ void map_view_draw_ground(Framebuffer *buffer, const MapView *view, const World 
     }
     /* the sand particles (0x4457d0) */
     draw_particles(buffer, view, world, tiles, shade);
+    draw_specials(buffer, &clip, view, world, sprites, index);
     /* the display list: per side the buildings, then the ground units, sorted
        by their screen y (skirted buildings 32 px higher) */
     static DisplayRecord records[DISPLAY_LIST_SIZE];
@@ -540,7 +615,7 @@ void map_view_draw_ground(Framebuffer *buffer, const MapView *view, const World 
         for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
             const Building *building = &side_object_const(side, i)->as.building;
             const BuildingTemplate *template = &templates->buildings[building->template_index];
-            if (template->kind == BUILDING_KIND_CONCRETE) continue;
+            if (template->kind == BUILDING_KIND_CONCRETE || (building->flags & BUILDING_CAPTURE_MARK)) continue;
             int x = (building->x >> 16) - view->scroll_x;
             int y = (building->y >> 16) - view->scroll_y + VIEW_TOP;
             int sort_y = (template->initial_flags & BUILDING_HAS_SKIRT) ? y - 32 : y;
@@ -557,11 +632,15 @@ void map_view_draw_ground(Framebuffer *buffer, const MapView *view, const World 
     for (int r = head; r >= 0; r = records[r].next) {
         const SideColours colours = side_colours(world, shade, records[r].side);
         const Side *side = &world->sides[records[r].side];
+        DisplayRecordInfo info = {(ObjectKind)records[r].kind, records[r].side, records[r].index, records[r].x,
+                                  records[r].y, SPRITE_NONE};
         if (records[r].kind == OBJECT_BUILDING) {
-            draw_building_record(buffer, &clip, world, view, sprites, index, shade, &colours, side, records[r].index);
+            info.image_a = draw_building_record(buffer, &clip, world, view, sprites, index, shade, &colours, side,
+                                                records[r].index);
         } else {
             draw_unit(buffer, &clip, view, world, sprites, index, shade, &colours, records[r].side, records[r].index, 0);
         }
+        if (hook != NULL) hook(context, &info);
     }
 }
 

@@ -1,0 +1,289 @@
+/* The game view and its interface state (spec 4.8): move markers, message
+   lines, box selection, craters, the selection pass and its counters. */
+#include "core/building.h"
+#include "core/unit.h"
+#include "interface/game_view.h"
+#include "interface/interface.h"
+#include "render/map_view.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { TRIKE = 0, HELI = 1 };
+enum { PUFF_FRAMES = 4 };
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 2;
+    for (int i = 0; i < 2; i++) {
+        UnitTemplate *u = &t->units[i];
+        u->house_mask = 0xff;
+        u->type_id = (uint8_t)i;
+        u->hit_points = 100;
+        u->speed = 4 << 16;
+        u->primary_weapon = 0xff;
+        u->secondary_weapon = 0xff;
+        u->turret_element = -1;
+        u->factory_type = -1;
+        u->second_dependency = -1;
+        u->death_explosion = 0xff;
+        u->sight_range = 2;
+        u->selection_class = 1;
+    }
+    t->building_count = 1;
+    BuildingTemplate *b = &t->buildings[0];
+    b->hit_points = 1000;
+    b->house_mask = 0xff;
+    b->footprint = 0x0033;
+    b->solid_mask = 0x0033;
+    b->prerequisite1 = -1;
+    b->prerequisite2 = -1;
+    b->death_explosion = 0xff;
+    b->initial_flags = BUILDING_REAL;
+    b->element = -1;
+    b->turret_element = -1;
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    t->explosion_count = 2;
+    strcpy(t->explosions[1].name, "EX_PUFF");
+    t->explosion_frames[1] = PUFF_FRAMES;
+    return data;
+}
+
+static World *make_world(GameData *data)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 5);
+    world->map.width = 32;
+    world->map.height = 32;
+    for (int i = 0; i < 32 * 32; i++) world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    return world;
+}
+
+/* 0x43e780 / 0x40fa00: ten records, a free one first, otherwise the one
+   furthest into the animation restarts (keeping its delay); each frame
+   shows for three draws. */
+static void test_move_markers(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    EXPECT(interface->puff_type == 1 && interface_move_marker_frames(interface, world) == PUFF_FRAMES);
+    for (int i = 0; i < MOVE_MARKER_COUNT; i++) EXPECT(interface->move_markers[i].frame == PUFF_FRAMES);
+    interface_add_move_marker(interface, world, 100, 200);
+    EXPECT(interface->move_markers[0].x == 100 && interface->move_markers[0].y == 200 && interface->move_markers[0].frame == 0);
+    interface_advance_move_markers(interface, world);
+    interface_advance_move_markers(interface, world);
+    EXPECT(interface->move_markers[0].frame == 0 && interface->move_markers[0].delay == 2);
+    interface_advance_move_markers(interface, world);
+    EXPECT(interface->move_markers[0].frame == 1 && interface->move_markers[0].delay == 0);
+    for (int i = 0; i < 9; i++) interface_advance_move_markers(interface, world);
+    EXPECT(interface->move_markers[0].frame == PUFF_FRAMES);    /* free again */
+    /* all ten busy: the furthest one (the first of equals) is reused */
+    for (int i = 0; i < MOVE_MARKER_COUNT; i++) interface_add_move_marker(interface, world, i, i);
+    interface->move_markers[3].frame = 2;
+    interface->move_markers[3].delay = 1;
+    interface->move_markers[7].frame = 2;
+    interface_add_move_marker(interface, world, 50, 60);
+    EXPECT(interface->move_markers[3].x == 50 && interface->move_markers[3].frame == 0 && interface->move_markers[3].delay == 1);
+    EXPECT(interface->move_markers[7].x == 7);
+    free(interface);
+    free(world);
+    free(data);
+}
+
+/* 0x40cf30 / 0x40d040: five lines, the oldest replaced, one expired line
+   dropped per frame once the tick passed add + 200. */
+static void test_message_lines(void)
+{
+    Interface *interface = calloc(1, sizeof *interface);
+    MessageLines *lines = &interface->message_lines;
+    for (int i = 0; i < 6; i++) {
+        char text[8];
+        snprintf(text, sizeof text, "m%d", i);
+        interface_add_message_line(interface, text, (uint32_t)(10 * i));
+    }
+    EXPECT(lines->count == MESSAGE_LINES && lines->head == 1 && lines->tail == 1);
+    EXPECT(strcmp(lines->text[0], "m5") == 0 && strcmp(lines->text[lines->tail], "m1") == 0);
+    interface_expire_message_line(interface, 10 + MESSAGE_LINE_TICKS);       /* not yet past */
+    EXPECT(lines->count == 5);
+    interface_expire_message_line(interface, 500);                           /* one per call */
+    EXPECT(lines->count == 4 && strcmp(lines->text[lines->tail], "m2") == 0);
+    char long_text[300];
+    memset(long_text, 'x', sizeof long_text - 1);
+    long_text[sizeof long_text - 1] = 0;
+    interface_add_message_line(interface, long_text, 0);
+    EXPECT(strlen(lines->text[1]) == MESSAGE_LINE_SIZE - 1);
+    free(interface);
+}
+
+/* 0x4a26e0 through a drag: strict bounds in map pixels, an empty box
+   keeps the selection, aircraft count but are not selected, and the box
+   ends any cursor mode. */
+static void test_box_select(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    static UiResource ui;
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 3, 3, 3, 3, 0, 0);
+    uint16_t other = unit_spawn(world, 0, TRIKE, 9, 9, 9, 9, 0, 0);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    InputState input = {0};
+    /* select the far trike with a box around it */
+    input.mouse_x = 9 * 32; input.mouse_y = VIEW_TOP + 9 * 32; input.left_pressed = true;
+    interface_update(interface, world, &input, &ui);
+    input.left_pressed = false;
+    input.mouse_x = 10 * 32; input.mouse_y = VIEW_TOP + 10 * 32; input.left_released = true;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == other);
+    EXPECT(interface->response_count == 1 && !interface->response_confirm);
+    /* an empty box keeps it, and ends the sell mode */
+    interface->cursor_mode = CURSOR_MODE_SELL;
+    input.left_released = false;
+    input.mouse_x = 12 * 32; input.mouse_y = VIEW_TOP + 5 * 32; input.left_pressed = true;
+    interface_update(interface, world, &input, &ui);
+    input.left_pressed = false;
+    input.mouse_x = 14 * 32; input.mouse_y = VIEW_TOP + 8 * 32; input.left_released = true;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == other);
+    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && interface->response_count == 0);
+    /* a box whose edge passes through the unit's centre does not take it */
+    input.left_released = false;
+    input.mouse_x = 3 * 32 + 16; input.mouse_y = VIEW_TOP + 2 * 32; input.left_pressed = true;
+    interface_update(interface, world, &input, &ui);
+    input.left_pressed = false;
+    input.mouse_x = 5 * 32; input.mouse_y = VIEW_TOP + 5 * 32; input.left_released = true;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->selection.units[0] == other);
+    /* a drag of 3 pixels or less in either axis is a click, not a box */
+    input.left_released = false;
+    input.mouse_x = 2 * 32; input.mouse_y = VIEW_TOP + 2 * 32; input.left_pressed = true;
+    interface_update(interface, world, &input, &ui);
+    input.left_pressed = false;
+    input.mouse_x = 6 * 32; input.mouse_y = VIEW_TOP + 2 * 32 + 3; input.left_released = true;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->selection.units[0] == other);
+    EXPECT(side_object(&world->sides[0], trike)->as.unit.selected == 0);
+    free(interface);
+    free(world);
+    free(data);
+}
+
+/* 0x42d894 .. 0x42d8fb: a move order shows a marker at the clicked map
+   pixel; Ctrl without an armed unit does nothing. */
+static void test_ground_click_marker(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    static UiResource ui;
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 3, 3, 3, 3, 0, 0);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    interface->selection.unit_count = 1;
+    interface->selection.units[0] = trike;
+    side_object(&world->sides[0], trike)->as.unit.selected = 1;
+    interface->view.scroll_x = 32;
+    InputState input = {0};
+    input.ctrl = true;
+    input.mouse_x = 200; input.mouse_y = VIEW_TOP + 150; input.left_pressed = true;
+    interface_update(interface, world, &input, &ui);
+    input.left_pressed = false; input.left_released = true;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(world->orders.count == 0 && interface->move_markers[0].frame == PUFF_FRAMES);
+    input.ctrl = false; input.left_released = false; input.left_pressed = true;
+    interface_update(interface, world, &input, &ui);
+    input.left_pressed = false; input.left_released = true;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_MOVE);
+    EXPECT(interface->move_markers[0].x == 232 && interface->move_markers[0].y == 150 && interface->move_markers[0].frame == 0);
+    free(interface);
+    free(world);
+    free(data);
+}
+
+/* 0x40b6cf: craters only above wear 16, rock on build-on cells, sand on
+   sand cells, the parity of x + y picking the second set. */
+static void test_craters(void)
+{
+    SpriteIndex *index = calloc(1, sizeof *index);
+    for (int i = 0; i < 32; i++) {
+        index->crater[0][i] = 100 + i;
+        index->crater[1][i] = 200 + i;
+    }
+    MapCell cell = {0};
+    cell.flags = CELL_BUILD_ON;
+    cell.concrete_damage = 0x10;
+    EXPECT(map_view_crater_sprite(index, &cell, 0, 0) == SPRITE_NONE);
+    cell.concrete_damage = 0x35;
+    EXPECT(map_view_crater_sprite(index, &cell, 2, 2) == 103);
+    EXPECT(map_view_crater_sprite(index, &cell, 2, 3) == 119);
+    cell.flags = CELL_SAND;
+    EXPECT(map_view_crater_sprite(index, &cell, 0, 1) == 219);
+    cell.flags = 0;
+    EXPECT(map_view_crater_sprite(index, &cell, 0, 1) == SPRITE_NONE);
+    free(index);
+    /* the jitter tables are drawn at start-up, -12 .. -1 */
+    GameData *data = make_data();
+    World *world = make_world(data);
+    for (int i = 0; i < 16; i++) {
+        EXPECT(world->crater_jitter_x[i] >= -12 && world->crater_jitter_x[i] <= -1);
+        EXPECT(world->crater_jitter_y[i] >= -12 && world->crater_jitter_y[i] <= -1);
+    }
+    free(world);
+    free(data);
+}
+
+/* The draw-time flash counters (0x41171f, 0x411d41, 0x411d4f): listed
+   records count down once, a selected building twice, aircraft (not in
+   the list) not at all. */
+static void test_flash_counters(void)
+{
+    GameData *data = make_data();
+    data->templates.units[HELI].special_kind = KIND_ORNITHOPTER;
+    World *world = make_world(data);
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 3, 3, 3, 3, 0, 0);
+    uint16_t heli = unit_spawn(world, 0, HELI, 4, 4, 4, 4, 0, 0);
+    uint16_t yard = building_spawn(world, 0, 0, 6, 2, true, false, true);
+    Unit *unit = &side_object(&world->sides[0], trike)->as.unit;
+    Unit *air = &side_object(&world->sides[0], heli)->as.unit;
+    air->flags |= UNIT_AIR;
+    Building *building = &side_object(&world->sides[0], yard)->as.building;
+    building->flags &= ~(uint32_t)(BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION);
+    unit->flash_countdown = 7;
+    air->flash_countdown = 7;
+    building->flash_countdown = 7;
+    building->selected = 1;
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    static Resource tiles;
+    static UiResource ui;
+    HudAssets assets;
+    memset(&assets, 0, sizeof assets);
+    assets.ui = &ui;
+    ShadeTables *shade = calloc(1, sizeof *shade);
+    game_view_draw(buffer, interface, world, data, shade, &tiles, &assets);
+    EXPECT(unit->flash_countdown == 6 && air->flash_countdown == 7 && building->flash_countdown == 5);
+    free(shade);
+    free(buffer);
+    free(interface);
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_move_markers();
+    test_message_lines();
+    test_box_select();
+    test_ground_click_marker();
+    test_craters();
+    test_flash_counters();
+    return 0;
+}

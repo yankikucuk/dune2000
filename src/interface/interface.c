@@ -7,6 +7,7 @@
 #include "core/shroud.h"
 #include "core/unit.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,7 +31,76 @@ void interface_init(Interface *interface, const World *world, int local_side)
         interface->bookmark_x[i] = 0;
         interface->bookmark_y[i] = 0;
     }
-    (void)world;
+    /* the message ring is emptied at game start (0x40cde0); the move
+       markers all start free (0x4302e0, called at 0x430984) */
+    interface->puff_type = world != NULL && world->data != NULL ? templates_find_explosion(&world->data->templates, "EX_PUFF") : -1;
+    int frames = interface_move_marker_frames(interface, world);
+    for (int i = 0; i < MOVE_MARKER_COUNT; i++) interface->move_markers[i].frame = frames;
+}
+
+/* ---- move markers and message lines ---- */
+
+int interface_move_marker_frames(const Interface *interface, const World *world)
+{
+    if (interface->puff_type < 0 || interface->puff_type >= MAX_EXPLOSION_TEMPLATES || world == NULL || world->data == NULL) return 0;
+    return world->data->templates.explosion_frames[interface->puff_type];
+}
+
+void interface_add_move_marker(Interface *interface, const World *world, int map_x, int map_y)
+{
+    int frames = interface_move_marker_frames(interface, world);
+    int chosen = -1;
+    for (int i = 0; i < MOVE_MARKER_COUNT && chosen < 0; i++) {
+        if (interface->move_markers[i].frame >= frames) chosen = i;
+    }
+    if (chosen < 0) {
+        /* 0x43e7a9: the record furthest into its animation; its delay is not
+           cleared (the original clears the slot past the last record) */
+        int furthest = 0;
+        chosen = 0;
+        for (int i = 0; i < MOVE_MARKER_COUNT; i++) {
+            if (interface->move_markers[i].frame > furthest) {
+                furthest = interface->move_markers[i].frame;
+                chosen = i;
+            }
+        }
+        interface->move_markers[chosen].x = map_x;
+        interface->move_markers[chosen].y = map_y;
+        interface->move_markers[chosen].frame = 0;
+        return;
+    }
+    interface->move_markers[chosen] = (MoveMarker){map_x, map_y, 0, 0};
+}
+
+void interface_advance_move_markers(Interface *interface, const World *world)
+{
+    int frames = interface_move_marker_frames(interface, world);
+    for (int i = 0; i < MOVE_MARKER_COUNT; i++) {
+        MoveMarker *marker = &interface->move_markers[i];
+        if (marker->frame >= frames) continue;
+        if (++marker->delay > 2) {
+            marker->delay = 0;
+            marker->frame++;
+        }
+    }
+}
+
+void interface_add_message_line(Interface *interface, const char *text, uint32_t tick)
+{
+    MessageLines *lines = &interface->message_lines;
+    snprintf(lines->text[lines->head], MESSAGE_LINE_SIZE, "%s", text);
+    lines->expiry[lines->head] = tick + MESSAGE_LINE_TICKS;
+    lines->head = (lines->head + 1) % MESSAGE_LINES;
+    if (lines->count == MESSAGE_LINES) lines->tail = lines->head;    /* the oldest line is overwritten */
+    else lines->count++;
+}
+
+void interface_expire_message_line(Interface *interface, uint32_t tick)
+{
+    MessageLines *lines = &interface->message_lines;
+    if (lines->count == 0 || lines->expiry[lines->tail] >= tick) return;
+    lines->count--;
+    lines->tail = (lines->tail + 1) % MESSAGE_LINES;
 }
 
 /* ---- lists and hit tests ---- */
@@ -305,19 +375,48 @@ static void prune_selection(Interface *interface, World *world)
     }
 }
 
-static void box_select(Interface *interface, World *world, int x0, int y0, int x1, int y1)
+/* Rounds a 16.16 position towards zero, as the original's cdq / and / sar does. */
+static int pixel_of(int32_t value)
+{
+    return (value + (value < 0 ? 0xffff : 0)) >> 16;
+}
+
+/* 0x4a2738 / 0x4a27a0: units in state 17, or in state 8 with +0x4f clear,
+   are left out of a box. */
+static bool boxable(const Unit *unit)
+{
+    if (unit->state == UNIT_STATE_DYING) return false;
+    return unit->state != UNIT_STATE_MOVE_TO_TILE || unit->steps_left != 0;
+}
+
+static bool unit_in_box(const Unit *unit, int x0, int y0, int x1, int y1)
+{
+    int x = pixel_of(unit->x), y = pixel_of(unit->y);
+    return x > x0 && x < x1 && y > y0 && y < y1;
+}
+
+/* 0x4a26e0 (box in map pixels, the E key and the drag box): when one own
+   unit lies strictly inside the box (an aircraft or carried unit counts
+   here), everything is deselected and every such unit that is neither
+   flying nor carried is selected; true then. An empty box changes nothing. */
+static bool box_select(Interface *interface, World *world, int x0, int y0, int x1, int y1)
 {
     if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
     if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-    clear_selection(interface, world);
     Side *side = &world->sides[interface->local_side];
+    bool found = false;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && !found; i = side_object(side, i)->next) {
+        const Unit *unit = &side_object(side, i)->as.unit;
+        found = boxable(unit) && unit_in_box(unit, x0, y0, x1, y1);
+    }
+    if (!found) return false;
+    clear_selection(interface, world);
     for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Unit *unit = &side_object(side, i)->as.unit;
-        if (unit->state == UNIT_STATE_DYING || (unit->flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_AIR))) continue;
-        int sx = (unit->x >> 16) - interface->view.scroll_x;
-        int sy = (unit->y >> 16) - interface->view.scroll_y + VIEW_TOP;
-        if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) select_unit(interface, world, i, false);
+        if (!boxable(unit) || !unit_in_box(unit, x0, y0, x1, y1) || (unit->flags & (UNIT_AIR | UNIT_CARRIED))) continue;
+        select_unit(interface, world, i, false);
     }
+    return true;
 }
 
 /* ---- scrolling ---- */
@@ -564,8 +663,30 @@ static bool radar_online(const World *world, int side)
     return outpost && owner->power_ratio >= 100;
 }
 
+/* A click on open ground with units selected (0x42d894 .. 0x42d8fb): Ctrl
+   with an armed unit selected attacks the cell, Ctrl without one does
+   nothing, otherwise the units move. Either order shows a move marker at
+   the clicked map pixel (0x43e780) and the units answer (0x4874a0). */
+static void order_ground(Interface *interface, World *world, const InputState *input, int tile_x, int tile_y)
+{
+    if (input->ctrl && !selection_has_armed_unit(interface, world)) return;
+    queue_selection_order(interface, world, input->ctrl ? ORDER_ATTACK_TILE : ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
+    interface_add_move_marker(interface, world, input->mouse_x + interface->view.scroll_x,
+                              input->mouse_y - VIEW_TOP + interface->view.scroll_y);
+}
+
 static void click_map_normal(Interface *interface, World *world, const InputState *input, int tile_x, int tile_y)
 {
+    if (shroud_is_hidden(map_cell(&world->map, tile_x, tile_y))) {
+        /* 0x42d1ad: a click on a still hidden cell only moves the selected
+           units there (0x42d8cd), Ctrl or not */
+        if (interface->selection.unit_count > 0) {
+            queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
+            interface_add_move_marker(interface, world, input->mouse_x + interface->view.scroll_x,
+                                      input->mouse_y - VIEW_TOP + interface->view.scroll_y);
+        }
+        return;
+    }
     int side;
     uint16_t index;
     ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
@@ -656,7 +777,7 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
         return;
     }
     if (interface->selection.unit_count > 0) {
-        queue_selection_order(interface, world, input->ctrl ? ORDER_ATTACK_TILE : ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
+        order_ground(interface, world, input, tile_x, tile_y);
         return;
     }
     clear_selection(interface, world);
@@ -958,8 +1079,9 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
     if (input->pressed[KEY_G]) press_button(interface, world, UI_BUTTON_GUARD);      /* 0x42d9af: as the button */
     if (input->pressed[KEY_R]) press_button(interface, world, UI_BUTTON_RETREAT);    /* 0x42da0f: as the button */
     if (input->pressed[KEY_H]) interface_home_view(interface, world, true);         /* 0x42dab3 */
-    if (input->pressed[KEY_E]) {    /* 0x4a26e0: every own unit on screen */
-        box_select(interface, world, 0, VIEW_TOP, VIEW_WIDTH - 1, SCREEN_HEIGHT - 1);
+    if (input->pressed[KEY_E]) {    /* 0x42dac8: every own unit strictly inside the view, silently */
+        box_select(interface, world, interface->view.scroll_x, interface->view.scroll_y,
+                   interface->view.scroll_x + VIEW_WIDTH, interface->view.scroll_y + VIEW_HEIGHT);
     }
     if (input->pressed[KEY_N]) {    /* 0x42db00 */
         select_next_unit(interface, world);
@@ -1160,22 +1282,6 @@ static void update_tabs(Interface *interface, World *world)
     interface->upgrade_tab = upgrade;
 }
 
-/* The target flash runs down once per drawn frame (0x411d41 / 0x411d4f). */
-static void count_down_flashes(World *world)
-{
-    for (int s = 0; s < SIDE_COUNT; s++) {
-        Side *side = &world->sides[s];
-        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
-            Unit *unit = &side_object(side, i)->as.unit;
-            if (unit->flash_countdown > 0) unit->flash_countdown--;
-        }
-        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-            Building *building = &side_object(side, i)->as.building;
-            if (building->flash_countdown > 0) building->flash_countdown--;
-        }
-    }
-}
-
 /* The radar-off emblem (0x40d7a0): while the radar is off the house emblem
    is blended over what the radar showed with weights 1/64 .. 64/64 on
    consecutive frames (ColourFadeIn 0x40d200), then stays; an online radar
@@ -1273,11 +1379,54 @@ static void arrow_keys_scroll_sidebar(Interface *interface, const World *world, 
     }
 }
 
+/* The release of a drag begun in the view (0x42c807 .. 0x42c89d): more
+   than 3 pixels from the anchor in both axes (anchor taken back to the
+   screen with the current scroll) makes a box in map pixels, which in any
+   cursor mode ends that mode and, when it held a unit, answers with the
+   selection voice (0x42c88b); a shorter drag is a click. */
+static void release_drag(Interface *interface, World *world, const InputState *input)
+{
+    int x = input->mouse_x, y = input->mouse_y;
+    int anchor_x = interface->drag_x - interface->view.scroll_x;
+    int anchor_y = interface->drag_y + VIEW_TOP - interface->view.scroll_y;
+    if (abs(anchor_x - x) > DRAG_THRESHOLD && abs(anchor_y - y) > DRAG_THRESHOLD) {
+        if (box_select(interface, world, interface->drag_x, interface->drag_y, x + interface->view.scroll_x,
+                       y - VIEW_TOP + interface->view.scroll_y)) {
+            interface->response_count = 1;
+            interface->response_confirm = false;
+        }
+        interface->cursor_mode = CURSOR_MODE_NORMAL;
+        return;
+    }
+    if (in_view(x, y)) click_map(interface, world, input);
+}
+
+/* The world's announcements of the frame: every one goes to the audio
+   layer (house voices); only the text entries become message lines, as
+   only those callers of 0x40cf30 exist (mission messages 0x43be9c,
+   palace items ready 0x42e98d, BuildingEngineered 0x4825d2,
+   ReachedUnitLimit 0x43d9ec / 0x43e3f9, NeutralBecomeHostile 0x487b17;
+   the others are network texts). */
+static void drain_announcements(Interface *interface, World *world)
+{
+    GameMessage message;
+    while ((message = world_next_message(world)) != MESSAGE_NONE) {
+        if (interface->new_message_count < 16) interface->new_messages[interface->new_message_count++] = message;
+        int text_id = world_last_message_text(world);
+        if (message != MESSAGE_TEXT || world->data == NULL || text_id < 0 || (size_t)text_id >= world->data->text.count) continue;
+        interface_add_message_line(interface, world->data->text.entries[text_id].value, world_last_message_tick(world));
+    }
+}
+
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
 {
     interface->frame++;
+    /* the steps the original takes after drawing the previous frame: the
+       move markers advance (0x40fa00) and an expired message line goes
+       (0x40cf09) */
+    interface_advance_move_markers(interface, world);
+    interface_expire_message_line(interface, world->ticks);
     update_radar_fade(interface, world);
-    count_down_flashes(world);
     update_tabs(interface, world);
     interface->response_count = 0;
     interface->response_unit = NO_OBJECT;
@@ -1316,9 +1465,10 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
                 }
             }
         } else if (input->left_pressed && in_view(x, y)) {
+            /* 0x42c1cd: the anchor is kept in map pixels */
             interface->dragging = true;
-            interface->drag_x = x;
-            interface->drag_y = y;
+            interface->drag_x = x + interface->view.scroll_x;
+            interface->drag_y = y - VIEW_TOP + interface->view.scroll_y;
         } else if (input->right_pressed) {
             if (interface->cursor_mode != CURSOR_MODE_NORMAL) interface->cursor_mode = CURSOR_MODE_NORMAL;
             else clear_selection(interface, world);
@@ -1326,11 +1476,7 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     }
     if (interface->dragging && input->left_released) {
         interface->dragging = false;
-        if (abs(x - interface->drag_x) > DRAG_THRESHOLD || abs(y - interface->drag_y) > DRAG_THRESHOLD) {
-            if (interface->cursor_mode == CURSOR_MODE_NORMAL) box_select(interface, world, interface->drag_x, interface->drag_y, x, y);
-        } else if (in_view(x, y)) {
-            click_map(interface, world, input);
-        }
+        release_drag(interface, world, input);
     }
     if (interface->cursor_mode == CURSOR_MODE_PLACE) {
         int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
@@ -1342,18 +1488,5 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     if (scroll_cursor >= 0 && interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->dragging) {
         interface->cursor_id = scroll_cursor;
     }
-    /* the message log for the HUD */
-    GameMessage message;
-    while ((message = world_next_message(world)) != MESSAGE_NONE) {
-        if (interface->new_message_count < 16) interface->new_messages[interface->new_message_count++] = message;
-        for (int i = 3; i > 0; i--) {
-            interface->message_log[i] = interface->message_log[i - 1];
-            interface->message_age[i] = interface->message_age[i - 1];
-            interface->message_text_id[i] = interface->message_text_id[i - 1];
-        }
-        interface->message_log[0] = message;
-        interface->message_age[0] = 0;
-        interface->message_text_id[0] = world_last_message_text(world);
-    }
-    for (int i = 0; i < 4; i++) interface->message_age[i]++;
+    drain_announcements(interface, world);
 }

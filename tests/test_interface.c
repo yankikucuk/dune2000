@@ -157,7 +157,9 @@ static void test_selection_and_clicks(void)
     EXPECT(interface_object_at(world, &interface->view, 3 * 32 + 16, VIEW_TOP + 3 * 32 + 16, &side, &index) == OBJECT_UNIT);
     EXPECT(side == 0 && index == trike);
     EXPECT(interface_object_at(world, &interface->view, 10 * 32, VIEW_TOP + 10 * 32, &side, &index) == OBJECT_FREE);
-    /* click the own trike: selected; click the enemy: attack order; click ground: move order */
+    /* click the own trike: selected; click the enemy: attack order; click ground: move order.
+       A click on a hidden cell only moves units (0x42d1ad), so the trike's cell is revealed. */
+    map_cell(&world->map, 3, 3)->shroud = 0;
     input.mouse_x = 3 * 32 + 16;
     input.mouse_y = VIEW_TOP + 3 * 32 + 16;
     input.left_pressed = true;

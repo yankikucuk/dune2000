@@ -56,6 +56,29 @@ enum CursorId {
     CURSOR_END_DOWN = 26, CURSOR_END_DOWN_LEFT = 27, CURSOR_END_LEFT = 28, CURSOR_END_UP_LEFT = 29
 };
 
+#define MOVE_MARKER_COUNT 10            /* records at 0x50f000 */
+#define MESSAGE_LINES 5                 /* the ring at 0x4fcabc */
+#define MESSAGE_LINE_SIZE 128           /* 127 characters and the terminator (0x40cf46) */
+#define MESSAGE_LINE_TICKS 200          /* a line lives 200 game ticks (0x40cfff) */
+
+/* A move marker (spec 4.8, records of 16 bytes at 0x50f000): the EX_PUFF
+   animation shown where a move or attack-ground order was given. A record
+   whose frame has reached the animation's frame count is free. */
+typedef struct MoveMarker {
+    int x, y;                   /* +0 / +4: map pixels of the click */
+    int frame;                  /* +8: EX_PUFF frame */
+    int delay;                  /* +0xc: draws of the current frame; the frame advances after the third */
+} MoveMarker;
+
+/* The message lines over the map (0x40cf30 .. 0x40d040): a ring of five
+   lines, `head` the next slot written (0x4fca8c), `tail` the oldest line
+   (0x4fca90), `count` the lines shown (0x4fca88). */
+typedef struct MessageLines {
+    char text[MESSAGE_LINES][MESSAGE_LINE_SIZE];   /* 0x4fcabc */
+    uint32_t expiry[MESSAGE_LINES];                /* 0x4fca94: game tick after which the line goes */
+    int head, tail, count;
+} MessageLines;
+
 typedef struct Selection {
     uint16_t units[SELECTION_MAX];
     int unit_count;
@@ -71,7 +94,7 @@ typedef struct Interface {
     int place_type;                         /* building type being placed in mode 1 */
     Selection selection;
     bool dragging;
-    int drag_x, drag_y;                     /* drag start in screen pixels */
+    int drag_x, drag_y;                     /* drag anchor in map pixels (0x50efc0 / 0x50efc4) */
     int cursor_id;
     int cursor_frame;
     int frame;
@@ -84,10 +107,8 @@ typedef struct Interface {
     bool upgrade_tab;                       /* an upgrade is possible: the UPGRADE tab shows (0x50ef24) */
     bool group_key_latched[CONTROL_GROUPS]; /* 0x50f120: the digit was acted on and is still held */
     int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];
-    GameMessage message_log[4];             /* the last announcements, newest first */
-    int message_text_id[4];                 /* text.uib ids of MESSAGE_TEXT entries */
+    MessageLines message_lines;
     bool continue_requested;                /* the wait after the mission's end is over (0x431b37) */
-    int message_age[4];
     bool placement_valid;
     int hover_x, hover_y;
     bool menu_requested;                    /* Escape or the Options button: open the in-game menu */
@@ -98,9 +119,38 @@ typedef struct Interface {
     int response_count;                     /* unit responses requested this frame */
     bool response_confirm;                  /* confirmation (order) rather than selection */
     uint16_t response_unit;                 /* answers alone instead of the selection (repair click), NO_OBJECT */
+    int puff_type;                          /* byte 0x6cec51: the EX_PUFF explosion type, -1 when missing */
+    MoveMarker move_markers[MOVE_MARKER_COUNT];
 } Interface;
 
 void interface_init(Interface *interface, const World *world, int local_side);
+
+/** The EX_PUFF frame count (0x6ceb10[0x6cec51]): a move marker at this
+    frame or beyond is free; 0 when the explosion type is missing. */
+int interface_move_marker_frames(const Interface *interface, const World *world);
+
+/** 0x43e780: shows a move marker at a map pixel. The first free record is
+    taken; with none free, the one furthest into its animation (the first
+    of equals) restarts at frame 0 and keeps its delay count, because the
+    original clears the delay one record past the end (0x43e7ea), a write
+    the port leaves out (docs/KNOWN-DIFFERENCES.md). */
+void interface_add_move_marker(Interface *interface, const World *world, int map_x, int map_y);
+
+/** The marker step of the draw (0x40fa9e .. 0x40fab7): every shown marker
+    counts one draw and moves to its next frame after the third. */
+void interface_advance_move_markers(Interface *interface, const World *world);
+
+/** 0x40cf30: adds a message line (at most 127 characters) that lives
+    200 game ticks from `tick`; with five lines shown the oldest is
+    replaced. The original's loop that would shorten lines wider than the
+    view never runs (its condition is inverted, 0x40cfc3), so long lines
+    are kept whole. */
+void interface_add_message_line(Interface *interface, const char *text, uint32_t tick);
+
+/** 0x40cf09 / 0x40d040: drops the oldest line once the game tick has
+    passed its expiry; one line per call, as the original does once per
+    drawn frame. */
+void interface_expire_message_line(Interface *interface, uint32_t tick);
 
 /** 0x455e30: puts the view on the side's home - the primary construction
     yard, else its building of the highest type id, else its last MCV (or

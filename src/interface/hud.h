@@ -1,5 +1,6 @@
 /* The in-game screen (spec 4.8, 11.5): sidebar, icons, power bar, credits,
-   radar, selection marks, placement cursor, drag box and the mouse cursor. */
+   radar, message lines and the mouse cursor; the map view itself is
+   interface/game_view.c. */
 #ifndef DUNE2000_INTERFACE_HUD_H
 #define DUNE2000_INTERFACE_HUD_H
 
@@ -35,11 +36,6 @@ void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, c
 /* Draw a string with the shaded colour font. */
 void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text);
 
-/* Draw the selection marks and health lines of selected objects (over the map). */
-void hud_draw_selection(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data);
-
-/* Draw the placement footprint and the drag rectangle (over the map). */
-void hud_draw_overlays(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data);
 
 /* Draw the sidebar, top bar, radar and cursor (after the map). */
 void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
