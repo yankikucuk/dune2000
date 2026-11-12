@@ -441,43 +441,69 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Opponent (computer side)
 
-- **open — DoDefendChecks (`0x407f80`).** Per defend area at its period a
-  missing or weak purpose-15 group should get a splinter of 20 % of the
-  required strength and go to the area centre, with idle units spread over
-  free cells (the spread skips the pending building's box while record
-  byte `+0xb` is set; `0x404771`, `+0xb` is cleared at `0x405fd6`). The
-  port now loads the mission's areas and appends the base area, but never
-  creates a purpose-15 group, so the DefendArea case of MonitorGroups never
-  runs. The third value of an area record (`+0x10`: −1 for the base area,
-  25000 in A4V1 / H4V1) is stored but its meaning is not known yet.
-- **open — DoRepairUnits (`0x405130`).** Called from DoAI (`0x4021a8`) when
-  `RepairUnits` (`+0x1d14`) is set and the side owns a repair pad; not in
-  the port.
-- **open — GetSelected / ClearUnits / `0x403770`.** The per-unit marker
-  `+0x19` that DoAI resets (`0x403700`, `0x403890`) and that
-  KickUnitsOutofArea (`0x409cbb`) and SendNearestUnit use to build their
-  move orders is not modelled; the port sends the single kicked unit a
-  move order directly.
-- **open — factory exit test of DoBuildUnits.** `0x42ab00(…, 1)`
-  (`0x402b20`) needs a free exit cell; `production_factory_for` only offers
-  that check together with spawning the unit, so the opponent asks for the
-  factory without it. Needs a non-spawning exit test in `production.c`.
-- **open — GetBestBuilding (`0x402690`).** The priority spread is
-  `(k × 0.01 + 1) × priority` with `k = R − rand % 2R` (`0x40271f`), plus
-  distance terms built from `+0xf64` and a per-call table; the port keeps
-  its older approximation (`percent_random`, a zero distance weight).
-- **open — MoraleCheck (`0x404f00`)** compares the stored strength `+0x0c`;
-  the port recomputes it first. The other callers of the splinter routine
-  (DoProtection `0x402b50`, the oversize split of MonitorGroups) still
-  reset the destination group and drop it when nothing moved; only the
-  DoAttackBuildings path follows `0x403540` exactly.
-- **open — the side's base box (`side + 0x262e8..0x262eb`).** BuildableSet
-  (`0x454e27..0x454ff4`) computes it whenever it runs (building added or
-  removed, upgrade, start): the buildings widened by two tiles, or the
-  unit tiles when the corner comes out at (0, 0), clamped to the map. The
-  port now keeps it in `Side.base_top / base_bottom / base_left /
-  base_right`; the opponent still derives its own box from the current
-  buildings (`opponent.c`, `base_box`) and should read these fields.
+- **awaiting decision — the side's base box (`side + 0x262e8..0x262eb`).**
+  No instruction of the binary writes these four bytes after the side is
+  created: `0x454c1e` zeroes them and every other reference reads them
+  (searched over the whole `.text` for the displacements, including
+  absolute addresses of all eight sides; only the upgrade list could spill
+  into them, with more than eight upgradable types). If that holds, the
+  original's box is always (0, 0)-(0, 0): Returning groups release their
+  units only on cell (0, 0) (`0x404393`), the base defend area sits at the
+  top left corner and its group walks there (`0x401fd1`, `0x404850`),
+  RecalculateSideToAttack never divides by a distance (`0x403a02`) and
+  FindRandomBuildingPosition draws cells in 0..1 only (`0x4079a8`), so a
+  practice (skirmish) side would never place a building. The port keeps
+  the bounding box of the side's buildings (`base_box`) for all of these
+  until the owner decides.
+- **awaiting decision — the retreat point without buildings.**
+  GetBestBasePosition asks `0x457310`, which falls back to the side's first
+  ground unit or the base box centre; the port's `building_retreat_point`
+  reports failure instead, so the opponent then sees (0, 0) and uses its
+  remembered spot (`+0x24`). The fallback belongs to the buildings code.
+- **awaiting decision — UnitOnTile in the defend-area scan.** `0x4a1e70`
+  (`0x404a8c`) picks the vehicle or infantry occupant of the cell by its
+  slot bits and skips carryalls and frigates; the port's
+  `movement_unit_on_tile` takes the first unit of the cell's side standing
+  on or entering the cell.
+- **awaiting decision — out-of-range reads of the original (not
+  reproduced).** The opponent code indexes the diplomacy table with a side
+  byte of 0xff (an attacker of none, `0x4062bf`, `0x406d21`), reads the
+  bullet table at index −1 for an unarmed unit with an attack order
+  (`0x40620a`), divides a random number by a zero or negative defend-area
+  width (`0x404713`) and reads cells off the map for a reversed area. The
+  port treats such a diplomacy byte as 0, the range as 0, and moves nobody.
+- **kept as original (original defect) — the unsigned random spread.**
+  DoAttackBuildings (`0x403462`), CreateSplinterGroup (`0x40358a`) and
+  GetBestBuilding (`0x40271f`) load the offset `k = R − rand % 2R` as a
+  64-bit integer whose high half is zero, so a negative offset counts as
+  2^32 + k: about half the attack-timer reloads wrap to an arbitrary 32-bit
+  value (often negative, so the next attack forms at once), about half the
+  splinter groups take every eligible base unit, and a building with a
+  negative roll outranks the others.
+- **kept as original (original defect) — DoStopStartStuff takes crates.**
+  Its step 4 (`0x406584`) probes the special cells around an idle unit
+  with `0x436660`, which removes a crate without its effect and restarts a
+  bloom of stage 8 to 10; the unit is then sent to the crate's cell.
+- **kept as original (original defect) — RecalculateSideToAttack counts
+  with the other record's fields.** Buildings are filtered by byte `+0x08`
+  (`0x4039c1`), which the port does not model (always 0), and units by
+  bit 6 of `+0x29` (cargo, `0x4039dd`); every side, the own one and allies
+  included, scores at least 1 and draws a random number, so a side without
+  hostiles may pick its own side or an ally.
+- **kept as original (original defect) — DealWithMCV raises the
+  pending-placement flag** (`+0x1d49`, `0x409ad2`) of RebuildBuildings
+  without a pending building.
+- **kept as original — GuardBuilding passes the low byte of the target
+  unit's index as the target side** (`0x404566`); no routine creates such
+  a group.
+- **not applicable — the waypoint stage of attack groups.** Stage 7 is
+  never written (the only `+0x1d, 7` store, `0x487574`, is another
+  record), so the stage-7 branch of MonitorGroups (`0x403fb1`),
+  AttackChance `+0xf47`, GetEnemyBaseWaypoint (`0x407600`) and its
+  SendGroupToPoint are not ported.
+- **not applicable — LetAITakeOver (`0x40a0c0`).** Called only through
+  `0x4578e0` from the player-left handling of network games (`0x440747`,
+  `0x44505f`); the port has no network play.
 - **unverified — x87 precision of the random spreads.** The original
   multiplies in 80-bit registers (`0x401e2f`, `0x40346e`, `0x403596`); the
   port uses doubles. Truncation could differ for rare values.
@@ -496,14 +522,18 @@ or a port-only behaviour; the owner decides whether it stays),
   unit.** With a total live count of 0 every share is 0 / 0, a NaN that
   wins each comparison (`0x4025fe`), so the last icon-list candidate is
   built, even one with priority 0 once a NaN has been taken.
-- **awaiting decision — a zero random percentage (original defect, not
-  reproduced).** `rand % 2R` with R = 0 divides by zero in ActivateAI
-  (`0x401e0f`, `0x401e62`), DoAttackBuildings (`0x40344d`),
-  CreateSplinterGroup (`0x403577`) and the unit choice (`0x4025d5`, record
-  byte `+0x0a`), and FindRandomBuildingPosition divides by a zero box span
-  (`0x407a6b`): the game would crash. The port draws no number and uses
+- **awaiting decision — a zero random percentage or period (original
+  defect, not reproduced).** `rand % 2R` with R = 0 divides by zero in
+  ActivateAI (`0x401e0f`, `0x401e62`), DoAttackBuildings (`0x40344d`),
+  CreateSplinterGroup (`0x403577`), GetBestBuilding (`0x402707`) and the
+  unit choice (`0x4025d5`, record byte `+0x0a`); FindRandomBuildingPosition
+  divides by a zero box span (`0x407a6b`); DoRepairs, DoProtection,
+  DoDefence and DoDefendChecks divide by BuildingRepairTicks, ProtectTicks,
+  DefendTicks and the area period (`0x402a21`, `0x402b98`, `0x402d92`,
+  `0x407fd2`): the game would crash. The port draws no number and uses
   the value unchanged (a factor of 100 % in the unit choice; no position
-  found). No shipped mission has a zero percentage.
+  found), and skips the routines with a zero period. No shipped mission
+  has a zero value.
 - **awaiting decision — FreePercentage (original defect, not
   reproduced).** ActivateAI (`0x4020cf`) splits that percentage of the
   guard group's strength into "group 255", writing the group fields past

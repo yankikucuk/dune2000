@@ -379,3 +379,68 @@ Spec 09:
   full".
 - 9.5 MonitorHarvesters: the squish case needs an infantry attacker and
   a crushing unarmed unit; the timers count in 8-tick units.
+
+## 6. Fix status (2026-11-12)
+
+Every PARTIAL, DESCRIBED and MISSING row of section 2 was re-read in
+`text.asm` and ported in `src/core/opponent.c`; the rows below give the
+new state. "done" means the port now follows the routine branch by
+branch; the remaining differences are entries of
+`docs/KNOWN-DIFFERENCES.md` (Opponent).
+
+| Address | Name | Now |
+|---|---|---|
+| `0x401a30` | Init | done: the record is cleared and given the original defaults (RebuildBuildings, AirliftAndAttack, RepairUnits, SquishInfantry 0; DefendArea, `+0x19ec`, `+0x18` 1; `+0x24` / `+0x28` −1; `+0x02`, `+0x1d07`, `+0x1d3d` 0xff); the named working fields are read from the record, also after the mission record replaces it. |
+| `0x401d30` | ActivateAI | done: `+0x19ec` is cleared only in practice games (DoMCVs raises it), the base defend area is written into the record (`+0x1d54 + n × 20`, `+0x1d51`, `+0x1d52`), the marks are cleared. FreePercentage stays awaiting decision. |
+| `0x4020f0` | DoAI | done: GetSelected first, DoRepairUnits and DoDefendChecks in place, the berserk sale queues order 35, the berserk conversion as `0x402233`, ClearUnits and ResetSelected last; the port-only return on an inactive side is gone. |
+| `0x402690` | GetBestBuilding | done: every building is a candidate unless its spread priority is 0, unsigned spread, Euclidean distance to the pixel tile, the `+0xf64` term (1.0 in every mission), strict comparison from 0.0. |
+| `0x402890` | GetBestUnit | done (`best_unit`). |
+| `0x4029e0` | DoRepairs | done: per-building phase, truncated threshold. |
+| `0x402ac0` | DoBuildUnits | done: the exit test through `production_find_factory(…, true, …)`, which already searches without spawning (no change to `production.c` was needed). |
+| `0x402b50` | DoProtection | done: GetPercentage, no reset or drop of the splinter group, purpose-3 count, pixel tile. The airlift still asks `transport_request` for both `0x455bc0` and `0x455c20`, so the base position is computed before the carryall check. |
+| `0x402d50` | DoDefence | done (finding 1). |
+| `0x402ec0` | GroupNewUnits | done: marks, kind-2 deliveries to the base group, harvester deliveries clear the group flags, deviated units' group fields, berserk joining. |
+| `0x403540` | CreateSplinterGroup | done: the port-only wrapper is gone; the unsigned spread. |
+| `0x403700` / `0x403770` / `0x4037c0` / `0x403830` / `0x403890` | selection marker | done: `+0x19` is the marker, with GetSelected / ResetSelected; every unit order goes to the marked units through generators that filter as the originals do. |
+| `0x403930` | RecalculateSideToAttack | done (finding 7); GetBestSideToAttack now recomputes on the 25th call. |
+| `0x403b50` | MonitorGroups | done (findings 2, 3, 4, 9); inactive groups go through their purpose as in the original; the stage-7 waypoint branch is dead code and not ported. |
+| `0x404c60` | GetBestBasePosition | done. |
+| `0x404d00` | group stable | done (Protect / Defend use it inverted). |
+| `0x404d50` / `0x404da0` / `0x404df0` / `0x406710` / `0x40a280` | in action / recently hit / group exists / drop target | done. |
+| `0x404ea0` | SendGroupToPoint | done. |
+| `0x404fc0` | GroupNearTarget | done. |
+| `0x405130` / `0x4053a0` | DoRepairUnits / CanSpendCash | done. |
+| `0x406150` | DoStopStartStuff | done (finding 2), including the special-cell probe (`specials_take_at`, `0x436660`) and the landing cell (`delivery_landing_cell`, `0x486510`). |
+| `0x406760` | CommenceOperation | done. |
+| `0x4069c0` | AttackBestBuilding | done. |
+| `0x406af0` | AttackObject | done (finding 6). |
+| `0x406c20` | FindMostAppropriateTarget | done. |
+| `0x4070d0` | GetUnitInBase | done. |
+| `0x4071e0` | GetNearestHostileThing | done: pixel tiles, mask `0x400144`, index written even when only a building was found. |
+| `0x407450` | AttackBestUnit | done. |
+| `0x407550` | GetAveragePositionOfGroup | done. |
+| `0x407f80` | DoDefendChecks | done. |
+| `0x408250` / `0x4082e0` | squared distances | done. |
+| `0x4087d0` / `0x408930` | starport | done (finding 8). |
+| `0x408a80` | MonitorHarvesters | done (finding 5). |
+| `0x408c20` / `0x4099a0` / `0x409b00` | DoMCVs / DealWithMCV / CanIDeployMCVHere | done (finding 10). |
+| `0x408d10` | GetDefendGroupId | done. |
+| `0x408d50` / `0x4096d0` | DoSpecialWeapons | done (finding 11): berserk gate, `(tick + side) & 31`, GetBestSideToAttack before the phase, the factory test for saboteur and Fremen, the engineer group as in the original, target tile from the pixel position. |
+| `0x409be0` / `0x409e40` / `0x409f20` | Kick / SendNearestUnit / SendSomeUnitsToAttackBuilding | done. |
+| `0x40a0c0` | LetAITakeOver | not applicable: only the player-left handling of network games (`0x440747`, `0x44505f`) calls it through `0x4578e0`. |
+| `0x4093e0` / `0x409560` | DoSaboteur / DoFremen | the marks and CommenceOperation of the original added. |
+
+Findings 1 to 12: done, with the base box (finding 4) left as the
+building bounding box awaiting a decision, because the original never
+writes the box (KNOWN-DIFFERENCES). Section 4: every port-only behaviour
+is gone. Section 5: the MoraleCheck, GetBestBuilding and DoDefendChecks
+entries of KNOWN-DIFFERENCES are replaced by the port itself.
+
+Further spec 09 corrections found while porting: the DefendArea intruder
+scan covers the whole grown area four times per pass (not four rows);
+`+0xf60` / `+0xf64` are 1.0 in Init (`0x4bb370`) and in every mission, so
+the distance term of GetBestBuilding is active; the random spread offsets
+are loaded unsigned; GetBestSideToAttack keeps a side for 24 calls; the
+empty-group test of MonitorGroups skips inactive groups, which then run
+their purpose; the DefendArea idle spread moves units to random cells of
+the area, guarded only against a zero height.
