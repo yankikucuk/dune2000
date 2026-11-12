@@ -1,6 +1,7 @@
 /* The widget engine on synthetic scripts and tables: parsing of the text
    and binary script forms, widget building, events, navigation, the
-   variable commands, the score formulas, hs.dat and the globe regions. */
+   variable commands, the score formulas, hs.dat and the globe: its regions,
+   owners, reveal, input gate and markers. */
 #include "interface/globe.h"
 #include "interface/menu.h"
 #include "interface/menu_commands.h"
@@ -204,6 +205,246 @@ static void click(MenuSystem *menu, int x, int y, unsigned *now)
     menu_update(menu, &input, *now += 16);   /* the deferred navigation */
 }
 
+/* ---- the globe (spec 3.8) ---- */
+
+/* A synthetic campaign for house 0 before mission 2: record 0 is the starting
+   map, record 1 conquers more, record 2 offers region 9 and its speech. */
+static void build_globe_campaign(GameData *data)
+{
+    CampaignRecord *start = &data->campaign[0], *last = &data->campaign[1], *next = &data->campaign[2];
+    start->region1 = 7;
+    start->regions_atreides[0] = 2; start->regions_harkonnen[0] = 12; start->regions_ordos[0] = 21;
+    last->region1 = 5; last->region2 = 6;
+    last->regions_atreides[0] = 3; last->regions_harkonnen[0] = 13; last->regions_ordos[0] = 14;
+    last->regions_harkonnen[1] = 2;    /* a static region taken over */
+    next->region1 = 9; next->region2 = 0;
+    next->regions_atreides[0] = 20;    /* record M is never painted */
+    next->voice_house[0] = 2; next->voice_house[1] = 0; next->voice_house[2] = 1;
+    snprintf(next->voice_sample[0], sizeof next->voice_sample[0], "S_ORDOS");
+    snprintf(next->voice_sample[1], sizeof next->voice_sample[1], "NONE");
+    snprintf(next->voice_sample[2], sizeof next->voice_sample[2], "S_HARK");
+}
+
+static void test_globe_tables(void)
+{
+    EXPECT(globe_point_in_region(1, 30, 120) && !globe_point_in_region(1, 300, 120));
+    EXPECT(globe_point_in_region(27, 610, 300) && !globe_point_in_region(2, 10, 100));
+    EXPECT(globe_region(27)->point_count == 5 && globe_region(28) == NULL && globe_region(0) == NULL);
+    /* the explicit picture positions of 0x4bb3b4, not the polygons' corners */
+    EXPECT(globe_region(1)->blit_x == 1 && globe_region(1)->blit_y == 72);
+    EXPECT(globe_region(19)->blit_x == 402 && globe_region(19)->blit_y == 115);
+    EXPECT(globe_region(27)->blit_x == 563 && globe_region(27)->blit_y == 242);
+    int x, y;
+    globe_marker_position(9, 0, 0, &x, &y);       /* (909 / 4 - 16, 426 / 4 - 32) */
+    EXPECT(x == 211 && y == 74);
+    globe_marker_position(9, 0, 50, &x, &y);      /* only both zero falls back */
+    EXPECT(x == 0 && y == 50);
+}
+
+static void test_globe_paint(void)
+{
+    static GameData data;
+    build_globe_campaign(&data);
+    GlobeMap map;
+    globe_paint(&data, 0, 2, &map);
+    /* records 0 .. M-2 for good: the starting map and its offered region */
+    EXPECT(map.static_owner[2] == 0 && map.static_owner[12] == 1 && map.static_owner[21] == 2 && map.static_owner[7] == 0);
+    EXPECT(map.static_owner[3] == GLOBE_NO_OWNER && map.static_owner[5] == GLOBE_NO_OWNER);
+    /* record M-1 painted and pending, offered ones the player's */
+    EXPECT(map.owner[3] == 0 && map.owner[13] == 1 && map.owner[14] == 2 && map.owner[5] == 0 && map.owner[6] == 0);
+    EXPECT(map.owner[2] == 1 && map.static_owner[2] == 0);
+    EXPECT(map.pending[3] && map.pending[13] && map.pending[14] && map.pending[5] && map.pending[6] && map.pending[2]);
+    EXPECT(!map.pending[12] && !map.pending[7] && !map.pending[21]);
+    /* record M is not painted */
+    EXPECT(map.owner[20] == GLOBE_NO_OWNER && map.owner[9] == GLOBE_NO_OWNER && !map.pending[9]);
+    /* mission 1: nothing static, the starting map is revealed */
+    globe_paint(&data, 0, 1, &map);
+    EXPECT(map.static_owner[2] == GLOBE_NO_OWNER && map.owner[2] == 0 && map.pending[2] && map.pending[7]);
+}
+
+/* Steps until the reveal starts another region or ends; returns the frames taken. */
+static int step_until_change(GlobeReveal *reveal, const GlobeMap *map, bool speech, GlobeRevealOutput *output)
+{
+    int region = reveal->current_region;
+    GlobeStage stage = reveal->stage;
+    for (int frames = 1; frames < 100; frames++) {
+        globe_reveal_step(reveal, map, speech, output);
+        if (reveal->current_region != region || reveal->stage != stage) return frames;
+        EXPECT(output->input_changed && !output->input_enabled && output->speech_group < 0);
+    }
+    return 100;
+}
+
+static void test_globe_reveal(void)
+{
+    static GameData data;
+    build_globe_campaign(&data);
+    GlobeMap map;
+    globe_paint(&data, 0, 2, &map);
+    GlobeReveal reveal;
+    globe_reveal_start(&reveal, &data.campaign[2]);
+    for (int region = 1; region <= GLOBE_REGIONS; region++) reveal.has_picture[region] = map.owner[region] >= 0;
+    GlobeRevealOutput output;
+
+    /* the map fade: 9 frames at 0, 4, .. 32, input off */
+    globe_reveal_step(&reveal, &map, false, &output);
+    EXPECT(reveal.stage == GLOBE_STAGE_MAP_FADE && reveal.shown_counter == 0 && output.input_changed && !output.input_enabled);
+    EXPECT(step_until_change(&reveal, &map, false, &output) == 9);
+    /* speech house 0 is Ordos: region 14 first, with its group's sample, shown at 0 */
+    EXPECT(reveal.stage == GLOBE_STAGE_REGION_FADE && reveal.current_region == 14 && output.speech_group == 0);
+    EXPECT(reveal.shown_counter == 0 && reveal.counter == GLOBE_REGION_FADE_STEP);
+    /* 17 frames per region (0, 2, .. 32); a new group waits for the speech */
+    for (int i = 0; i < 16; i++) globe_reveal_step(&reveal, &map, false, &output);
+    EXPECT(reveal.shown_counter == GLOBE_FADE_LIMIT && reveal.current_region == 14);
+    globe_reveal_step(&reveal, &map, true, &output);
+    EXPECT(reveal.current_region == 14 && !output.input_changed && reveal.shown_counter == GLOBE_FADE_LIMIT);
+    globe_reveal_step(&reveal, &map, false, &output);
+    /* then Atreides (2 now Harkonnen, so 3, 5, 6) in region order */
+    EXPECT(reveal.current_region == 3 && output.speech_group == 1);
+    EXPECT(step_until_change(&reveal, &map, true, &output) == 17);
+    EXPECT(reveal.current_region == 5 && output.speech_group < 0);     /* the group's speech already ran */
+    EXPECT(step_until_change(&reveal, &map, false, &output) == 17 && reveal.current_region == 6);
+    EXPECT(step_until_change(&reveal, &map, false, &output) == 17 && reveal.current_region == 2 && output.speech_group == 2);
+    EXPECT(step_until_change(&reveal, &map, false, &output) == 17 && reveal.current_region == 13);
+    /* the end waits for the last speech too, then gives the input back */
+    for (int i = 0; i < 17; i++) globe_reveal_step(&reveal, &map, true, &output);
+    EXPECT(reveal.stage == GLOBE_STAGE_REGION_FADE && !output.input_changed);
+    globe_reveal_step(&reveal, &map, false, &output);
+    EXPECT(reveal.stage == GLOBE_STAGE_DONE && output.input_changed && output.input_enabled);
+    const int expected[] = {14, 3, 5, 6, 2, 13};
+    EXPECT(reveal.revealed_count == 6);
+    for (int i = 0; i < 6; i++) EXPECT(reveal.order[i] == expected[i]);
+    /* a pending region without its picture is skipped */
+    globe_reveal_start(&reveal, &data.campaign[2]);
+    for (int region = 1; region <= GLOBE_REGIONS; region++) reveal.has_picture[region] = map.owner[region] >= 0 && region != 3;
+    for (int i = 0; i < 400 && reveal.stage != GLOBE_STAGE_DONE; i++) globe_reveal_step(&reveal, &map, false, &output);
+    EXPECT(reveal.revealed_count == 5 && reveal.order[1] == 5);
+}
+
+static void test_menu_input_gate(MenuSystem *menu)
+{
+    EXPECT(menu->input_enabled && menu_input_allowed(menu));
+    menu_set_input_enabled(menu, false);
+    EXPECT(!menu_input_allowed(menu));
+    menu_set_input_enabled(menu, true);
+    for (int i = 0; i < 10; i++) EXPECT(!menu_input_allowed(menu));    /* 0x79006c = 10 */
+    EXPECT(menu_input_allowed(menu));
+    menu_set_input_enabled(menu, true);                                /* no change, no new countdown */
+    EXPECT(menu_input_allowed(menu));
+}
+
+/* An 8-bit BMP strip: frame f filled with palette index f + 1. */
+static void write_strip_bmp(const char *path, int width, int height, int frame_width)
+{
+    int stride = (width + 3) & ~3;
+    size_t size = 54 + 1024 + (size_t)stride * (size_t)height;
+    uint8_t *bytes = calloc(1, size), *p = bytes;
+    *p++ = 'B'; *p++ = 'M';
+    put_u32(&p, (unsigned)size); put_u32(&p, 0); put_u32(&p, 54 + 1024);
+    put_u32(&p, 40); put_u32(&p, (unsigned)width); put_u32(&p, (unsigned)height);
+    put_u16(&p, 1); put_u16(&p, 8); put_u32(&p, 0); put_u32(&p, 0); put_u32(&p, 0); put_u32(&p, 0);
+    put_u32(&p, 256); put_u32(&p, 0);
+    for (int c = 0; c < 256; c++) { *p++ = (uint8_t)(255 - c); *p++ = (uint8_t)(60 + c / 2); *p++ = 220; *p++ = 0; }
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) p[y * stride + x] = (uint8_t)(x / frame_width + 1);
+    }
+    FILE *stream = fopen(path, "wb");
+    EXPECT(stream != NULL);
+    fwrite(bytes, 1, size, stream);
+    fclose(stream);
+    free(bytes);
+}
+
+static const char *const GLOBE_PAGE =
+    "GROUPBOX mapbtton\n"
+    "157, 329\n"
+    "5 5\n"
+    "Red\nRed\nNONE\n"
+    "END_GROUPBOX\n"
+    "BUTTON cancel\n"
+    "372, 331\n"
+    "60, 60\n"
+    "Cancel\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
+    "JumpToMenu ONE\n"
+    "END_BUTTON\n";
+
+/* The page: the reveal owns the screen and the input, then the marker comes. */
+static void test_globe_page(void)
+{
+    test_make_directory(TEST_ROOT);
+    test_make_directory(TEST_ROOT "/UI_DATA");
+    test_make_directory(TEST_ROOT "/UI_GFX");
+    write_file(TEST_ROOT "/UI_DATA/Globe.uil", GLOBE_PAGE);
+    write_strip_bmp(TEST_ROOT "/UI_GFX/ATpoint.bmp", 1440, 70, GLOBE_MARKER_WIDTH);
+    static GameData data;
+    for (int i = 0; i < 256; i++) data.palette.red[i] = data.palette.green[i] = data.palette.blue[i] = (uint8_t)i;
+    static const char *const texts[][2] = {{"Cancel", "Cancel"}};
+    build_strings(&data.text, texts, 1);
+    static const char *const menus[][2] = {{"GLOBE", "Globe.uid"}, {"ONE", "One.uid"}};
+    build_menus(&data.menus, menus, 2);
+    build_colours(&data.colours);
+    build_globe_campaign(&data);
+    static Font font;
+    font.line_height = 10;
+    static HudAssets hud;
+    hud.font = &font;
+    hud.font_colour = &font;
+    MenuSystem *menu = calloc(1, sizeof *menu);
+    EXPECT(menu_init(menu, &data, TEST_ROOT, &hud));
+    test_menu_input_gate(menu);
+    menu_set_int(menu, "gSideId", 0);
+    menu_set_int(menu, "gMissionNumber", 2);
+    EXPECT(menu_open(menu, "GLOBE"));
+    EXPECT(menu->globe != NULL && menu->globe->offered[0] == 9 && menu->globe->offered[1] == 0);
+    MenuPage *page = menu_top(menu);
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    InputState input;
+    unsigned now = 1000;
+    /* no region pictures here: the map fade alone, 9 frames; clicks are dropped */
+    frame(&input, 400, 360, true, false);
+    menu_update(menu, &input, now += 16);
+    EXPECT(globe_revealing(menu) && !menu->input_enabled);
+    menu_draw(menu, buffer);
+    EXPECT(buffer->pixels[331 * SCREEN_WIDTH + 159] != (uint8_t)menu_colour(menu, "Red"));   /* widgets covered */
+    for (int i = 0; i < 9; i++) {
+        frame(&input, 400, 360, i == 3, i == 4);
+        menu_update(menu, &input, now += 16);
+    }
+    EXPECT(!globe_revealing(menu) && menu->input_enabled && menu->pending == NAV_NONE);
+    MenuWidget *marker = menu_find_widget(page, "region1anim");
+    EXPECT(marker != NULL && menu_find_widget(page, "region2anim") == NULL);
+    EXPECT(marker->x == 211 && marker->y == 74 && marker->width == 72 && marker->height == 70);
+    EXPECT(marker->frame_count == 20 && marker->fps == 14 && marker->mode == ANIM_LOOP_FORWARD_CYCLE && marker->frame == 0);
+    menu_draw(menu, buffer);
+    EXPECT(buffer->pixels[331 * SCREEN_WIDTH + 159] == (uint8_t)menu_colour(menu, "Red"));   /* widgets back */
+    uint8_t under_marker = buffer->pixels[100 * SCREEN_WIDTH + 240];
+    /* drawn only from its first step, 1000 / 14 = 71 ms later, at frame 1 */
+    frame(&input, 400, 360, false, false);
+    menu_update(menu, &input, now += 70);
+    EXPECT(marker->hidden_until_step && marker->frame == 0);
+    menu_update(menu, &input, now += 1);
+    EXPECT(!marker->hidden_until_step && marker->frame == 1);
+    menu_draw(menu, buffer);
+    EXPECT(buffer->pixels[100 * SCREEN_WIDTH + 240] != under_marker);
+    for (int i = 0; i < 19; i++) menu_update(menu, &input, now += 71);
+    EXPECT(marker->frame == 0);                                     /* an endless forward loop of 20 */
+    /* the attack cursor over the offered region only */
+    frame(&input, 240, 100, false, false);
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->cursor_id == GLOBE_ATTACK_CURSOR);
+    frame(&input, 400, 200, false, false);
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->cursor_id == 0);
+    /* the countdown of ten checks has run out on the moves: a click in region 9 picks variant 1 */
+    for (int i = 0; i < 10 && !menu_input_allowed(menu); i++) {}
+    snprintf(data.campaign[2].stem1, sizeof data.campaign[2].stem1, "a2v1");
+    click(menu, 240, 100, &now);
+    EXPECT(strcmp(menu->chosen_stem, "a2v1") == 0);
+    free(buffer);
+    menu_free(menu);
+    free(menu);
+}
+
 int main(void)
 {
     /* ---- the script parser ---- */
@@ -387,21 +628,10 @@ int main(void)
     EXPECT(loaded.slots[1].score == 700 && loaded.slots[1].house == 2 && loaded.slots[2].mission == 1 && !loaded.slots[3].used);
 
     /* ---- the globe ---- */
-    EXPECT(globe_point_in_region(1, 30, 120) && !globe_point_in_region(1, 300, 120));
-    EXPECT(globe_point_in_region(27, 610, 300) && !globe_point_in_region(2, 10, 100));
-    EXPECT(globe_region(27)->point_count == 5 && globe_region(28) == NULL);
-    static GameData campaign_data;
-    CampaignRecord *first = &campaign_data.campaign[1], *second = &campaign_data.campaign[2];
-    first->region1 = 7; first->region2 = 8;
-    first->regions_harkonnen[0] = 10; first->regions_ordos[0] = 20;
-    second->region1 = 11; second->region2 = 14;
-    second->regions_atreides[0] = 7; second->regions_harkonnen[0] = 12;
-    int owner[GLOBE_REGIONS + 1];
-    bool selectable[GLOBE_REGIONS + 1];
-    globe_paint(&campaign_data, 0, 2, owner, selectable);
-    EXPECT(owner[7] == 0 && owner[8] == 0 && owner[10] == 1 && owner[20] == 2);   /* mission 1 painted, offered ones ours */
-    EXPECT(owner[12] == 1 && selectable[12] && selectable[11] && selectable[14] && !selectable[10]);
-    EXPECT(owner[11] == -1 && owner[1] == -1);
+    test_globe_tables();
+    test_globe_paint();
+    test_globe_reveal();
+    test_globe_page();
 
     printf("menu ok\n");
     return 0;

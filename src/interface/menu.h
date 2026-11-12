@@ -98,6 +98,7 @@ typedef struct MenuWidget {
     MenuAnimationMode mode;
     int direction;
     unsigned frame_time_ms;
+    bool hidden_until_step;      /* added by code: drawn from its first frame step on (0x475630 -> 0x4759d0) */
     bool finished;               /* movies: their commands run once */
     bool movie_requested;        /* movies: the application is playing it */
 } MenuWidget;
@@ -139,6 +140,7 @@ typedef enum MenuRequestType {
     MENU_REQUEST_RESUME,               /* the in-game menu closed */
     MENU_REQUEST_MUSIC,                /* text = stem */
     MENU_REQUEST_SAMPLE,               /* text = samples.uib key */
+    MENU_REQUEST_VOICE,                /* text = samples.uib key, queued as speech (0x458760(id, 0, 0, 0)) */
     MENU_REQUEST_LANGUAGE,
     MENU_REQUEST_MOVIE,                /* text = movie file stem (text.uib value of the MOVIE widget), "" none */
     MENU_REQUEST_PLAY_TRACK,           /* the jukebox's PlayCDTrack: text = music stem */
@@ -200,6 +202,10 @@ typedef struct MenuSystem {
     bool eyes_started, logo_started;
     struct ScoreScreen *score;   /* the score page state (score.h), NULL when none */
     struct GlobeScreen *globe;
+    int cursor_id;               /* the menus' mouse cursor (0x7941d0): 0 arrow, the globe's 2 */
+    bool input_enabled;          /* 0x4e1c60: the menus take mouse input and show the cursor */
+    int input_countdown;         /* 0x79006c: checks still refused after input came back */
+    bool speech_playing;         /* 0x78e16c: a speech sample is queued or playing (set by the application) */
 } MenuSystem;
 
 /* ---- life cycle ---- */
@@ -228,6 +234,22 @@ void menu_draw(MenuSystem *menu, Framebuffer *buffer);
 /* The movie asked for by MENU_REQUEST_MOVIE ended or was skipped: the MOVIE
    widget's commands run (CMovie 0x475c70 then the page's navigation). */
 void menu_movie_finished(MenuSystem *menu);
+
+/* 0x459610: switch the menus' mouse input and cursor on or off. Switching
+   it on refuses the next 10 checks still, so a click made while it was off
+   does not land at once. */
+void menu_set_input_enabled(MenuSystem *menu, bool enabled);
+/* 0x459640: one check of the menus' input state, made by every mouse event
+   and once per frame for the cursor; it uses up one refused check. */
+bool menu_input_allowed(MenuSystem *menu);
+
+/* CInterface::AddAnimations (0x420d40): an animation widget made by code on
+   `page`, `image` being a strip of `width`-wide frames, stopped until its mode
+   is set. It is drawn only once its first frame step is due, like the
+   original's. NULL when the page has no room. The pointer stays valid until
+   the next widget is added. */
+MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                               const char *image, int fps);
 
 /* Requests raised since the last call; returns the count and clears the queue. */
 int menu_take_requests(MenuSystem *menu, MenuRequest *out, int capacity);

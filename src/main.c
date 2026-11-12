@@ -64,6 +64,9 @@ typedef struct Options {
     bool dump_select;                 /* with --dump: select the player's units and first building */
     int dump_ticks;                   /* with --dump: model ticks to run first */
     bool dump_battle;                 /* with --dump: centre the view on the busiest explosion area */
+    char dump_side;                   /* with --dump-page: gSideId as 'A', 'H' or 'O' (the globe's house), 0 keeps it */
+    int dump_mission;                 /* with --dump-page: gMissionNumber, 0 keeps it */
+    int dump_ms;                      /* with --dump-page: milliseconds of menu frames before the picture */
     int depth;                        /* --depth 8 | 16: the starting colour depth (gGameBitsPerPixel), 16 by default */
     bool self_test;
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
@@ -75,7 +78,8 @@ static void print_usage(void)
             "usage: dune2000 --data <Data directory> [--map 2PLAY1 | --map path/to/file.MAP]\n"
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
-            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]] [--depth 8|16]\n"
+            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]\n"
+            "                [--dump-campaign A|H|O,N] [--dump-ms 2000]] [--depth 8|16]\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
@@ -87,6 +91,7 @@ static bool parse_options(int argc, char **argv, Options *options)
     options->tileset = "BLOXBASE";
     options->attributes = "TILEATR2";
     options->dump_mouse_x = options->dump_mouse_y = -1;
+    options->dump_ms = 2000;
     options->mission_number = 1;
     for (int i = 1; i < argc; i++) {
         bool has_value = i + 1 < argc;
@@ -129,6 +134,12 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->dump_battle = true;
         } else if (strcmp(argv[i], "--dump-select") == 0) {
             options->dump_select = true;
+        } else if (strcmp(argv[i], "--dump-campaign") == 0 && has_value) {
+            if (sscanf(argv[++i], "%c,%d", &options->dump_side, &options->dump_mission) != 2) return false;
+            options->dump_side = (char)toupper((unsigned char)options->dump_side);
+            if (strchr("AHO", options->dump_side) == NULL) return false;
+        } else if (strcmp(argv[i], "--dump-ms") == 0 && has_value) {
+            options->dump_ms = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-page") == 0 && has_value) {
             options->dump_page = argv[++i];
         } else if (strcmp(argv[i], "--self-test") == 0) {
@@ -256,6 +267,7 @@ typedef struct Session {
     char save_directory[1024]; /* GameSave: next to the working directory, or per user for the bundle */
     Tooltip tooltip;           /* the in-game tooltip (0x4333a0) */
     char mission_path[1024], map_path[1024];
+    unsigned menu_cursor_calls;       /* the menus' cursor frame counter (0x50b7c4) */
 } Session;
 
 static int house_index(char house)
@@ -597,12 +609,14 @@ static int run_dump(Session *session, const char *path)
     Framebuffer *frame = calloc(1, sizeof *frame);
     const char *page = session->options->dump_page;
     if (page != NULL) {
-        /* the page above the main menu, after two seconds of animation */
+        /* the page above the main menu, after --dump-ms of animation (two seconds) */
         MenuSystem *menu = &session->menu;
+        if (session->options->dump_side != 0) menu_set_int(menu, "gSideId", (int)(strchr("AHO", session->options->dump_side) - "AHO"));
+        if (session->options->dump_mission > 0) menu_set_int(menu, "gMissionNumber", session->options->dump_mission);
         menu_open(menu, "MAINMENU");
         if (strcmp(page, "MAINMENU") != 0 && !menu_open(menu, page)) return 1;
         InputState input = {0};
-        for (unsigned t = 0; t < 2000; t += 16) menu_update(menu, &input, t);
+        for (unsigned t = 0; t < (unsigned)session->options->dump_ms; t += 16) menu_update(menu, &input, t);
         begin_frame(frame, session, &session->menu.palette);
         framebuffer_clear(frame, 0);
         menu_draw(menu, frame);
@@ -938,6 +952,27 @@ static void apply_options(Session *session)
     }
 }
 
+/* 0x78e16c for the menus: a speech sample is waiting in the voice queues
+   or playing on the speech channel. */
+static bool speech_playing(const Audio *audio)
+{
+    return audio->channels[0].busy || audio->queues[0].count > 0 || audio->queues[1].count > 0;
+}
+
+/* The cursor of the menu loop (0x42a62a -> 0x40b2b0): the one the page asks
+   for (0x7941d0, the globe's attack cursor over an offered region), shown
+   only while the menus take input (0x459640), its frame stepping on every
+   third call whether shown or not (0x40b388). Returns whether to draw it. */
+static bool step_menu_cursor(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    bool shown = menu_input_allowed(menu);
+    session->interface.cursor_id = menu->cursor_id;
+    session->menu_cursor_calls++;
+    if (session->menu_cursor_calls % 3 == 0) session->interface.cursor_frame = (session->interface.cursor_frame + 1) & 7;
+    return shown;
+}
+
 static bool handle_requests(Session *session, bool *quit)
 {
     MenuSystem *menu = &session->menu;
@@ -993,6 +1028,9 @@ static bool handle_requests(Session *session, bool *quit)
             break;
         case MENU_REQUEST_STOP_TRACK:
             audio_stop_music(&session->audio);
+            break;
+        case MENU_REQUEST_VOICE:
+            audio_queue_voice(&session->audio, audio_sound_id(&session->audio, request->text), false, 0, 0);
             break;
         case MENU_REQUEST_SAMPLE: {
             int sound = audio_sound_id(&session->audio, request->text);
@@ -1117,14 +1155,12 @@ static int run_game(Session *session)
         }
         bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;
         if (menus_open) {
+            menu->speech_playing = speech_playing(&session->audio);
             menu_update(menu, &input, now);
             apply_options(session);
             handle_requests(session, &quit);
-            /* the arrow cursor follows the mouse over the pages */
             session->interface.hover_x = input.mouse_x;
             session->interface.hover_y = input.mouse_y;
-            session->interface.cursor_id = 0;
-            session->interface.cursor_frame = 0;
             tooltip_hide(&session->tooltip);
         } else if (session->in_game) {
             interface_update(&session->interface, &session->world, &input, &session->ui);
@@ -1193,7 +1229,9 @@ static int run_game(Session *session)
         }
         if (menus_open) {
             menu_draw(menu, buffer);
-            hud_draw_cursor(buffer, &session->interface, &session->data, menu->over_game ? NULL : menu->cursor_remap);
+            if (step_menu_cursor(session)) {
+                hud_draw_cursor(buffer, &session->interface, &session->data, menu->over_game ? NULL : menu->cursor_remap);
+            }
         }
         if (session->in_game) framebuffer_shift_rows(buffer, session->world.shake_offset);
         if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);

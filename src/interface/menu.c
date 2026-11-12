@@ -530,12 +530,13 @@ bool menu_open(MenuSystem *menu, const char *name)
     }
     ui_script_free(&script);
     post_process_page(menu, page);
+    /* before the palette is rebuilt, so the globe's map and region pictures share it */
+    if (strcmp(name, "GLOBE") == 0) globe_open(menu, page);
     if (!page->over_game) rebuild_menu_palette(menu);
     compute_union(page);
     menu_command_refresh(menu, page);
     if (strcmp(name, "MAINMENU") == 0) menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
     if (strncmp(name, "SCORE", 5) == 0) menu_request(menu, MENU_REQUEST_MUSIC, "score", 0);
-    if (strcmp(name, "GLOBE") == 0) globe_open(menu, page);
     if (strncmp(name, "SCORE", 5) == 0) score_open(menu, page);
     return true;
 }
@@ -609,6 +610,7 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     menu_set_int(menu, "gGameBitsPerPixel", 16);     /* dword 0x4e6cdc: the retail build runs in 16-bit colour */
     menu_set_string(menu, "gNetPlayerName", menu->player_name);
     menu->cd_check_passed = true;
+    menu->input_enabled = true;      /* 0x4e1c60 ships as 1 */
     return true;
 }
 
@@ -989,6 +991,7 @@ static void advance_animation(MenuSystem *menu, MenuWidget *anim)
     unsigned interval = 1000u / (unsigned)anim->fps;
     if (menu->now_ms - anim->frame_time_ms < interval) return;
     anim->frame_time_ms = menu->now_ms;
+    anim->hidden_until_step = false;
     int last = anim->frame_count - 1;
     switch (anim->mode) {
     case ANIM_LOOP_FORWARD_CYCLE: case ANIM_STEP_FORWARD_CYCLE:
@@ -1083,8 +1086,65 @@ void menu_movie_finished(MenuSystem *menu)
     }
 }
 
+void menu_set_input_enabled(MenuSystem *menu, bool enabled)
+{
+    if (menu->input_enabled == enabled) return;
+    menu->input_enabled = enabled;
+    menu->input_countdown = enabled ? 10 : 0;
+}
+
+bool menu_input_allowed(MenuSystem *menu)
+{
+    if (menu->input_countdown > 0) {
+        menu->input_countdown--;
+        return false;
+    }
+    return menu->input_enabled;
+}
+
+MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                               const char *image, int fps)
+{
+    MenuWidget *widgets = realloc(page->widgets, sizeof *widgets * (size_t)(page->widget_count + 1));
+    if (widgets == NULL) return NULL;
+    page->widgets = widgets;
+    MenuWidget *anim = &widgets[page->widget_count++];
+    memset(anim, 0, sizeof *anim);
+    anim->type = WIDGET_ANIMATION;
+    snprintf(anim->name, sizeof anim->name, "%s", name);
+    anim->x = x;
+    anim->y = y;
+    anim->width = width;
+    anim->height = height;
+    anim->text_id = -1;
+    anim->image[0] = menu_page_image(menu, page, image);
+    anim->image_count = 1;
+    /* the frame width is the widget width (0x475361) */
+    anim->frame_count = anim->image[0] != NULL && width > 0 ? anim->image[0]->width / width : 0;
+    anim->fps = fps > 0 ? fps : 10;
+    anim->mode = ANIM_STOPPED;
+    anim->direction = 1;
+    anim->frame_time_ms = menu->now_ms;      /* GetTickCount at construction (0x475481) */
+    anim->hidden_until_step = true;
+    compute_union(page);                     /* 0x420dfd..0x420e2c widen the page rectangle */
+    return anim;
+}
+
+/* The mouse events of the page on top, each refused while the menus take no
+   input (move 0x41fc35, down 0x41f98e, up 0x41f74e). The globe's click test
+   follows the widgets' (0x41fbf6). */
+static void mouse_events(MenuSystem *menu, MenuPage *page, const InputState *input)
+{
+    if (input->left_pressed && menu_input_allowed(menu)) {
+        mouse_down(menu, page, input->mouse_x, input->mouse_y);
+        if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) globe_mouse_down(menu, input->mouse_x, input->mouse_y);
+    }
+    if (input->left_released && menu_input_allowed(menu)) mouse_up(menu, page, input->mouse_x, input->mouse_y);
+}
+
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
 {
+    bool pointer_moved = input->mouse_x != menu->mouse_x || input->mouse_y != menu->mouse_y;
     menu->now_ms = now_ms;
     menu->mouse_x = input->mouse_x;
     menu->mouse_y = input->mouse_y;
@@ -1092,6 +1152,7 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     MenuPage *page = menu_top(menu);
     if (page == NULL) return;
     if (menu->page_count > 0) main_menu_animations(menu, menu->pages[0]);
+    bool move_accepted = !pointer_moved || menu_input_allowed(menu);
     /* a movie page asks the application to play its film and waits for it */
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
@@ -1104,7 +1165,7 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
         }
         (void)0;
         if (widget->type == WIDGET_BUTTON) {
-            widget->hover = inside(widget, input->mouse_x, input->mouse_y) && !widget->disabled;
+            if (move_accepted) widget->hover = inside(widget, input->mouse_x, input->mouse_y) && !widget->disabled;
             if (widget->pressed && widget->frame_time_ms != 0 && now_ms - widget->frame_time_ms > BUTTON_HOLD_MS) {
                 widget->pressed = false;      /* ForceButtonDown's 500 ms look */
                 widget->frame_time_ms = 0;
@@ -1116,8 +1177,7 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
             if (menu->pages[p]->widgets[i].type == WIDGET_ANIMATION) advance_animation(menu, &menu->pages[p]->widgets[i]);
         }
     }
-    if (input->left_pressed) mouse_down(menu, page, input->mouse_x, input->mouse_y);
-    if (input->left_released) mouse_up(menu, page, input->mouse_x, input->mouse_y);
+    mouse_events(menu, page, input);
     if (input->left_held) {
         for (int i = 0; i < page->widget_count; i++) {
             MenuWidget *widget = &page->widgets[i];
@@ -1129,7 +1189,8 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     if (input->pressed[KEY_RETURN]) key_return(menu, page);
     key_text(menu, page, input);
     if (menu->score != NULL) score_update(menu, page, input);
-    if (menu->globe != NULL) globe_update(menu, page, input);
+    /* 0x414520 runs from the globe page's draw while it is on top (0x424a75) */
+    if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) globe_update(menu, page);
 }
 
 /* ---- drawing ---- */
@@ -1388,7 +1449,7 @@ static void draw_valuebar(MenuSystem *menu, Framebuffer *buffer, const MenuWidge
 static void draw_animation(Framebuffer *buffer, const MenuWidget *w)
 {
     const UiImage *strip = w->image[0];
-    if (strip == NULL || w->frame_count <= 0) return;
+    if (strip == NULL || w->frame_count <= 0 || w->hidden_until_step) return;
     int frame = w->frame < w->frame_count ? w->frame : 0;
     /* one frame of the strip: the whole strip shifted left, clipped to the widget */
     ClipRect frame_clip = {w->x, w->y, w->x + w->width, w->y + w->height};
@@ -1401,7 +1462,13 @@ static void draw_animation(Framebuffer *buffer, const MenuWidget *w)
 
 static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
 {
-    if (page->has_background) {
+    bool globe = strcmp(page->name, "GLOBE") == 0 && menu->globe != NULL;
+    if (globe) {
+        /* the globe's map is its background surface; during the reveal the
+           fade is all there is on screen */
+        globe_draw_map(menu, page, buffer);
+        if (globe_revealing(menu)) return;
+    } else if (page->has_background) {
         menu_blit_image(buffer, &SCREEN_CLIP, &page->background, 0, 0, true);
     }
     /* CInterface::Draw (0x424630) draws by kind, not script order: group boxes,
@@ -1434,7 +1501,6 @@ static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
             }
         }
     }
-    if (strcmp(page->name, "GLOBE") == 0 && menu->globe != NULL) globe_draw(menu, page, buffer);
     if (strncmp(page->name, "SCORE", 5) == 0 && menu->score != NULL) score_draw(menu, page, buffer);
 }
 
