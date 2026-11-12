@@ -117,7 +117,7 @@ static void test_channels_and_queues(void)
     audio_queue_voice(audio, 2, true, 0, 0);
     audio_queue_voice(audio, 2, true, 0, 0);
     EXPECT(audio_queue_length(&audio->queues[0]) == 2);         /* unique: queued once */
-    int16_t mix[2 * 50];
+    int16_t mix[2 * 60];                                        /* the larger of the two mixes below */
     audio_mix(audio, mix, 50);
     EXPECT(audio->channels[0].busy && mix[0] != 0);             /* the driver started channel 0 */
     audio_mix(audio, mix, 60);
