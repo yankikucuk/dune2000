@@ -154,7 +154,7 @@ void interface_add_message_line(Interface *interface, const char *text, uint32_t
 void interface_expire_message_line(Interface *interface, uint32_t tick);
 
 /** 0x455e30: puts the view on the side's home - the primary construction
-    yard, else its building of the highest type id, else its last MCV (or
+    yard, else its building of the lowest type id (the first of equals, 0x455e7d), else its last MCV (or
     first unit) - and, with select_mcv (the H key), selects that MCV. The
     view is left alone when the side owns nothing. */
 void interface_home_view(Interface *interface, World *world, bool select_mcv);

@@ -27,7 +27,8 @@ typedef enum GameMessage {
     MESSAGE_BUILD_UPGRADE,                      /* "Upgrading" when an upgrade starts or resumes (0x43ee74) */
     MESSAGE_DEATH_LAUNCHED,                     /* "Death Hand launched", heard by every player (0x486c0c) */
     MESSAGE_WORM_ATTACK,                        /* a worm ate one of the player's units (0x482ede) */
-    MESSAGE_CANT_DEPLOY                         /* a selected MCV clicked where the yard cannot go (0x42d2b7) */
+    MESSAGE_CANT_DEPLOY,                        /* a selected MCV clicked where the yard cannot go (0x42d2b7) */
+    MESSAGE_LOW_MONEY_AT_ONCE                   /* LOWMONEY without the 2000-tick interval: a refused starport pick (0x43eab9) */
 } GameMessage;
 
 /* Cost and speed level of a side: the difficulty for the local side, 1

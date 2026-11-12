@@ -406,8 +406,33 @@ static void test_production_sweep(void)
     EXPECT(hud_sweep_revealed(cx + 3, cy + cy - 2, w, h, 360));
 }
 
+/* 0x455e57 .. 0x455e8f: without a primary yard the home view takes the
+   building of the lowest type id. */
+static void test_home_view_lowest_type(void)
+{
+    GameData *data = make_data();
+    data->templates.building_count = 2;
+    data->templates.buildings[1] = data->templates.buildings[0];
+    data->templates.buildings[0].type_id = 7;
+    data->templates.buildings[1].type_id = 2;
+    World *world = make_world(data);
+    building_spawn(world, 0, 0, 20, 20, true, false, true);
+    uint16_t low = building_spawn(world, 0, 1, 4, 4, true, false, true);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    interface_home_view(interface, world, false);
+    const Building *home = &side_object(&world->sides[0], low)->as.building;
+    int expected_x = home->x / 65536 - VIEW_WIDTH / 2;
+    EXPECT(interface->view.scroll_x == (expected_x < 0 ? 0 : expected_x));
+    EXPECT(interface->view.scroll_x < 20 * 32 - VIEW_WIDTH / 2);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_home_view_lowest_type();
     test_production_sweep();
     test_radar_fade_counter();
     test_primary_and_viewing();

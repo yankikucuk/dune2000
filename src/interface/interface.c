@@ -1070,11 +1070,11 @@ void interface_home_view(Interface *interface, World *world, bool select_mcv)
     const Templates *templates = &world->data->templates;
     uint16_t home = mine->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
     if (home == NO_OBJECT) {
-        /* the building of the highest type id, the first one on a tie (0x455e57) */
+        /* the building of the lowest type id, the first one on a tie (0x455e7d: a later one replaces it only when lower) */
         for (uint16_t i = side_first(mine, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(mine, i)->next) {
             if (home == NO_OBJECT
                 || templates->buildings[side_object(mine, i)->as.building.template_index].type_id
-                       > templates->buildings[side_object(mine, home)->as.building.template_index].type_id) {
+                       < templates->buildings[side_object(mine, home)->as.building.template_index].type_id) {
                 home = i;
             }
         }

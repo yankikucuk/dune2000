@@ -251,6 +251,9 @@ static const char *message_key(GameMessage message)
     case MESSAGE_DEATH_LAUNCHED: return "DEATHLAUNCHED";
     case MESSAGE_WORM_ATTACK: return "WORMATTACK";
     case MESSAGE_CANT_DEPLOY: return "CANTDEPLOY";
+    case MESSAGE_LOW_MONEY_AT_ONCE: return "LOWMONEY";
+    case MESSAGE_MISSION_WON: return "MISSIONWON";        /* 0x45e55d: unique */
+    case MESSAGE_MISSION_FAILED: return "MISSIONFAILED";  /* 0x45e4fe: unique */
     case MESSAGE_REPAIR_UNIT: return "REPAIRUNIT";
     case MESSAGE_UNIT_REPAIRED: return "UNITREPAIRED";
     case MESSAGE_BUILDING_LOST: return "BUILDINGLOST";
