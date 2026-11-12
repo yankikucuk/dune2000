@@ -188,7 +188,22 @@ static const char *const PAGE_TWO =
     "300, 110\n"
     "90, 15\n"
     "Ok\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nbtnup\nNONE\n"
-    "END_BUTTON\n";
+    "END_BUTTON\n"
+    "VALUEBAR aiBar\n"
+    "300, 140\n"
+    "90, 12\n"
+    "Black\nRed\nRed\nBlack\nWhite\nBlack\nNONE\nNONE\n"
+    "1 5 1 1\n"
+    "GetValueU1Init gNetAIPlayers\n"
+    "SetValueU1Special gNetAIPlayers\n"
+    "END_VALUEBAR\n"
+    "VALUEBAR unitBar\n"
+    "300, 160\n"
+    "90, 12\n"
+    "Black\nRed\nRed\nBlack\nWhite\nBlack\nNONE\nNONE\n"
+    "0 10 1 1\n"
+    "GetValueU1Init gNetUnitCount\n"
+    "END_VALUEBAR\n";
 
 /* The binary line list of a text script (ConvertToBinary 0x46a7f0). */
 static size_t to_binary(const char *text, uint8_t *out)
@@ -578,6 +593,9 @@ int main(void)
     click(menu, 160, 180, &now);          /* "blocked": CheckIfValueU2 7 fails, the mission number stays */
     EXPECT(menu_get_int(menu, "gMissionNumber") == 1 && menu->page_count == 1);
     menu_set_int(menu, "gDifficultyLevel", 1);
+    /* page TWO's value bars clamp their variables, not only what they show (0x46c880) */
+    menu_set_int(menu, "gNetAIPlayers", 0);
+    menu_set_int(menu, "gNetUnitCount", 12);
     click(menu, 160, 150, &now);          /* "go": type, check passes, mission 5, jump to TWO */
     EXPECT(menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH && menu_get_int(menu, "gMissionNumber") == 5);
     EXPECT(menu->page_count == 2 && strcmp(menu_top(menu)->name, "TWO") == 0);
@@ -591,6 +609,9 @@ int main(void)
     MenuWidget *pictured = menu_find_widget(two, "pictured"), *up_only = menu_find_widget(two, "upOnly");
     EXPECT(pictured != NULL && pictured->width == 74 && pictured->height == 24);
     EXPECT(up_only != NULL && up_only->width == 72 && up_only->height == 22);
+    MenuWidget *ai_bar = menu_find_widget(two, "aiBar"), *unit_bar = menu_find_widget(two, "unitBar");
+    EXPECT(ai_bar != NULL && ai_bar->value == 1 && menu_get_int(menu, "gNetAIPlayers") == 1);
+    EXPECT(unit_bar != NULL && unit_bar->value == 10 && menu_get_int(menu, "gNetUnitCount") == 10);
     MenuWidget *done = menu_find_widget(two, "done");
     EXPECT(done != NULL && done->width == 80 && done->height == 20);     /* no pictures: the script's box */
 

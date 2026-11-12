@@ -271,7 +271,7 @@ Cited functions (any size) and uncited functions of 200 bytes or more in this ar
 | `0x46aab0` | 240 | N/A | CD label test (ADR 0004) | - |
 | `0x46ac70` | 4912 | PARTIAL | Execute - own state change and stored list; lobby ids N/A | interface/menu.c,interface/menu.h |
 | `0x46bfa0` | 1152 | PARTIAL | value-change pass | interface/menu_commands.h |
-| `0x46c420` | 3012 | PARTIAL | immediate commands | interface/menu_commands.c,interface/menu_commands. |
+| `0x46c420` | 3012 | PARTIAL | immediate commands; `GetValue<T>Init` clamps the variable itself into a value bar's range (`0x46c880` U1) | interface/menu_commands.c,interface/menu_commands. |
 | `0x46d052` | 318 | UNVERIFIED | immediate-command tail | - |
 | `0x46d190` | 400 | PARTIAL | refresh commands | interface/menu_commands.h |
 | `0x46d3e0` | 240 | DESCRIBED | hit test (PtInRect) | - |
@@ -444,7 +444,7 @@ Cited functions (any size) and uncited functions of 200 bytes or more in this ar
   - high-score table and credits positions (ADR 0004).
 - Movie skip on Escape, Enter or a click (`src/main.c:1080`). The original's skip flag `0x79403b` is set by Escape; whether Enter or a click skip was not traced.
 - `menu_constant` also accepts `ON` / `OFF` and bare numbers (`src/interface/menu.c:95-97`).
-- Development options `--dump`, `--self-test` and `--save` with F5 / F8 (already listed).
+- Development options `--dump`, `--self-test`, `--self-test-skirmish` and `--save` with F5 / F8 (already listed).
 
 ## 5. Corrections to `docs/KNOWN-DIFFERENCES.md`, ADR 0004 and the spec
 
@@ -488,7 +488,7 @@ Open items are also in `docs/KNOWN-DIFFERENCES.md`.
 |---|---|---|
 | 1 | End-of-mission flow, `QuitAndJumpToMenu` stack | **done** ("follow the original mission-end flow…", "show the LOADING and ABORTING pages…"). Correction to the finding: `QuitAndJumpToMenu LOADMISSION` does **not** open `SCORE_SINGLE`; `0x45c19b` jumps past the open, so a lost campaign mission returns to the globe without a score page. `QuitMenu` (`0xdb`) closes every page. |
 | 2 | Skirmish score screen | **done** ("build the practice score table…"); the unshown totals are left out (KNOWN-DIFFERENCES). |
-| 3 | `dune2000.cfg` | **done** (`src/interface/config.c`); `IntroSeen` removed. The CUIManager defaults are 6 units, tech 7, 4000 credits, no opponents. |
+| 3 | `dune2000.cfg` | **done** (`src/interface/config.c`); `IntroSeen` removed. The CUIManager defaults are 6 units, tech 7, 4000 credits, no opponents. *Correction (2026-11-13):* the port's value bars only showed the clamped value, so a new file's 0 opponents reached the skirmish set-up and the automatic outcome (`0x43b9c0`) won the game at once (Start led straight to `SCORE_SINGLE`); `GetValueU1Init` clamps the variable itself (`0x46c880`), making it the `aiBar` minimum 1. Fixed; `--self-test-skirmish` drives the page through the game loop. |
 | 4 | Menus always 16-bit | **done**; ADR 0004 revised, median-cut palette removed, the globe draws 16-bit only. |
 | 5 | `INGAME_SKIRMISH` | **done**; in-game pages also close on a click outside them (`0x45a370`). |
 | 6 | `LOADING` / `ABORTING` | **done**; pages with `+0x28` clear keep the queued navigation (`0x41dca8`). Both pages are black in retail: their `.uil` lost the `TEXTBOX` headers. |

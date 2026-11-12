@@ -323,13 +323,31 @@ static void fill_save_list(MenuSystem *menu, MenuWidget *list)
     }
 }
 
+/* GetValue<T>Init on a value bar (0x46c5ca S1 .. 0x46c880 U1 ..): the
+   variable itself is clamped into the bar's range, first to the maximum
+   (+0x7a8), then to the minimum (+0x7a4), before the bar shows it. So a
+   new dune2000.cfg's 0 opponents (0x459758) becomes the skirmish aiBar's
+   minimum 1 the moment the page opens, and Start uses that. */
+static void clamp_variable_to_bar(MenuSystem *menu, const MenuWidget *bar, const char *variable)
+{
+    int32_t value = menu_get_int(menu, variable);
+    int32_t clamped = value;
+    if (clamped > bar->maximum) clamped = bar->maximum;
+    if (clamped < bar->minimum) clamped = bar->minimum;
+    if (clamped != value) menu_set_int(menu, variable, clamped);
+}
+
 /* ---- immediate commands (0x46c420) ---- */
 
 void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command)
 {
     const char *a0 = command->arguments[0], *a1 = command->arguments[1], *a2 = command->arguments[2];
     int id = command->id;
-    if (is_get_init(id)) { widget_show_value(widget, menu_get_int(menu, a0)); return; }
+    if (is_get_init(id)) {
+        if (widget->type == WIDGET_VALUEBAR) clamp_variable_to_bar(menu, widget, a0);
+        widget_show_value(widget, menu_get_int(menu, a0));
+        return;
+    }
     if (is_get_max_init(id)) { if (widget->type == WIDGET_VALUEBAR) widget->maximum = menu_get_int(menu, a0); return; }
     if (is_check_init(id)) {
         if (widget->type == WIDGET_MULTISTATE && a1[0] == 0) widget_show_value(widget, menu_get_int(menu, a0));

@@ -70,6 +70,7 @@ typedef struct Options {
     int dump_ms;                      /* with --dump-page: milliseconds of menu frames before the picture */
     int depth;                        /* --depth 8 | 16: the starting colour depth (gGameBitsPerPixel), 16 by default */
     bool self_test;
+    const char *skirmish_test;        /* --self-test-skirmish: "defaults" or the computer opponents 0..5 */
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
 } Options;
 
@@ -81,6 +82,7 @@ static void print_usage(void)
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
             "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]\n"
             "                [--dump-campaign A|H|O,N] [--dump-ms 2000]] [--depth 8|16]\n"
+            "                [--self-test-skirmish defaults|0..5]   (start a skirmish from its page, headless)\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
@@ -145,6 +147,12 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->dump_page = argv[++i];
         } else if (strcmp(argv[i], "--self-test") == 0) {
             options->self_test = true;
+        } else if (strcmp(argv[i], "--self-test-skirmish") == 0 && has_value) {
+            options->skirmish_test = argv[++i];
+            if (strcmp(options->skirmish_test, "defaults") != 0 &&
+                (strlen(options->skirmish_test) != 1 || options->skirmish_test[0] < '0' || options->skirmish_test[0] > '5')) {
+                return false;
+            }
         } else {
             return false;
         }
@@ -536,7 +544,8 @@ static bool load_session(Session *session)
        for the original's 8-bit / 16-bit command-line flags (0x794144, 0x794148),
        which override the file */
     config_defaults(&session->config);
-    config_read(session->config_path, &session->config);
+    /* the headless skirmish test starts from a new file's values, whatever was saved */
+    if (options->skirmish_test == NULL) config_read(session->config_path, &session->config);
     if (options->depth != 0) session->config.bits_per_pixel = options->depth;
     config_to_menu(&session->config, &session->menu);
     /* a map given on the command line is a skirmish (gGameType 1) */
@@ -1249,9 +1258,81 @@ static void save_config(Session *session)
     }
 }
 
-static int run_game(Session *session)
+/* One frame of the loop's logic, without drawing, sound or the film:
+   a deferred start or the frame after ABORTING, then the menus with
+   their requests, or the game's interface and tick. Returns whether
+   menu pages were open (they are drawn over the frame). */
+static bool step_frame(Session *session, const InputState *input, unsigned now, bool *quit)
 {
     const Options *options = session->options;
+    MenuSystem *menu = &session->menu;
+    if (session->start_deferred) {
+        session->start_deferred = false;
+        menu_close_all(menu);
+        run_deferred_start(session, &session->deferred_start);
+    } else if (session->aborting_shown) {
+        enter_menu_loop(session);
+    }
+    bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;
+    if (menus_open) {
+        menu->speech_playing = speech_playing(&session->audio);
+        menu_update(menu, input, now);
+        apply_options(session);
+        handle_requests(session, quit);
+        session->interface.hover_x = input->mouse_x;
+        session->interface.hover_y = input->mouse_y;
+        tooltip_hide(&session->tooltip);
+    } else if (session->in_game) {
+        interface_update(&session->interface, &session->world, input, &session->ui);
+        const TooltipSources sources = {&session->ui, &session->attributes, &session->data.text, &session->font,
+                                        session->data.font_map};
+        tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
+        if (options->save_path != NULL && input->pressed[KEY_F5]) {
+            SaveHeader header;
+            memset(&header, 0, sizeof header);
+            header.scroll_x = session->interface.view.scroll_x;
+            header.scroll_y = session->interface.view.scroll_y;
+            snprintf(header.description, sizeof header.description, "quick save");
+            snprintf(header.mission_stem, sizeof header.mission_stem, "%s", session->stem);
+            header.house = (uint8_t)session->house;
+            header.mission_number = (uint8_t)session->mission_number;
+            save_game_write(options->save_path, &session->world, &header);
+        }
+        if (options->save_path != NULL && input->pressed[KEY_F8]) {
+            SaveHeader header;
+            if (save_game_read(options->save_path, &session->world, &header)) {
+                session->world.data = &session->data;
+                interface_init(&session->interface, &session->world, session->world.local_side);
+                tooltip_init(&session->tooltip);
+                session->interface.view.scroll_x = header.scroll_x;
+                session->interface.view.scroll_y = header.scroll_y;
+            }
+        }
+        if (session->interface.menu_requested) {
+            /* ESC opens the in-game menu above the paused game (11.4) */
+            session->interface.menu_requested = false;
+            refresh_save_slots(session);
+            menu->over_game = true;
+            /* 0x4315e1: the skirmish has its own page (no Briefing, the multiplayer options) */
+            bool skirmish = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH;
+            menu_open(menu, skirmish ? "INGAME_SKIRMISH" : "INGAME");
+        } else if (session->interface.continue_requested) {
+            session->interface.continue_requested = false;
+            finish_mission(session);
+        } else if (game_clock_should_tick(&session->clock)) {
+            session->world.measured_ticks_per_second = (uint16_t)session->clock.measured_ticks_per_second;
+            world_tick(&session->world);
+            session->clock.game_ticks = session->world.ticks;
+            run_speed_order(session);
+        }
+    } else {
+        *quit = true;    /* nothing to show */
+    }
+    return menus_open;
+}
+
+static int run_game(Session *session)
+{
     Platform *platform = platform_create("Dune 2000", 2);
     if (platform == NULL) return 1;
     Framebuffer *buffer = calloc(1, sizeof *buffer);
@@ -1285,68 +1366,7 @@ static int run_game(Session *session)
             play_movie(session, platform, &input, sound);
             continue;
         }
-        if (session->start_deferred) {
-            session->start_deferred = false;
-            menu_close_all(menu);
-            run_deferred_start(session, &session->deferred_start);
-        } else if (session->aborting_shown) {
-            enter_menu_loop(session);
-        }
-        bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;
-        if (menus_open) {
-            menu->speech_playing = speech_playing(&session->audio);
-            menu_update(menu, &input, now);
-            apply_options(session);
-            handle_requests(session, &quit);
-            session->interface.hover_x = input.mouse_x;
-            session->interface.hover_y = input.mouse_y;
-            tooltip_hide(&session->tooltip);
-        } else if (session->in_game) {
-            interface_update(&session->interface, &session->world, &input, &session->ui);
-            const TooltipSources sources = {&session->ui, &session->attributes, &session->data.text, &session->font,
-                                            session->data.font_map};
-            tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
-            if (options->save_path != NULL && input.pressed[KEY_F5]) {
-                SaveHeader header;
-                memset(&header, 0, sizeof header);
-                header.scroll_x = session->interface.view.scroll_x;
-                header.scroll_y = session->interface.view.scroll_y;
-                snprintf(header.description, sizeof header.description, "quick save");
-                snprintf(header.mission_stem, sizeof header.mission_stem, "%s", session->stem);
-                header.house = (uint8_t)session->house;
-                header.mission_number = (uint8_t)session->mission_number;
-                save_game_write(options->save_path, &session->world, &header);
-            }
-            if (options->save_path != NULL && input.pressed[KEY_F8]) {
-                SaveHeader header;
-                if (save_game_read(options->save_path, &session->world, &header)) {
-                    session->world.data = &session->data;
-                    interface_init(&session->interface, &session->world, session->world.local_side);
-                    tooltip_init(&session->tooltip);
-                    session->interface.view.scroll_x = header.scroll_x;
-                    session->interface.view.scroll_y = header.scroll_y;
-                }
-            }
-            if (session->interface.menu_requested) {
-                /* ESC opens the in-game menu above the paused game (11.4) */
-                session->interface.menu_requested = false;
-                refresh_save_slots(session);
-                menu->over_game = true;
-                /* 0x4315e1: the skirmish has its own page (no Briefing, the multiplayer options) */
-                bool skirmish = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH;
-                menu_open(menu, skirmish ? "INGAME_SKIRMISH" : "INGAME");
-            } else if (session->interface.continue_requested) {
-                session->interface.continue_requested = false;
-                finish_mission(session);
-            } else if (game_clock_should_tick(&session->clock)) {
-                session->world.measured_ticks_per_second = (uint16_t)session->clock.measured_ticks_per_second;
-                world_tick(&session->world);
-                session->clock.game_ticks = session->world.ticks;
-                run_speed_order(session);
-            }
-        } else {
-            quit = true;    /* nothing to show */
-        }
+        bool menus_open = step_frame(session, &input, now, &quit);
         /* the game palette while a world is shown, the menus colour table otherwise */
         bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
         const Palette *shown = game_shown ? &session->game_palette : &menu->palette;
@@ -1401,12 +1421,95 @@ static int run_game(Session *session)
     return 0;
 }
 
+/* ---- the headless skirmish start (--self-test-skirmish) ---- */
+
+#define SKIRMISH_TEST_FRAMES 1800    /* half a minute of frames after the start */
+
+/* One frame of the loop without a window: the logic of step_frame, the
+   menus' per-frame input check (the cursor's, 0x40b2b0) and the clock's
+   second. Returns false when the loop would end. */
+static bool headless_frame(Session *session, const InputState *input, unsigned *now, int *frame_count)
+{
+    bool quit = false;
+    *now += FRAME_MILLISECONDS;
+    if (step_frame(session, input, *now, &quit)) step_menu_cursor(session);
+    if (++*frame_count % 60 == 0) game_clock_second_elapsed(&session->clock, 60);
+    return !quit;
+}
+
+/* Idle frames with the pointer at (x, y), then a press and a release there. */
+static bool headless_click(Session *session, int x, int y, unsigned *now, int *frame_count)
+{
+    InputState input;
+    memset(&input, 0, sizeof input);
+    input.mouse_x = x;
+    input.mouse_y = y;
+    for (int i = 0; i < 30; i++) {
+        if (!headless_frame(session, &input, now, frame_count)) return false;
+    }
+    input.left_pressed = true;
+    if (!headless_frame(session, &input, now, frame_count)) return false;
+    input.left_pressed = false;
+    input.left_released = true;
+    if (!headless_frame(session, &input, now, frame_count)) return false;
+    input.left_released = false;
+    return headless_frame(session, &input, now, frame_count);
+}
+
+/* The skirmish as a player starts it: the main menu, the SKIRMISH page with
+   the values of a new dune2000.cfg (or the opponents given on top), the
+   first map of the list, Start, then the loop's own frames: LOADING, the
+   deferred start and SKIRMISH_TEST_FRAMES frames of play. Passes when the
+   world is still running with the computer sides the page asked for and
+   nothing has decided the game. */
+static int run_skirmish_test(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    const char *wanted = session->options->skirmish_test;
+    if (strcmp(wanted, "defaults") != 0) menu_set_int(menu, "gNetAIPlayers", wanted[0] - '0');
+    menu_open(menu, "MAINMENU");
+    if (!menu_open(menu, "SKIRMISH")) return 1;
+    unsigned now = 0;
+    int frame_count = 0;
+    MenuPage *page = menu_top(menu);
+    MenuWidget *map_list = menu_find_widget(page, "mapList");
+    MenuWidget *start = menu_find_widget(page, "start");
+    MenuWidget *name_box = menu_find_widget(page, "nameEdit");
+    if (map_list == NULL || start == NULL || name_box == NULL) return 1;
+    if (!headless_click(session, map_list->x + 20, map_list->y + 3, &now, &frame_count)) return 1;
+    const char *map = menu_get_string(menu, "gNetMap");
+    int opponents = menu_get_int(menu, "gNetAIPlayers");
+    printf("skirmish page: name \"%s\", map %s, %d computer opponents\n", name_box->text, map != NULL ? map : "(none)", opponents);
+    if (!headless_click(session, start->x + start->width / 2, start->y + start->height / 2, &now, &frame_count)) return 1;
+    InputState idle;
+    memset(&idle, 0, sizeof idle);
+    for (int i = 0; i < SKIRMISH_TEST_FRAMES; i++) {
+        if (!headless_frame(session, &idle, &now, &frame_count)) break;
+    }
+    const World *world = &session->world;
+    int computer_sides = 0;
+    for (int s = 0; s < SIDE_COUNT; s++) computer_sides += world->opponents[s].active ? 1 : 0;
+    int expected = opponents < world->flag_count - 1 ? opponents : world->flag_count - 1;
+    bool running = session->in_game && menu->page_count == 0 && !world->won && !world->lost && !world->campaign.decided;
+    printf("skirmish after %d frames: %s, %d ticks, %d computer sides (expected %d), won %d lost %d, player \"%s\"\n",
+           SKIRMISH_TEST_FRAMES, running ? "running" : "not running", (int)world->ticks, computer_sides, expected,
+           world->won, world->lost, menu->player_name);
+    if (!running && menu->page_count > 0) printf("top page: %s\n", menu_top(menu)->name);
+    return running && opponents >= 1 && computer_sides == expected && world->ticks > 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     Options options;
     if (!parse_options(argc, argv, &options)) {
         print_usage();
         return 2;
+    }
+    /* the headless skirmish test reads real data only when it is named (ctest skips it otherwise) */
+    const char *data_variable = getenv("DUNE2000_DATA");
+    if (options.skirmish_test != NULL && options.data_directory == NULL && (data_variable == NULL || data_variable[0] == 0)) {
+        fprintf(stderr, "DUNE2000_DATA not set, skipping\n");
+        return 77;
     }
     discover_directories(&options);
     if (options.campaign_house != 0 && options.missions_directory == NULL) {
@@ -1435,6 +1538,8 @@ int main(int argc, char **argv)
         result = run_dump(session, options.dump_path);
     } else if (options.self_test) {
         result = run_self_test(session);
+    } else if (options.skirmish_test != NULL) {
+        result = run_skirmish_test(session);
     } else {
         result = run_game(session);
     }

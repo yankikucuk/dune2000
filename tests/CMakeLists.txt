@@ -78,6 +78,14 @@ target_link_libraries(test_real_data PRIVATE dune2000_core)
 add_test(NAME real_data COMMAND test_real_data)
 set_tests_properties(real_data PROPERTIES SKIP_RETURN_CODE 77)
 
+# The skirmish started from its page through the game's own loop, headless:
+# the values of a new dune2000.cfg and 0..3 computer opponents set before
+# the page opens. Skipped (exit 77) when DUNE2000_DATA is not set.
+foreach(opponents defaults 0 1 2 3)
+  add_test(NAME skirmish_start_${opponents} COMMAND dune2000 --self-test-skirmish ${opponents})
+  set_tests_properties(skirmish_start_${opponents} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+
 add_executable(test_render test_render.c)
 target_link_libraries(test_render PRIVATE dune2000_core)
 add_test(NAME render COMMAND test_render)

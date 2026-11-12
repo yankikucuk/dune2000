@@ -127,6 +127,12 @@ shows the tooltip and the cursor there; `--dump-select` selects the
 player's units and first building so the selection boxes show;
 `--dump-ticks N` runs N model ticks before the dump and `--dump-battle`
 centres the view on an explosion.
+`--self-test-skirmish defaults|0..5` starts a skirmish from the SKIRMISH
+page without a window: the values of a new `dune2000.cfg` (or that many
+computer opponents), the first map, Start, then half a minute of the game
+loop; it exits 0 when the skirmish is still running with the computer
+sides asked for (the `skirmish_start_*` tests run it when `DUNE2000_DATA`
+is set).
 Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
 an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).
 
