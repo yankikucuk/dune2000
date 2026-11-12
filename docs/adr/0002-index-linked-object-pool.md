@@ -30,5 +30,10 @@ record (spec 12).
 
 - Field offsets of the specification are cited in comments, not mirrored
   in memory; tests check behaviour, not byte layout.
+- A save is a `SaveHeader` (`src/core/save_game.h`: magic, version,
+  World size, view position, menu description, mission, and from version
+  3 the interface block `SavedInterface`, the port's counterparts of the
+  original's `0x50efa0..0x50eff3`) followed by the World image. A save of
+  another version or World size is neither listed nor loaded.
 - The network milestone (deferred) will checksum the typed records in a
   fixed serialisation order instead of raw bytes.

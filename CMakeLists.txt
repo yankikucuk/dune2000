@@ -61,6 +61,7 @@ add_library(dune2000_core STATIC
   src/render/map_view.c
   src/render/shade.c
   src/interface/interface.c
+  src/interface/interface_save.c
   src/interface/hud.c
   src/interface/game_view.c
   src/interface/tooltip.c

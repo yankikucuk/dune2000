@@ -117,3 +117,7 @@ add_executable(test_shade_data test_shade_data.c)
 target_link_libraries(test_shade_data PRIVATE dune2000_core)
 add_test(NAME shade_data COMMAND test_shade_data)
 set_tests_properties(shade_data PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(test_interface_save test_interface_save.c)
+target_link_libraries(test_interface_save PRIVATE dune2000_core)
+add_test(NAME interface_save COMMAND test_interface_save)

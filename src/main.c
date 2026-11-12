@@ -23,6 +23,7 @@
 #include "interface/hud.h"
 #include "interface/tooltip.h"
 #include "interface/interface.h"
+#include "interface/interface_save.h"
 #include "interface/menu.h"
 #include "interface/score.h"
 #include "platform/sdl_platform.h"
@@ -867,8 +868,7 @@ static void save_to_slot(Session *session, int chosen, const char *description)
     }
     SaveHeader header;
     memset(&header, 0, sizeof header);
-    header.scroll_x = session->interface.view.scroll_x;
-    header.scroll_y = session->interface.view.scroll_y;
+    interface_save_state(&session->interface, &header);
     snprintf(header.description, sizeof header.description, "%s", description);
     snprintf(header.mission_stem, sizeof header.mission_stem, "%s", session->stem);
     header.house = (uint8_t)session->house;
@@ -913,8 +913,7 @@ static bool load_from_slot(Session *session, int slot)
     interface_init(&session->interface, &session->world, session->world.local_side);
     hud_forget_radar_picture(&session->radar_picture);
     tooltip_init(&session->tooltip);
-    session->interface.view.scroll_x = header.scroll_x;
-    session->interface.view.scroll_y = header.scroll_y;
+    interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
     return true;
 }
 
@@ -1335,8 +1334,7 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
         if (options->save_path != NULL && input->pressed[KEY_F5]) {
             SaveHeader header;
             memset(&header, 0, sizeof header);
-            header.scroll_x = session->interface.view.scroll_x;
-            header.scroll_y = session->interface.view.scroll_y;
+            interface_save_state(&session->interface, &header);
             snprintf(header.description, sizeof header.description, "quick save");
             snprintf(header.mission_stem, sizeof header.mission_stem, "%s", session->stem);
             header.house = (uint8_t)session->house;
@@ -1350,8 +1348,7 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
                 interface_init(&session->interface, &session->world, session->world.local_side);
                 hud_forget_radar_picture(&session->radar_picture);
                 tooltip_init(&session->tooltip);
-                session->interface.view.scroll_x = header.scroll_x;
-                session->interface.view.scroll_y = header.scroll_y;
+                interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
             }
         }
         if (session->interface.menu_requested) {

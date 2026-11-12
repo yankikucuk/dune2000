@@ -72,11 +72,15 @@ or a port-only behaviour; the owner decides whether it stays),
   the left button is held over the radar (`0x42bf18..0x42c06f`). The port
   does either once, on the press. Both are refused while the score panel
   of the map toggle is shown, as in the original.
-- **open — the map toggle across saves.** A saved game of the original
-  keeps the interface block `0x50efa0..0x50eff3` (`0x42977c`, read back at
-  `0x429bab`), the map toggle `0x50efac` included, and sets the radar fade
-  counter to 1; the port's saves (ADR 0002) keep only the view, so a
-  loaded skirmish starts with the radar shown and the radar area black.
+- **open — unmodelled variables of the saved interface block.** A saved
+  game keeps the interface block `0x50efa0..0x50eff3` (`0x42977c`, read
+  back at `0x429bab`); the port saves its counterpart of every variable it
+  models (`SavedInterface`, `src/core/save_game.h`). Not modelled: the
+  sidebar page drawn last frame `0x50efa4` (copied from `0x50efa0` at
+  `0x431032`, tested at `0x430f82` / `0x430fd6` to choose a full sidebar
+  redraw, cleared by the load at `0x429bb8`); the port draws the whole
+  sidebar every frame. `0x50efcc..0x50efeb` (32 bytes) have no instruction
+  referring to them in `text.asm`; the port has nothing to keep for them.
 - **open — 16-bit radar colours.** `SetPixelOnRadar16` (`0x44b190`) and
   the unit dots of `0x40d800` use exact 16-bit constants (`0x432b97..`,
   side colours `0x78e058`); the port shows the 8-bit entries through the
