@@ -92,8 +92,9 @@ void specials_spread_spice(World *world, int x, int y, int radius)
         int facing = rng_next(&world->rng) & 0x1f;
         int delay = rng_next(&world->rng) & 0xf;
         int distance = rng_next(&world->rng) % radius;
-        int target_x = x + ((world->trig.sine[facing][distance] + 0x7ff) >> 11);
-        int target_y = y + ((world->trig.cosine[facing][distance] + 0x7ff) >> 11);
+        /* the table values divided by 2048 towards zero (cdq / and 0x7ff / sar 11) */
+        int target_x = x + world->trig.sine[facing][distance] / 2048;
+        int target_y = y + world->trig.cosine[facing][distance] / 2048;
         if (target_x <= 0 || target_y <= 0 || target_x >= world->map.width || target_y >= world->map.height) {
             continue;
         }
@@ -101,8 +102,9 @@ void specials_spread_spice(World *world, int x, int y, int radius)
             continue;
         }
         side = world_next_active_side(world, side);
-        int pixel_x = target_x * TILE_PIXELS + (rng_next(&world->rng) & 0x1f);
+        /* the y jitter is drawn first (0x436d03, 0x436d1e) */
         int pixel_y = target_y * TILE_PIXELS + (rng_next(&world->rng) & 0x1f);
+        int pixel_x = target_x * TILE_PIXELS + (rng_next(&world->rng) & 0x1f);
         bullet_spawn(world, side, world->data->templates.special_ids[SPECIAL_ID_SPICE_BULLET], delay, NO_OBJECT,
                      x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, pixel_x, pixel_y, NO_OBJECT, NO_SIDE);
     }
@@ -117,7 +119,6 @@ static bool cell_is_free(const World *world, int x, int y)
 void specials_tick(World *world)
 {
     int crates = 0;
-    int explosion_side = world->local_side;
     for (int i = 0; i < SPECIAL_COUNT; i++) {
         SpecialEntry *entry = &world->specials.entries[i];
         if (!entry->active) {
@@ -144,13 +145,15 @@ void specials_tick(World *world)
             continue;
         }
         if (cell_is_free(world, entry->x, entry->y)) {
+            /* 0x4367e0: the puff belongs to side tick & 7 (the search for
+               the next active side that precedes it is not used) and sits
+               at the cell's top edge, x centred */
             entry->puff_count++;
             entry->stage++;
-            explosion_side = world_next_active_side(world, explosion_side);
             int type = world->data->templates.special_ids[SPECIAL_ID_BLOOM_EXPLOSION];
             if (type != 0xff) {
-                explosion_spawn_audible(world, explosion_side, type, (entry->x * TILE_PIXELS + 16) << 16,
-                                (entry->y * TILE_PIXELS + 16) << 16, 0, 0, 0, 0, 0);
+                explosion_spawn_audible(world, (int)(world->ticks & 7), type, (entry->x * TILE_PIXELS + 16) << 16,
+                                (entry->y * TILE_PIXELS) << 16, 0, 0, 0, 0, 0);
             }
         }
         entry->timer = bloom_timer(world);

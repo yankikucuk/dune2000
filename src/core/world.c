@@ -157,7 +157,7 @@ void world_place_units(World *world)
 static void resolve_bloom(World *world, int x, int y, int bursts)
 {
     int32_t timer = 2000 + rng_next(&world->rng) % 1000;
-    specials_add(world, x, y, timer, BLOOM_FIRST_STAGE, 0, bursts);
+    specials_add(world, x, y, timer, BLOOM_FIRST_STAGE, 4, bursts);    /* puff count 4 (0x4527f8) */
     MapCell *cell = map_cell(&world->map, x, y);
     cell->tile = SAND_TILE;
     cell->flags = BLOOM_FLAGS;

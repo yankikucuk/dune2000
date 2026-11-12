@@ -224,6 +224,40 @@ static void test_explosion(void)
     free(data);
 }
 
+/* Spread spice (0x436ba0): per burst facing, delay and distance, the
+   table offsets divided by 2048 towards zero, then the y jitter before
+   the x jitter. */
+static void test_spread_spice_draws(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    world->rng.seed = 77;
+    Rng expected = world->rng;
+    specials_spread_spice(world, 8, 8, 1);    /* two bursts, distance always 0 */
+    const Side *owners[SIDE_COUNT];
+    int found = 0;
+    for (int s = 0; s < SIDE_COUNT; s++) owners[s] = &world->sides[s];
+    for (int burst = 0; burst < 2; burst++) {
+        rng_next(&expected);                       /* facing */
+        rng_next(&expected);                       /* delay */
+        rng_next(&expected);                       /* distance % 1 */
+        int jitter_y = rng_next(&expected) & 0x1f;
+        int jitter_x = rng_next(&expected) & 0x1f;
+        bool seen = false;
+        for (int s = 0; s < SIDE_COUNT && !seen; s++) {
+            for (uint16_t i = side_first(owners[s], OBJECT_BULLET); i != NO_OBJECT; i = side_object_const(owners[s], i)->next) {
+                const Bullet *bullet = &side_object_const(owners[s], i)->as.bullet;
+                if (bullet->target_x == 8 * 32 + jitter_x && bullet->target_y == 8 * 32 + jitter_y) seen = true;
+            }
+        }
+        found += seen;
+    }
+    EXPECT(found == 2 && world->rng.seed == expected.seed);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_rng();
@@ -234,5 +268,6 @@ int main(void)
     test_shroud();
     test_specials_and_bullets();
     test_explosion();
+    test_spread_spice_draws();
     return 0;
 }
