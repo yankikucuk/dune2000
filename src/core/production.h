@@ -46,9 +46,11 @@ int production_unit_factor(const struct World *world, const Side *side, int temp
    when the Death Hand's icon appears. */
 void production_recompute_buildable(struct World *world, Side *side);
 
-/* 0x42eb8a: once per tick, NEWOPTIONS for the local side when it has more
-   unit icons or more building icons than in the last tick. */
-void production_announce_new_options(struct World *world);
+/* The end of ProductionTick (0x42eb78), once per tick for the local side:
+   NEWOPTIONS when it has more unit or building icons than in the last
+   tick, LOWPOWER, SILOSNEEDED, and LOWMONEY once when its real pools are
+   empty. */
+void production_local_announcements(struct World *world);
 
 /* 0x4308f7: at mission start the icon counts are taken as already heard. */
 void production_forget_new_options(Side *side);

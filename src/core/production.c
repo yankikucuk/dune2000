@@ -12,7 +12,6 @@
 #include <string.h>
 
 #define OCCUPANCY_MASK 0x3e8u
-#define BUILDING_REPAIR_VALUE 12
 #define STARPORT_MAX_TOTAL 6
 #define STARPORT_MAX_PER_TYPE 5
 #define STARPORT_MAX_STOCK 5
@@ -311,17 +310,38 @@ void production_recompute_buildable(World *world, Side *side)
     announce_death_prepping(world, side, old_units);
 }
 
-void production_announce_new_options(World *world)
+void production_local_announcements(World *world)
 {
-    /* 0x42eb8a, once per tick for the local side: more unit icons or more
-       building icons than in the last tick */
+    /* the end of ProductionTick (0x42eb78), for the local side only */
     Side *side = &world->sides[world->local_side];
+    /* 0x42eb8a: more unit icons or more building icons than last tick */
     if ((uint32_t)side->unit_icon_count > (uint32_t)side->announced_unit_icons
         || (uint32_t)side->building_icon_count > (uint32_t)side->announced_building_icons) {
         world_announce(world, side->index, MESSAGE_NEW_OPTIONS);
     }
     side->announced_unit_icons = side->unit_icon_count;
     side->announced_building_icons = side->building_icon_count;
+    /* 0x42ebf2: checked every tick; the voice queue's 2000-tick interval
+       spaces the warnings, so the first one comes the moment power drops */
+    if ((uint32_t)side->power_ratio < 100 && (uint32_t)side->power_supply > 0) {
+        world_announce(world, side->index, MESSAGE_LOW_POWER);
+    }
+    int refinery_type = templates_of(world)->special_ids[SPECIAL_ID_REFINERY_TYPE];
+    if ((uint32_t)side->spice + 100 > (uint32_t)side->spice_capacity && refinery_type != 0xff
+        && side->buildings_of_type[refinery_type] > 0) {
+        world_announce(world, side->index, MESSAGE_SILOS_NEEDED);
+    }
+    /* 0x42eca4: LOWMONEY once when the real pools are empty (one-shot
+       flag 0x50eff0), armed again at 100 credits */
+    uint32_t money = (uint32_t)side->cash + (uint32_t)side->spice;
+    if (money == 0) {
+        if (!side->low_money_announced) {
+            side->low_money_announced = true;
+            world_announce(world, side->index, MESSAGE_LOW_MONEY);
+        }
+    } else if (money >= 100) {
+        side->low_money_announced = false;
+    }
 }
 
 void production_forget_new_options(Side *side)
@@ -337,35 +357,32 @@ static void clear_record(ProductionRecord *record)
     record->type = -1;
     record->progress = 0;
     record->drawn_progress = 0;
-    record->fraction_paid = 0;
+    record->paid_running_total = 0;
     record->paid = 0;
     record->on_hold = 0;
     record->placement_pending = 0;
 }
 
-/* Advance a record by `step` and pay the slice (spec 6.6). Returns false
-   when the side could not pay. */
-static bool advance_record(World *world, Side *side, ProductionRecord *record, int step, int32_t cost)
+/* The float at 0x4c6378, about 1 / 0x5a00: a slice costs step x scale x cost. */
+#define SLICE_SCALE 4.340277882874943e-05f
+
+/* Advance a record by `step` and pay the slice (ProductionTick 0x42e6ff,
+   0x42e897, 0x42eaad): the running total of the exact slices is kept as
+   a float32, the slice due is the truncated new total minus what was
+   paid, the last slice the rest of the cost. A refused payment only
+   stops the record this tick. Returns false when the side could not pay. */
+static bool advance_record(Side *side, ProductionRecord *record, int step, int32_t cost)
 {
     if (record->on_hold || record->progress >= PROGRESS_COMPLETE || step <= 0) return true;
+    double slice = (double)step * (double)SLICE_SCALE * (double)cost;    /* x87 extended in the original */
+    int32_t due = (int32_t)(slice + (double)record->paid_running_total) - record->paid;
     int next = record->progress + step;
-    if (next > PROGRESS_COMPLETE) next = PROGRESS_COMPLETE;
-    int32_t due;
-    if (next == PROGRESS_COMPLETE) {
+    if (next >= PROGRESS_COMPLETE) {
+        next = PROGRESS_COMPLETE;
         due = cost - record->paid;
-    } else {
-        double exact = (double)step / 23040.0 * (double)cost + record->fraction_paid;
-        due = (int32_t)floor(exact);
-        record->fraction_paid = (float)(exact - due);
     }
-    if (due > 0 && !credits_take(side, due)) {
-        if (!side->low_money_announced) {
-            world_announce(world, side->index, MESSAGE_LOW_MONEY);
-            side->low_money_announced = true;
-        }
-        return false;
-    }
-    if (credits_total(side) >= 100) side->low_money_announced = false;
+    if (!credits_take(side, due)) return false;
+    record->paid_running_total = (float)((double)(float)slice + (double)record->paid_running_total);
     record->paid += due;
     record->progress = (int16_t)next;
     return true;
@@ -378,14 +395,14 @@ bool production_pick_building(World *world, Side *side, int type_id)
     if (record->type != -1) {
         /* 0x43dac8: a click on any building icon resumes the held record,
            but only with money; a running one is left alone */
-        if (!record->on_hold || credits_total(side) <= 0) return false;
+        if (!record->on_hold || credits_real(side) == 0) return false;
         record->on_hold = 0;
         world_announce(world, side->index, MESSAGE_BUILDING);
         return true;
     }
     clear_record(record);
     record->type = (int16_t)type_id;
-    if (credits_total(side) <= 0) {
+    if (credits_real(side) == 0) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_LOW_MONEY);
     } else {
@@ -489,11 +506,10 @@ bool production_pick_unit(World *world, Side *side, int template_index)
         /* already queued: a click resumes it when it is on hold (not without
            money for a unit that costs something, 0x43d154), else nothing */
         if (!record->on_hold) return false;
-        if (credits_total(side) == 0 && template->cost != 0) return false;
+        if (credits_real(side) == 0 && template->cost != 0) return false;
         record->on_hold = 0;
-        if (side->index == world->local_side && !is_palace_item(template->special_kind)) {
-            world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
-        }
+        /* 0x43d182: the resume voice has no kind test, palace items too */
+        world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
         return true;
     }
     if (!production_can_build_unit(world, side, template_index)) return false;
@@ -505,7 +521,7 @@ bool production_pick_unit(World *world, Side *side, int template_index)
         /* without money the record waits on hold; palace items start
            without a word (0x43d06b, 0x43d0c8) */
         bool silent = is_palace_item(template->special_kind);
-        if (credits_total(side) <= 0) {
+        if (credits_real(side) == 0) {
             record->on_hold = 1;
             if (!silent) world_announce(world, side->index, MESSAGE_LOW_MONEY);
         } else if (!silent) {
@@ -541,14 +557,14 @@ bool production_pick_upgrade(World *world, Side *side, int type_id)
     ProductionRecord *record = &side->upgrade_build;
     if (!production_can_upgrade(world, side, type_id)) return false;    /* 0x42b0b0 */
     if (record->type != -1) {
-        if (!record->on_hold || credits_total(side) <= 0) return false;
+        if (!record->on_hold || credits_real(side) == 0) return false;
         record->on_hold = 0;
         world_announce(world, side->index, MESSAGE_BUILD_UPGRADE);
         return true;
     }
     clear_record(record);
     record->type = (int16_t)type_id;
-    if (credits_total(side) <= 0) {
+    if (credits_real(side) == 0) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_LOW_MONEY);
     } else {
@@ -695,7 +711,7 @@ void production_tick(World *world, Side *side)
             const BuildingTemplate *template = &templates->buildings[template_index];
             int step = template->build_step[0] * production_building_factor(world, side) / 100;
             bool was_incomplete = record->progress < PROGRESS_COMPLETE;
-            advance_record(world, side, record, step, production_building_cost(world, side, template_index, 0));
+            advance_record(side, record, step, production_building_cost(world, side, template_index, 0));
             if (was_incomplete && record->progress >= PROGRESS_COMPLETE) {
                 world_announce(world, side->index, MESSAGE_BUILD_READY);
             }
@@ -716,7 +732,7 @@ void production_tick(World *world, Side *side)
             /* the factory animates while it builds, except for the Death Hand (0x42e83d) */
             if (template->special_kind != KIND_DEATH_HAND) side_object(side, factory)->as.building.flags |= BUILDING_FACTORY_BUSY;
             int step = template->build_step * production_unit_factor(world, side, template_index) / 100;
-            advance_record(world, side, record, step, production_unit_cost(world, side, template_index));
+            advance_record(side, record, step, production_unit_cost(world, side, template_index));
             if (record->progress < PROGRESS_COMPLETE) continue;
         }
         int kind = template->special_kind;
@@ -759,7 +775,7 @@ void production_tick(World *world, Side *side)
         } else if (record->progress < PROGRESS_COMPLETE) {
             int level = side->upgrade_level[type] + 1;
             int step = templates->buildings[template_index].build_step[level > 3 ? 3 : level];
-            advance_record(world, side, record, step, production_building_cost(world, side, template_index, level));
+            advance_record(side, record, step, production_building_cost(world, side, template_index, level));
             if (record->progress >= PROGRESS_COMPLETE) {
                 side->upgrade_level[type]++;
                 clear_record(record);
@@ -767,20 +783,17 @@ void production_tick(World *world, Side *side)
             }
         }
     }
-    /* 0x42ebf2: checked every tick; the voice queue's 2000-tick interval
-       spaces the warnings, so the first one comes the moment power drops */
-    if (side->power_ratio < 100 && side->power_supply > 0) {
-        world_announce(world, side->index, MESSAGE_LOW_POWER);
-    }
-    int refinery_type = templates->special_ids[SPECIAL_ID_REFINERY_TYPE];
-    if (side->spice + 100 > side->spice_capacity && refinery_type != 0xff && side->buildings_of_type[refinery_type] > 0) {
-        world_announce(world, side->index, MESSAGE_SILOS_NEEDED);
-    }
 }
 
 void production_repairs(World *world, Side *side)
 {
+    /* DoRepairs (0x4327d0): BuildingRepairValue hit points per pass for
+       (level-0 cost x value / 2) / max hp credits, at least 1, tested
+       against the real pools; the payment's result is not looked at. A
+       repair the side cannot pay, or one that reaches full health,
+       switches itself off at once. No activity animation. */
     const Templates *templates = templates_of(world);
+    int32_t repair = world->data->vars.building_repair_value;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
         Building *building = &side_object(side, i)->as.building;
         if (!(building->flags & BUILDING_REPAIR_ON)) continue;
@@ -789,19 +802,19 @@ void production_repairs(World *world, Side *side)
             building->flags &= ~(uint32_t)BUILDING_REPAIR_ON;
             continue;
         }
-        /* DoRepairs (0x4327d0): BuildingRepairValue from the rules; a repair the
-           side cannot pay switches itself off; no activity animation */
-        int32_t repair = world->data->vars.building_repair_value > 0 ? world->data->vars.building_repair_value : BUILDING_REPAIR_VALUE;
-        int32_t cost = production_building_cost(world, side, building->template_index, 0) * repair / 2
-                     / (template->hit_points > 0 ? template->hit_points : 1);
+        uint32_t cost = ((uint32_t)production_building_cost(world, side, building->template_index, 0) * (uint32_t)repair >> 1)
+                      / (uint32_t)template->hit_points;
         if (cost < 1) cost = 1;
-        if (cost > credits_total(side)) {
+        if (cost > credits_real(side)) {
             building->flags &= ~(uint32_t)BUILDING_REPAIR_ON;
             continue;
         }
-        credits_take(side, cost);
+        credits_take(side, (int32_t)cost);
         building->hit_points += repair;
-        if (building->hit_points > template->hit_points) building->hit_points = template->hit_points;
+        if (building->hit_points >= template->hit_points) {
+            building->hit_points = template->hit_points;
+            building->flags &= ~(uint32_t)BUILDING_REPAIR_ON;
+        }
     }
 }
 
@@ -913,34 +926,48 @@ bool production_can_upgrade(const World *world, const Side *side, int type_id)
     return templates_of(world)->buildings[template_index].tech_level[level + 1] <= side->tech_level;
 }
 
+static bool starport_order_open(const Side *side)
+{
+    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) {
+        if (side->starport_ordered[i] != 0) return true;
+    }
+    return false;
+}
+
 void production_starport_tick(World *world, Side *side)
 {
+    /* 0x456ce0 for the phase side. The original fills all eight offer
+       slots with the shipped data; the port skips empty ones. A price of
+       variation 0 would divide by zero in the original. */
     const GameVars *vars = &world->data->vars;
     if (side->starport_timer > 0) {
         side->starport_timer--;
     } else {
-        side->starport_timer = vars->starport_update_delay / 8;
+        /* 0x456cf7: prices are frozen while anything is ordered, and the
+           stock timer waits with them */
+        if (starport_order_open(side)) return;
         for (int i = 0; i < STARPORT_OFFERS; i++) {
             int template_index = side->starport_offers[i];
             if (template_index == 0xff) continue;
-            int32_t cost = production_unit_cost(world, side, template_index);
-            int32_t variation = cost * vars->starport_cost_variation_percent / 100;
-            side->starport_price[template_index] = variation > 0 ? cost - variation + rng_next(&world->rng) % variation : cost;
+            uint32_t cost = (uint32_t)production_unit_cost(world, side, template_index);
+            uint32_t variation = cost * (uint32_t)vars->starport_cost_variation_percent / 100;
+            side->starport_price[template_index] = variation > 0
+                ? (int32_t)(cost + rng_next(&world->rng) % variation - variation) : (int32_t)cost;
         }
+        side->starport_timer = vars->starport_update_delay / 8;
     }
     if (side->stock_timer > 0) {
         side->stock_timer--;
-    } else {
-        side->stock_timer = vars->starport_stock_increase_delay / 8;
-        for (int i = 0; i < STARPORT_OFFERS; i++) {
-            int template_index = side->starport_offers[i];
-            if (template_index == 0xff) continue;
-            if ((rng_next(&world->rng) & 100) <= vars->starport_stock_increase_prob
-                && side->starport_stock[template_index] < STARPORT_MAX_STOCK) {
-                side->starport_stock[template_index]++;
-            }
-        }
+        return;
     }
+    for (int i = 0; i < STARPORT_OFFERS; i++) {
+        int template_index = side->starport_offers[i];
+        if (template_index == 0xff) continue;
+        /* 0x456db4: a random number only for an offer below 5 in stock */
+        if ((uint32_t)side->starport_stock[template_index] >= STARPORT_MAX_STOCK) continue;
+        if ((rng_next(&world->rng) & 100) <= (uint32_t)vars->starport_stock_increase_prob) side->starport_stock[template_index]++;
+    }
+    side->stock_timer = vars->starport_stock_increase_delay / 8;
 }
 
 static int starport_ordered_total(const Side *side)
@@ -952,12 +979,14 @@ static int starport_ordered_total(const Side *side)
 
 bool production_starport_pick(World *world, Side *side, int template_index)
 {
-    (void)world;
     if (starport_ordered_total(side) >= STARPORT_MAX_TOTAL) return false;
     if (side->starport_ordered[template_index] >= STARPORT_MAX_PER_TYPE) return false;
     if (side->starport_stock[template_index] <= 0) return false;
     int32_t price = side->starport_price[template_index];
-    if (!credits_take(side, price)) return false;
+    if (!credits_take(side, price)) {
+        world_announce(world, side->index, MESSAGE_LOW_MONEY);    /* 0x43eab1 */
+        return false;
+    }
     side->starport_stock[template_index]--;
     side->starport_ordered[template_index]++;
     side->starport_order_total += price;

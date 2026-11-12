@@ -608,11 +608,81 @@ static void test_buildable_set(void)
     free(data);
 }
 
+/* Starport prices stay frozen while an order is open (0x456cf7) and the
+   stock draws a number only below 5 (0x456db4); a refused pick says
+   LOWMONEY (0x43eab1); LOWMONEY at the end of ProductionTick looks at the
+   real pools only, once (0x42eca4); DoRepairs tests the real pools and
+   switches off at full health at once (0x4327d0). */
+static void test_money_rules(void)
+{
+    GameData *data = make_data();
+    data->vars.starport_cost_variation_percent = 20;
+    data->vars.building_repair_value = 50;
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    side->starport_offers[0] = TRIKE;
+    for (int i = 1; i < STARPORT_OFFERS; i++) side->starport_offers[i] = 0xff;
+    side->starport_price[TRIKE] = 123;
+    side->starport_ordered[TRIKE] = 1;
+    side->starport_timer = 0;
+    side->stock_timer = 0;
+    uint32_t seed = world->rng.seed;
+    production_starport_tick(world, side);
+    EXPECT(side->starport_price[TRIKE] == 123 && side->stock_timer == 0 && world->rng.seed == seed);
+    side->starport_ordered[TRIKE] = 0;
+    side->starport_stock[TRIKE] = 5;
+    production_starport_tick(world, side);
+    EXPECT(side->starport_price[TRIKE] != 123 && side->starport_stock[TRIKE] == 5);
+    Rng expected;
+    expected.seed = seed;
+    rng_next(&expected);                        /* the price; a full stock draws nothing */
+    EXPECT(world->rng.seed == expected.seed);
+
+    side->starport_stock[TRIKE] = 1;
+    side->starport_price[TRIKE] = 9000;
+    while (world_next_message(world) != MESSAGE_NONE) {}
+    EXPECT(!production_starport_pick(world, side, TRIKE));
+    EXPECT(world_next_message(world) == MESSAGE_LOW_MONEY);
+
+    /* money pending in a drip does not count: the real pools are 0 */
+    side->cash = 0;
+    side->spice = 0;
+    side->cash_drip = 500;
+    production_local_announcements(world);
+    EXPECT(world_next_message(world) == MESSAGE_LOW_MONEY && side->low_money_announced);
+    production_local_announcements(world);
+    EXPECT(world_next_message(world) == MESSAGE_NONE);
+    side->cash = 99;
+    production_local_announcements(world);
+    EXPECT(side->low_money_announced);          /* armed again only at 100 */
+    side->cash = 100;
+    production_local_announcements(world);
+    EXPECT(!side->low_money_announced);
+
+    uint16_t yard = building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    Building *building = &side_object(side, yard)->as.building;
+    building->hit_points = 1000 - 30;
+    building->flags |= BUILDING_REPAIR_ON;
+    side->cash = 0;
+    side->cash_drip = 5000;                     /* pending only: the repair stops */
+    production_repairs(world, side);
+    EXPECT(building->hit_points == 970 && !(building->flags & BUILDING_REPAIR_ON));
+    side->cash = 5000;
+    side->cash_drip = 0;
+    building->flags |= BUILDING_REPAIR_ON;
+    production_repairs(world, side);            /* 50 > 30 missing: full and off in the same pass */
+    EXPECT(building->hit_points == 1000 && !(building->flags & BUILDING_REPAIR_ON));
+    EXPECT(side->cash_drip == -(production_building_cost(world, side, YARD, 0) * 50 / 2 / 1000));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_survivors_walk_out();
     test_death_survivors_gate();
     test_buildable_set();
+    test_money_rules();
     test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();

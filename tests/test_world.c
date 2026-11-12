@@ -72,10 +72,33 @@ static void test_credits(void)
         credits_update_drip(side);
     }
     EXPECT(side->spice == 0 && side->cash == 400 && side->spice_drip == 0 && side->cash_drip == 0);
+    /* opposite drips cancel first by moving real money between the pools
+       (0x455790): the spice payment of 10 is taken from cash's income */
+    side->spice = 50;
     credits_add_cash(side, 30);
     credits_add_spice(side, -10);
-    credits_update_drip(side);
-    EXPECT(side->cash == 410 && side->spice == 0 && side->cash_drip == 10);   /* opposite drips cancel first, then 10 per tick */
+    EXPECT(credits_update_drip(side) == 1);
+    EXPECT(side->cash == 420 && side->spice == 40 && side->cash_drip == 10 && side->spice_drip == 0);
+    /* a cash payment against spice income: the income lands in spice */
+    side->cash_drip = -20;
+    side->spice_drip = 50;
+    EXPECT(credits_update_drip(side) == 1);
+    EXPECT(side->cash == 400 && side->spice == 70 && side->cash_drip == 0 && side->spice_drip == 20);
+    /* both pools moving: two money ticks */
+    side->cash_drip = 15;
+    side->spice_drip = 15;
+    EXPECT(credits_update_drip(side) == 2);
+    /* silo overflow (0x432a32): income dropped, a payment keeps spice + drip */
+    Templates *templates = calloc(1, sizeof *templates);
+    side->spice = 120;
+    side->spice_drip = -30;
+    credits_update_capacity(side, templates);
+    EXPECT(side->spice == 0 && side->spice_drip == 90);
+    side->spice = 120;
+    side->spice_drip = 30;
+    credits_update_capacity(side, templates);
+    EXPECT(side->spice == 0 && side->spice_drip == 0);
+    free(templates);
     EXPECT(credits_cost_percent(0) == 75 && credits_cost_percent(2) == 125 && credits_speed_percent(2) == 75);
     free(side);
 }

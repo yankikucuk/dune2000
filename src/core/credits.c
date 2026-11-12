@@ -32,7 +32,8 @@ void credits_add_cash(Side *side, int32_t amount)
     side->cash_drip += amount;
 }
 
-static int32_t move_towards(int32_t *pool, int32_t *drip, int32_t step)
+/* One pool moves by at most `step` towards its pending drip (0x45583c). */
+static void move_towards(int32_t *pool, int32_t *drip, int32_t step)
 {
     int32_t delta = *drip;
     if (delta > step) {
@@ -42,24 +43,47 @@ static int32_t move_towards(int32_t *pool, int32_t *drip, int32_t step)
     }
     *pool += delta;
     *drip -= delta;
-    return delta;
 }
 
-bool credits_update_drip(Side *side)
+/* Opposite-signed drips cancel (0x455743..0x4557d8): the smaller one is
+   booked at once by moving real money between the two pools, so pending
+   income arriving as cash while spice is being spent lands in the spice
+   pool (which the silos cap), and the other way round. */
+static void cancel_opposite_drips(Side *side)
 {
-    if ((side->cash_drip < 0) != (side->spice_drip < 0) && side->cash_drip != 0 && side->spice_drip != 0) {
-        /* Opposite signs cancel against each other first. */
-        int32_t cancel = abs(side->cash_drip) < abs(side->spice_drip) ? abs(side->cash_drip) : abs(side->spice_drip);
-        side->cash_drip += side->cash_drip < 0 ? cancel : -cancel;
-        side->spice_drip += side->spice_drip < 0 ? cancel : -cancel;
+    int32_t cash_drip = side->cash_drip, spice_drip = side->spice_drip;
+    bool opposite = (cash_drip < 0 && spice_drip > 0) || (cash_drip > 0 && spice_drip < 0);
+    if (!opposite) return;
+    if (abs(cash_drip) >= abs(spice_drip)) {
+        side->cash_drip = cash_drip + spice_drip;
+        side->cash -= spice_drip;
+        side->spice += spice_drip;
+        side->spice_drip = 0;
+    } else {
+        side->spice_drip = spice_drip + cash_drip;
+        side->spice -= cash_drip;
+        side->cash += cash_drip;
+        side->cash_drip = 0;
     }
+}
+
+int credits_update_drip(Side *side)
+{
+    cancel_opposite_drips(side);
     int32_t step = (abs(side->cash_drip) + abs(side->spice_drip)) / 16;
     if (step < 10) {
         step = 10;
     }
-    int32_t moved = move_towards(&side->spice, &side->spice_drip, step);
-    moved |= move_towards(&side->cash, &side->cash_drip, step);
-    return moved != 0;
+    int ticks = 0;
+    if (side->cash_drip != 0) {
+        ticks++;
+        move_towards(&side->cash, &side->cash_drip, step);
+    }
+    if (side->spice_drip != 0) {
+        ticks++;
+        move_towards(&side->spice, &side->spice_drip, step);
+    }
+    return ticks;
 }
 
 void credits_update_capacity(Side *side, const Templates *templates)
@@ -75,11 +99,15 @@ void credits_update_capacity(Side *side, const Templates *templates)
         }
     }
     side->spice_capacity = capacity;
-    if (side->spice > capacity) {
-        side->spice = capacity;
-        if (side->spice_drip > 0) {
+    /* 0x432a32: spice above the capacity is destroyed; a pending income
+       is dropped, a pending payment keeps spice + drip */
+    if ((uint32_t)side->spice > (uint32_t)capacity) {
+        if (side->spice_drip >= 0) {
             side->spice_drip = 0;
+        } else {
+            side->spice_drip += side->spice - capacity;
         }
+        side->spice = capacity;
     }
 }
 

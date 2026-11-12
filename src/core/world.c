@@ -352,7 +352,8 @@ static void model_tick_all(World *world)
     for (int s = 0; s < SIDE_COUNT; s++) {
         Side *side = &world->sides[s];
         if (!side->active) continue;
-        if (credits_update_drip(side) && s == world->local_side) world_voice(world, s, 43, false, 15, 0);   /* S_MONEYTICK */
+        int moved = credits_update_drip(side);
+        for (int i = 0; i < moved; i++) world_voice(world, s, 43, false, 15, 0);    /* S_MONEYTICK, local side only */
         credits_update_capacity(side, &world->data->templates);
     }
 }
@@ -389,7 +390,7 @@ void world_tick(World *world)
     for (int s = 0; s < SIDE_COUNT; s++) {
         if (world->sides[s].active) production_tick(world, &world->sides[s]);    /* 0x431953 */
     }
-    production_announce_new_options(world);    /* the end of ProductionTick, 0x42eb78 */
+    production_local_announcements(world);     /* the end of ProductionTick, 0x42eb78 */
     Side *phase_side = &world->sides[world->ticks & 7];
     if (phase_side->active) {
         transport_manage_requests(world, phase_side);

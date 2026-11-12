@@ -30,7 +30,7 @@ typedef struct ProductionRecord {
     int16_t type;             /* template (unit queue) or building type, -1 none */
     int16_t progress;         /* 0 .. 0x5a00 */
     int16_t drawn_progress;   /* progress already shown on the sidebar icon */
-    float fraction_paid;      /* fractional credits already booked */
+    float paid_running_total; /* +0x26524: float32 sum of the exact slices paid */
     int32_t paid;             /* credits paid so far */
     uint8_t on_hold;
     uint8_t placement_pending;/* order 38 queued but not executed */
