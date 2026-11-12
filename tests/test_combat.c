@@ -271,6 +271,56 @@ static void test_crush_and_cloak(void)
     free(data);
 }
 
+/* Ground wear (DamageTiles 0x485ece..0x485fbb): percent against armour
+   class 0 times damage / 100 / 40 into the cell's wear byte. */
+static void hit_cell(World *world, int x, int y, int32_t height, int bullet, int times)
+{
+    for (int i = 0; i < times; i++) {
+        combat_damage_tiles(world, x * 32 + 16, y * 32 + 16, height, bullet, 1, NO_OBJECT);
+    }
+}
+
+static void test_ground_wear(void)
+{
+    GameData *data = make_data();
+    data->armour.percent[0][1] = 0;    /* class 0 counts, not the wall class */
+    World *world = make_world(data, 16);
+    const uint32_t slab = CELL_CONCRETE | CELL_BUILD_ON;
+    MapCell *concrete = map_cell(&world->map, 10, 10);
+    concrete->flags |= slab;
+    concrete->tile = 7;
+    hit_cell(world, 10, 10, 0, GUN, 16);    /* 60 * 100 / 100 / 40 = 1 per hit */
+    EXPECT(concrete->concrete_damage == 16 && (concrete->flags & CELL_CONCRETE) && concrete->tile == 7);
+    hit_cell(world, 10, 10, 0, GUN, 1);
+    EXPECT(concrete->concrete_damage == 17 && !(concrete->flags & CELL_CONCRETE) && (concrete->flags & CELL_BUILD_ON));
+    EXPECT(concrete->tile >= 552 && concrete->tile <= 574);
+    /* bare walk-on ground collects wear as well; air bursts and cliffs do not */
+    MapCell *sand = map_cell(&world->map, 3, 3);
+    hit_cell(world, 3, 3, 0, GUN, 5);
+    EXPECT(sand->concrete_damage == 5);
+    hit_cell(world, 3, 3, 7 << 16, GUN, 5);
+    EXPECT(sand->concrete_damage == 5);
+    MapCell *cliff = map_cell(&world->map, 5, 12);
+    cliff->flags &= ~(uint32_t)(CELL_WALK_ON | CELL_DRIVE_ON);
+    hit_cell(world, 5, 12, 0, GUN, 3);
+    EXPECT(cliff->concrete_damage == 0);
+    /* concrete that is not build-on wears but keeps its slab */
+    MapCell *unbuildable = map_cell(&world->map, 12, 3);
+    unbuildable->flags |= CELL_CONCRETE;
+    unbuildable->flags &= ~(uint32_t)CELL_BUILD_ON;
+    hit_cell(world, 12, 3, 0, GUN, 20);
+    EXPECT(unbuildable->concrete_damage == 20 && (unbuildable->flags & CELL_CONCRETE));
+    /* reaching 255 stores 0xff and nothing else: the slab stays for good */
+    MapCell *heavy = map_cell(&world->map, 12, 12);
+    heavy->flags |= slab;
+    heavy->concrete_damage = 250;
+    data->templates.bullets[GUN].damage = 400;    /* wear 10 */
+    hit_cell(world, 12, 12, 0, GUN, 3);
+    EXPECT(heavy->concrete_damage == 0xff && (heavy->flags & CELL_CONCRETE));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_weapon_choice_and_range();
@@ -279,5 +329,6 @@ int main(void)
     test_shot_from_shroud();
     test_homing_missile();
     test_crush_and_cloak();
+    test_ground_wear();
     return 0;
 }

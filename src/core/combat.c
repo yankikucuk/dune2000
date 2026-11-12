@@ -658,6 +658,35 @@ static void damage_unit(World *world, int victim_side, GameObject *object, int32
     }
 }
 
+/* The tail of DamageTiles (0x485ece..0x485fbb): ground hits wear the cell.
+   Every walk-on cell without spice and without a building collects wear in
+   its byte +9, concrete or not: percent[warhead][armour class 0] * damage
+   / 100 / 40. A total of 255 or more stores 0xff and nothing else, so such
+   a cell never loses its slab (kept as in the original). Above 16 a
+   concrete cell that is also build-on loses the concrete bit only and gets
+   a bare ground tile. Air bursts leave the ground alone. The original
+   reads the cell even when the hit lies outside the map (after the
+   "out of range" warning); the port skips it. */
+static void wear_ground(World *world, int tile_x, int tile_y, const BulletTemplate *bullet, bool air_burst)
+{
+    if (air_burst || !map_contains(&world->map, tile_x, tile_y)) return;
+    MapCell *cell = map_cell(&world->map, tile_x, tile_y);
+    uint32_t flags = cell->flags;
+    if (!(flags & CELL_WALK_ON) || (flags & CELL_SPICE_MASK) || (flags & CELL_BUILDING)) return;
+    int warhead = bullet->warhead < 30 ? bullet->warhead : 0;
+    int scaled = world->data->armour.percent[warhead][0] * bullet->damage / 100;
+    unsigned wear = (unsigned)scaled / 40u;
+    if (wear + cell->concrete_damage >= 0xff) {
+        cell->concrete_damage = 0xff;
+        return;
+    }
+    cell->concrete_damage = (uint8_t)(cell->concrete_damage + wear);
+    if (cell->concrete_damage > 0x10 && (flags & CELL_CONCRETE) && (flags & CELL_BUILD_ON)) {
+        cell->flags &= ~(uint32_t)CELL_CONCRETE;
+        cell->tile = building_bare_ground_tile(world);
+    }
+}
+
 void combat_damage_tiles(World *world, int x, int y, int32_t height, int bullet_type, int firer_side, uint16_t firer_index)
 {
     bool air_burst = (uint32_t)height > (6u << 16);    /* 0x48553a */
@@ -697,20 +726,7 @@ void combat_damage_tiles(World *world, int x, int y, int32_t height, int bullet_
             damage_unit(world, s, object, damage, warhead, bullet_type, firer_side, firer_index);
         }
     }
-    /* concrete damage (0x485ece) on the hit cell */
-    int tile_x = x / TILE_PIXELS, tile_y = y / TILE_PIXELS;
-    if (map_contains(&world->map, tile_x, tile_y)) {
-        MapCell *cell = map_cell(&world->map, tile_x, tile_y);
-        if ((cell->flags & CELL_CONCRETE) && !(cell->flags & CELL_BUILDING) && map_spice_level(cell) == 0) {
-            int wear = bullet->damage * armour->percent[warhead][1] / 1000;
-            int total = cell->concrete_damage + wear;
-            cell->concrete_damage = (uint8_t)(total > 255 ? 255 : total);
-            if (cell->concrete_damage > 16) {
-                cell->flags &= ~(uint32_t)(CELL_CONCRETE | CELL_BUILD_ON);
-                cell->tile = building_bare_ground_tile(world);
-            }
-        }
-    }
+    wear_ground(world, x / TILE_PIXELS, y / TILE_PIXELS, bullet, air_burst);
 }
 
 /* ---- cloaking ---- */
