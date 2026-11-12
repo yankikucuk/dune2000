@@ -85,3 +85,11 @@ add_executable(test_real_maps test_real_maps.c)
 target_link_libraries(test_real_maps PRIVATE dune2000_core)
 add_test(NAME real_maps COMMAND test_real_maps)
 set_tests_properties(real_maps PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(test_route_finder test_route_finder.c)
+target_link_libraries(test_route_finder PRIVATE dune2000_core)
+add_test(NAME route_finder COMMAND test_route_finder)
+
+add_executable(test_group_move test_group_move.c)
+target_link_libraries(test_group_move PRIVATE dune2000_core)
+add_test(NAME group_move COMMAND test_group_move)
