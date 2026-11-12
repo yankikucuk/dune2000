@@ -64,10 +64,6 @@ or a port-only behaviour; the owner decides whether it stays),
 - **open — explosion tints.** Explosion draw flags `0x40` / `0x80` (red /
   green tints `0x41b910` / `0x41bdb0`) are drawn plain; whether any
   explosion or code path sets them was not checked.
-- **open — starport LOWMONEY.** The refused starport pick says LOWMONEY
-  without an interval (`0x43eab9`); the audio side has
-  `MESSAGE_LOW_MONEY_AT_ONCE`, the production caller still raises
-  `MESSAGE_LOW_MONEY` (2000-tick interval).
 - **open — text details.** `GL_DrawString` (`0x415eb0`) first-character
   and spacing fields and the tooltip's 16-bit text colours (`0x40b3d0`)
   were not compared.

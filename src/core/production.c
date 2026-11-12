@@ -987,7 +987,7 @@ bool production_starport_pick(World *world, Side *side, int template_index)
     if (side->starport_stock[template_index] <= 0) return false;
     int32_t price = side->starport_price[template_index];
     if (!credits_take(side, price)) {
-        world_announce(world, side->index, MESSAGE_LOW_MONEY);    /* 0x43eab1 */
+        world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);    /* 0x43eab1..0x43eab9: no interval */
         return false;
     }
     side->starport_stock[template_index]--;

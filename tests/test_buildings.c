@@ -650,7 +650,7 @@ static void test_money_rules(void)
     side->starport_price[TRIKE] = 9000;
     while (world_next_message(world) != MESSAGE_NONE) {}
     EXPECT(!production_starport_pick(world, side, TRIKE));
-    EXPECT(world_next_message(world) == MESSAGE_LOW_MONEY);
+    EXPECT(world_next_message(world) == MESSAGE_LOW_MONEY_AT_ONCE);    /* no interval (0x43eab9) */
 
     /* money pending in a drip does not count: the real pools are 0 */
     side->cash = 0;
