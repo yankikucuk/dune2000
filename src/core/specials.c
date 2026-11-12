@@ -268,29 +268,11 @@ static void deliver_crate_unit(World *world, int side_index, int x, int y)
    the unit reveal 0x434cc0 (every unit once) and the sight circle of
    every own building, centred half the template's size in tiles further
    on (0x435fe0). */
-static void reveal_side_after_hide(World *world, int side_index);
-
 static void hide_map(World *world, int side_index)
 {
     shroud_hide_all(&world->map);
     for (int i = 0; i < world->radar.width * world->radar.height; i++) world->radar.visible[i] = 0;
-    reveal_side_after_hide(world, side_index);
-}
-
-/* 0x487730. Main's shroud.c gained the same routine as shroud_reveal_side
-   on another branch; at the merge this function gives way to it. */
-static void reveal_side_after_hide(World *world, int side_index)
-{
-    for (int pass = 0; pass < 8; pass++) units_reveal_shroud(world);
-    Side *side = &world->sides[side_index];
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-        const Building *building = &side_object(side, i)->as.building;
-        const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
-        int left = (building->x / TILE_PIXELS) / 65536;
-        int top = (building->y / 65536 - template->height_px) / TILE_PIXELS;
-        shroud_reveal_circle(&world->map, &world->data->circles, left + template->width_px / 64,
-                             top + template->height_px / 64, template->sight_range, &world->radar);
-    }
+    shroud_reveal_side(world, side_index);    /* 0x487730 */
 }
 
 /* The stealth crate (0x487410): units closer than 3 tiles (squared
