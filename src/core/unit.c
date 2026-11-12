@@ -401,6 +401,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
     }
     uint16_t index = side_allocate(side, OBJECT_UNIT);
     if (index == NO_OBJECT) {
+        world_announce_text_key(world, "ReachedUnitLimit");    /* 0x43d9d1 */
         return NO_OBJECT;
     }
     side->units_created++;

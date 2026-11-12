@@ -406,7 +406,10 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
     Side *side = &world->sides[side_index];
     if (!side->active) return NO_OBJECT;
     uint16_t index = side_allocate(side, OBJECT_BUILDING);
-    if (index == NO_OBJECT) return NO_OBJECT;    /* "ReachedUnitLimit" */
+    if (index == NO_OBJECT) {
+        world_announce_text_key(world, "ReachedUnitLimit");    /* 0x43e3de */
+        return NO_OBJECT;
+    }
     side->buildings_created++;    /* 0x43de19 */
     side->buildings_created_per_template[template_index]++;
     GameObject *object = side_object(side, index);

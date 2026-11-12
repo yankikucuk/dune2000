@@ -103,6 +103,8 @@ void world_announce(World *world, int side, GameMessage message);
 
 /* Queue a SHOWMESSAGE text id for the local side. */
 void world_announce_text(World *world, int text_id);
+/* A message line by its text.uib key (0x475f90 / 0x475ff0 + 0x40cf30); nothing when the key is missing. */
+void world_announce_text_key(World *world, const char *key);
 
 /* An announcement the local player hears whoever caused it (the Death Hand launch). */
 void world_announce_everyone(World *world, GameMessage message);

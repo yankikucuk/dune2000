@@ -1,6 +1,7 @@
 /* The game view and its interface state (spec 4.8): move markers, message
    lines, box selection, craters, the selection pass and its counters. */
 #include "core/building.h"
+#include "core/combat.h"
 #include "core/unit.h"
 #include "interface/game_view.h"
 #include "interface/hud.h"
@@ -430,8 +431,34 @@ static void test_home_view_lowest_type(void)
     free(data);
 }
 
+/* 0x487ad8 -> 0x40cf30: a neutral side turned hostile by the local side
+   adds the text line of its house; EVA voices add no line. */
+static void test_neutral_message_line(void)
+{
+    GameData *data = make_data();
+    static UibEntry entries[1] = {{"NeutralBecomeHostile1", "They are hostile now", {0, 0}}};
+    data->text.entries = entries;
+    data->text.count = 1;
+    World *world = make_world(data);
+    world->sides[2].house = 1;
+    world->diplomacy[2][0] = world->diplomacy[0][2] = 2;
+    combat_neutral_becomes_hostile(world, 2, 0);
+    world_announce(world, 0, MESSAGE_UNIT_READY);
+    static UiResource ui;
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    InputState input = {0};
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->message_lines.count == 1 && strcmp(interface->message_lines.text[0], "They are hostile now") == 0);
+    EXPECT(interface->new_message_count == 2);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_neutral_message_line();
     test_home_view_lowest_type();
     test_production_sweep();
     test_radar_fade_counter();

@@ -8,6 +8,7 @@
 #include "core/building.h"
 #include "core/delivery.h"
 #include "core/transport.h"
+#include "data/uib.h"
 
 #include <string.h>
 
@@ -112,6 +113,12 @@ void world_announce_everyone(World *world, GameMessage message)
 void world_announce_text(World *world, int text_id)
 {
     push_message(world, MESSAGE_TEXT, text_id);
+}
+
+void world_announce_text_key(World *world, const char *key)
+{
+    int text = uib_find_key_nocase(&world->data->text, key);
+    if (text >= 0) world_announce_text(world, text);
 }
 
 static int last_message_text = -1;
