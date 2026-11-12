@@ -2,6 +2,7 @@
    and binary script forms, widget building, events, navigation, the
    variable commands, the score formulas, hs.dat and the globe: its regions,
    owners, reveal, input gate and markers. */
+#include "interface/credits_page.h"
 #include "interface/globe.h"
 #include "interface/menu.h"
 #include "interface/menu_commands.h"
@@ -802,6 +803,11 @@ int main(void)
     HighScoreTable loaded;
     EXPECT(high_scores_load(TEST_ROOT "/hs.dat", &loaded));
     EXPECT(loaded.slots[1].score == 700 && loaded.slots[1].house == 2 && loaded.slots[2].mission == 1 && !loaded.slots[3].used);
+
+    /* ---- the credits' fades (0x425773..0x42582e): 30 pixels at each end ---- */
+    EXPECT(credits_line_level(50) == -1 && credits_line_level(350) == -1);
+    EXPECT(credits_line_level(51) == 1 && credits_line_level(65) == 16 && credits_line_level(80) == 32);
+    EXPECT(credits_line_level(200) == 32 && credits_line_level(321) == 30 && credits_line_level(349) == 1);
 
     /* ---- the globe ---- */
     test_globe_tables();

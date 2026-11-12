@@ -204,6 +204,7 @@ typedef struct MenuSystem {
     bool eyes_started, logo_started;
     struct ScoreScreen *score;   /* the score page state (score.h), NULL when none */
     struct GlobeScreen *globe;
+    struct CreditsScroller *credits; /* the credits page state (credits_page.h), NULL when none */
     int cursor_id;               /* the menus' mouse cursor (0x7941d0): 0 arrow, the globe's 2 */
     bool input_enabled;          /* 0x4e1c60: the menus take mouse input and show the cursor */
     int input_countdown;         /* 0x79006c: checks still refused after input came back */

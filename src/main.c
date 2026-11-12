@@ -638,10 +638,13 @@ static int run_dump(Session *session, const char *path)
         menu_open(menu, "MAINMENU");
         if (strcmp(page, "MAINMENU") != 0 && !menu_open(menu, page)) return 1;
         InputState input = {0};
-        for (unsigned t = 0; t < (unsigned)session->options->dump_ms; t += 16) menu_update(menu, &input, t);
+        /* every frame is drawn too: the page draws run the credits scroller (0x425630) */
         begin_frame(frame, session, &session->menu.palette, false);
-        framebuffer_clear(frame, 0);
-        menu_draw(menu, frame);
+        for (unsigned t = 0; t < (unsigned)session->options->dump_ms; t += 16) {
+            menu_update(menu, &input, t);
+            framebuffer_clear(frame, 0);
+            menu_draw(menu, frame);
+        }
     } else {
         for (int t = 0; t < session->options->dump_ticks; t++) world_tick(&session->world);
         if (session->options->dump_battle) {

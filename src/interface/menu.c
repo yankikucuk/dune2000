@@ -5,6 +5,7 @@
 #include "core/text.h"
 
 #include "interface/config.h"
+#include "interface/credits_page.h"
 #include "interface/menu_commands.h"
 #include "interface/menu_palette.h"
 #include "interface/menu_transition.h"
@@ -558,6 +559,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     if (strcmp(name, "MAINMENU") == 0) menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
     if (strncmp(name, "SCORE", 5) == 0) menu_request(menu, MENU_REQUEST_MUSIC, "score", 0);
     if (strncmp(name, "SCORE", 5) == 0) score_open(menu, page);
+    if (strcmp(name, "CREDITS") == 0) credits_open(menu);       /* the constructor's +0x34 page (0x41e257) */
     return true;
 }
 
@@ -567,6 +569,7 @@ void menu_close_top(MenuSystem *menu)
     MenuPage *page = menu->pages[--menu->page_count];
     if (strcmp(page->name, "GLOBE") == 0) globe_close(menu);
     if (strncmp(page->name, "SCORE", 5) == 0) score_close(menu);
+    if (strcmp(page->name, "CREDITS") == 0) credits_close(menu);
     arm_transition(menu, page, false);
     free_page(page);
     menu->pages[menu->page_count] = NULL;
@@ -627,6 +630,7 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
 void menu_free(MenuSystem *menu)
 {
     menu_close_all(menu);
+    credits_close(menu);
     transition_free(&menu->transition);
     free(menu->screen_before);
     menu->screen_before = NULL;
@@ -1379,6 +1383,8 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     if (top == NULL || top->runs_navigation) process_navigation(menu);
     MenuPage *page = menu_top(menu);
     if (page == NULL) return;
+    /* CInterface::Draw (0x424685): the credits page on top keeps the input off */
+    if (strcmp(page->name, "CREDITS") == 0) menu_set_input_enabled(menu, false);
     if (menu->page_count > 0) main_menu_animations(menu, menu->pages[0]);
     bool move_accepted = !pointer_moved || menu_input_allowed(menu);
     /* a movie page asks the application to play its film and waits for it */
@@ -1742,6 +1748,7 @@ static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
         }
     }
     if (strncmp(page->name, "SCORE", 5) == 0 && menu->score != NULL) score_draw(menu, page, buffer);
+    if (strcmp(page->name, "CREDITS") == 0) credits_draw(menu, buffer);
 }
 
 static void draw_pages(MenuSystem *menu, Framebuffer *buffer)
