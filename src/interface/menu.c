@@ -481,6 +481,18 @@ static void build_menu_palette(MenuSystem *menu)
     palette_matcher_init(&menu->matcher, &menu->palette);
 }
 
+/* The pages whose updates leave the queued navigation alone (the
+   CInterface constructor clears +0x28 for them, 0x41dca8..0x41de69). */
+static bool page_runs_navigation(const char *name)
+{
+    static const char *const WAITING_PAGES[] = {"ABORTING", "WIN", "LOSE", "LOADING", "DOWNLOADING_RESULTS",
+                                                "ENTERING_ONLINE", "FOUND_PLAYERS", "NOT_ALL_FOUND", "FAILED_MP_CONNECT"};
+    for (size_t i = 0; i < sizeof WAITING_PAGES / sizeof WAITING_PAGES[0]; i++) {
+        if (strcmp(name, WAITING_PAGES[i]) == 0) return false;
+    }
+    return true;
+}
+
 bool menu_open(MenuSystem *menu, const char *name)
 {
     if (menu->page_count == MENU_PAGE_SLOTS) return false;
@@ -501,6 +513,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     }
     snprintf(page->name, sizeof page->name, "%s", name);
     page->opened_ms = menu->now_ms;
+    page->runs_navigation = page_runs_navigation(name);
     page->over_game = menu->over_game;
     page->widgets = calloc((size_t)script.count + 1, sizeof *page->widgets);
     menu->pages[menu->page_count++] = page;    /* commands at load may need the page on the stack */
@@ -1233,7 +1246,10 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     menu->now_ms = now_ms;
     menu->mouse_x = input->mouse_x;
     menu->mouse_y = input->mouse_y;
-    process_navigation(menu);
+    /* the update runs the queued navigation only for a page that allows it
+       (0x45a805: +0x28); with no page the menu loop runs it on entry (0x42a625) */
+    MenuPage *top = menu_top(menu);
+    if (top == NULL || top->runs_navigation) process_navigation(menu);
     MenuPage *page = menu_top(menu);
     if (page == NULL) return;
     if (menu->page_count > 0) main_menu_animations(menu, menu->pages[0]);

@@ -115,6 +115,7 @@ typedef struct MenuPage {
     int image_count;
     unsigned opened_ms;
     bool over_game;                     /* opened above a running game: in-game palette */
+    bool runs_navigation;               /* +0x28: its update carries out the queued navigation */
 } MenuPage;
 
 typedef struct MenuVariable {

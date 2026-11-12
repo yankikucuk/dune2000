@@ -509,8 +509,9 @@ int main(void)
     build_strings(&data.text, texts, 5);
     static const char *const menus[][2] = {{"ONE", "One.uid"}, {"TWO", "TWO.uid"}, {"MAINMENU", "One.uid"},
                                            {"INGAME", "One.uid"}, {"LOADMISSION", "One.uid"}, {"CREDITS", "One.uid"},
-                                           {"SCORE_SINGLE", "TWO.uid"}, {"HOUSESELECTION", "TWO.uid"}};
-    build_menus(&data.menus, menus, 8);
+                                           {"SCORE_SINGLE", "TWO.uid"}, {"HOUSESELECTION", "TWO.uid"},
+                                           {"ABORTING", "TWO.uid"}};
+    build_menus(&data.menus, menus, 9);
     build_colours(&data.colours);
 
     static Font font;
@@ -636,6 +637,19 @@ int main(void)
     EXPECT(menu->page_count == 1);
     menu_close_all(menu);
     EXPECT(menu_open(menu, "MAINMENU"));
+    menu_take_requests(menu, requests, MENU_REQUESTS);
+
+    /* ABORTING leaves a queued navigation alone (+0x28 clear, 0x41dca8);
+       with no page open the navigation runs (the menu loop's entry, 0x42a625) */
+    menu_close_all(menu);
+    EXPECT(menu_open(menu, "ABORTING"));
+    menu_navigate(menu, NAV_JUMP, "ONE", NULL, 0);
+    frame(&input, 0, 0, false, false);
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->page_count == 1 && strcmp(menu_top(menu)->name, "ABORTING") == 0 && menu->pending == NAV_JUMP);
+    menu_close_all(menu);
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->page_count == 1 && strcmp(menu_top(menu)->name, "ONE") == 0);
     menu_take_requests(menu, requests, MENU_REQUESTS);
 
     /* ---- drawing runs without a background ---- */

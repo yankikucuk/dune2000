@@ -271,6 +271,9 @@ typedef struct Session {
     Tooltip tooltip;           /* the in-game tooltip (0x4333a0) */
     char mission_path[1024], map_path[1024];
     unsigned menu_cursor_calls;       /* the menus' cursor frame counter (0x50b7c4) */
+    MenuRequest deferred_start;       /* the start or load waiting behind the LOADING page */
+    bool start_deferred;
+    bool aborting_shown;              /* the ABORTING page is up for its one frame */
 } Session;
 
 static int house_index(char house)
@@ -922,6 +925,45 @@ static bool start_from_menu(Session *session, const MenuRequest *request)
     return true;
 }
 
+/* The GameLoop epilogue with gGameState 1 (0x432219..0x43227c): every
+   page closes and ABORTING shows for one frame, then closes too. Pages a
+   page over the game had already opened are lost with it; a navigation
+   queued with no page open survives (ABORTING does not run navigations,
+   0x41dca8) and the menu loop carries it out on entry (0x42a625). */
+static void leave_game(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    session->in_game = false;
+    menu_close_all(menu);
+    menu->over_game = false;
+    menu_open(menu, "ABORTING");
+    session->aborting_shown = true;
+}
+
+static void open_start_pages(Session *session);
+
+/* The frame after ABORTING: the menu loop starts (0x42a5e3). With no
+   navigation pending it opens the start-up film page again. */
+static void enter_menu_loop(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    session->aborting_shown = false;
+    menu_close_all(menu);
+    if (menu->pending == NAV_NONE) open_start_pages(session);
+}
+
+/* gGameState turned 2 in the menus (0x42a6b8..0x42a790): every page closes
+   and LOADING shows while the mission loads; the start runs on the next
+   frame, after the page has been drawn. */
+static void show_loading_page(Session *session, const MenuRequest *request)
+{
+    MenuSystem *menu = &session->menu;
+    menu_close_all(menu);
+    menu_open(menu, "LOADING");
+    session->deferred_start = *request;
+    session->start_deferred = true;
+}
+
 /* The statistics of the finished mission for the next score page (gathered
    by 0x426d80 when the page opens in the original; the world is gone then
    in the port, so they are taken here). */
@@ -979,23 +1021,19 @@ static void finish_mission(Session *session)
         menu_open(menu, "REPLAY_MISSION");
         return;
     }
-    session->in_game = false;
-    menu_close_all(menu);
-    menu->over_game = false;
     menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
     if (campaign && world->lost) {
         menu->mission_failed = true;       /* 0x431c31 */
         menu_navigate(menu, NAV_QUIT_AND_JUMP, "MVE_LOSE", NULL, 0);
-        return;
-    }
-    if (campaign && session->mission_number == LAST_MISSION) {
+    } else if (campaign && session->mission_number == LAST_MISSION) {
         static const char *const END_FILMS[3] = {"MVE_ATREIDES_END", "MVE_HARKONNEN_END", "MVE_ORDOS_END"};
         menu_set_int(menu, "gMissionNumber", LAST_MISSION + 1);
         menu_navigate(menu, NAV_QUIT_AND_JUMP, END_FILMS[house_index(session->house)], NULL, 0);
-        return;
+    } else {
+        if (campaign) menu_set_int(menu, "gMissionNumber", session->mission_number + 1);
+        menu_navigate(menu, NAV_QUIT_AND_JUMP, "SCORE", NULL, 0);
     }
-    if (campaign) menu_set_int(menu, "gMissionNumber", session->mission_number + 1);
-    menu_navigate(menu, NAV_QUIT_AND_JUMP, "SCORE", NULL, 0);
+    leave_game(session);
 }
 
 /* Apply the option variables the menus drive (11.3). */
@@ -1032,6 +1070,26 @@ static bool step_menu_cursor(Session *session)
     return shown;
 }
 
+/* Carry out a start or load request: on failure the menus come back. */
+static void run_deferred_start(Session *session, const MenuRequest *request)
+{
+    MenuSystem *menu = &session->menu;
+    if (request->type == MENU_REQUEST_START_MISSION) {
+        if (!start_from_menu(session, request)) {
+            menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+            if (menu->page_count == 0) menu_open(menu, "MAINMENU");
+        }
+        return;
+    }
+    if (load_from_slot(session, request->value)) {
+        enter_game(session);
+        audio_queue_voice(&session->audio, audio_sound_id(&session->audio, "GAMELOADED"), true, 0, 0);
+    } else {
+        menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+        if (menu->page_count == 0) menu_open(menu, "MAINMENU");
+    }
+}
+
 static bool handle_requests(Session *session, bool *quit)
 {
     MenuSystem *menu = &session->menu;
@@ -1044,18 +1102,11 @@ static bool handle_requests(Session *session, bool *quit)
             *quit = true;
             break;
         case MENU_REQUEST_START_MISSION:
-            if (!start_from_menu(session, request)) {
-                menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
-                if (menu->page_count == 0) menu_open(menu, "MAINMENU");
-            }
+            show_loading_page(session, request);
             break;
         case MENU_REQUEST_LOAD_SLOT:
-            if (load_from_slot(session, request->value)) {
-                enter_game(session);
-                audio_queue_voice(&session->audio, audio_sound_id(&session->audio, "GAMELOADED"), true, 0, 0);
-            } else {
-                menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
-            }
+            if (session->in_game) run_deferred_start(session, request);    /* in game a save loads at once */
+            else show_loading_page(session, request);
             break;
         case MENU_REQUEST_SAVE_SLOT:
             if (session->in_game) save_to_slot(session, request->value, request->text);
@@ -1067,9 +1118,7 @@ static bool handle_requests(Session *session, bool *quit)
             if (session->in_game && start_mission(session)) enter_game(session);
             break;
         case MENU_REQUEST_ABORT:
-            session->in_game = false;
-            menu->over_game = false;
-            if (menu->page_count == 0) menu_open(menu, "MAINMENU");
+            if (session->in_game) leave_game(session);
             break;
         case MENU_REQUEST_RESUME:
             break;
@@ -1215,6 +1264,13 @@ static int run_game(Session *session)
         if (session->movie_playing) {
             play_movie(session, platform, &input, sound);
             continue;
+        }
+        if (session->start_deferred) {
+            session->start_deferred = false;
+            menu_close_all(menu);
+            run_deferred_start(session, &session->deferred_start);
+        } else if (session->aborting_shown) {
+            enter_menu_loop(session);
         }
         bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;
         if (menus_open) {
