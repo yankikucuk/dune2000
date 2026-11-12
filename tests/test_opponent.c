@@ -780,6 +780,20 @@ static void test_opponent_record_copy(void)
     free(data);
 }
 
+/* ActivateAI's base centre (0x401fb0) without buildings: the retreat
+   point of 0x457310 falls back to the first ground unit's tile. */
+static void test_base_centre_without_buildings(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    uint16_t tank = unit_spawn(world, 1, TANK, 12, 17, 12, 17, 0, 0);
+    world_activate_opponent(world, 1);
+    const Unit *unit = &side_object(&world->sides[1], tank)->as.unit;
+    EXPECT(world->opponents[1].base_x == unit->x / 65536 / 32 && world->opponents[1].base_y == unit->y / 65536 / 32);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -799,5 +813,6 @@ int main(void)
     test_returning_release();
     test_special_weapons_berserk_gate();
     test_opponent_record_copy();
+    test_base_centre_without_buildings();
     return 0;
 }

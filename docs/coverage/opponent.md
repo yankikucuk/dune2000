@@ -435,6 +435,13 @@ Findings 1 to 12: done; the base box (finding 4) is the one BuildableSet
 is gone. Section 5: the MoraleCheck, GetBestBuilding and DoDefendChecks
 entries of KNOWN-DIFFERENCES are replaced by the port itself.
 
+The retreat point without buildings (`0x4574de..0x4575b7`) is ported in
+`building_retreat_point`: the first non-flying unit's tile, else the base
+box centre, with a false result. The count-0 branch of the building path
+(`0x45744e`) cannot run, because the anchor building is always within
+reach of itself. Spec 09 claims GetBestBasePosition takes "the primary
+construction yard"; it takes this retreat point.
+
 Further spec 09 corrections found while porting: the DefendArea intruder
 scan covers the whole grown area four times per pass (not four rows);
 `+0xf60` / `+0xf64` are 1.0 in Init (`0x4bb370`) and in every mission, so

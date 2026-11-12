@@ -62,8 +62,11 @@ bool building_mcv_area_free(const struct World *world, int x, int y);
    the first building), the average tile of the side's buildings within 10
    tiles (squared distance below 100) of it, each taken at (x >> 21,
    y >> 21) - the bottom edge of its image - and kept inside the map.
-   False without buildings (the original then looks at the first ground
-   unit, but still reports failure, so nobody retreats). */
+   True then. Without buildings the point is still written - the first
+   ground unit's tile, or the centre of the side's base box without one
+   (0x4574de..0x4575b7) - and the result is false, so the retreat button
+   does nothing while the opponent (GetBestBasePosition, 0x404c8b) uses
+   the point. */
 bool building_retreat_point(const struct World *world, const struct Side *side, int *x, int *y);
 
 /* ModelAddBuilding (0x43dde0). Returns the pool index or NO_OBJECT. */

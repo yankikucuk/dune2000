@@ -253,7 +253,15 @@ static void test_retreat_point(void)
     World *world = make_world(data, 24, 5000);
     Side *side = &world->sides[0];
     int x, y;
-    EXPECT(!building_retreat_point(world, side, &x, &y));          /* no buildings: no retreat */
+    /* no buildings (0x4574de): false, the point is the base box centre, or
+       the tile of the first unit that does not fly */
+    side->base_left = 3; side->base_right = 8; side->base_top = 10; side->base_bottom = 15;
+    EXPECT(!building_retreat_point(world, side, &x, &y) && x == 5 && y == 12);
+    uint16_t flyer = unit_spawn(world, 0, TRIKE, 16, 16, 16, 16, 0, 0);
+    side_object(side, flyer)->as.unit.flags |= UNIT_AIR;
+    uint16_t walker = unit_spawn(world, 0, TRIKE, 11, 13, 11, 13, 0, 0);
+    const Unit *ground = &side_object(side, walker)->as.unit;
+    EXPECT(!building_retreat_point(world, side, &x, &y) && x == ground->x / 65536 / 32 && y == ground->y / 65536 / 32);
     uint16_t yard = building_spawn(world, 0, YARD, 2, 2, true, false, true);
     uint16_t trap = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
     building_spawn(world, 0, WINDTRAP, 20, 20, true, false, true);

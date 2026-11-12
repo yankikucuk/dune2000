@@ -112,11 +112,35 @@ bool building_mcv_area_free(const World *world, int x, int y)
     return true;
 }
 
+/* 0x4574de..0x4575b7, a side without buildings: the tile of the first
+   unit in the list that does not fly ((x / 65536) / 32, each coordinate
+   kept below the map size through its low byte), else the centre of the
+   base box, left + (right - left) / 2 and top + (bottom - top) / 2 with
+   the division rounded toward zero, without a clamp. */
+static void retreat_point_without_buildings(const World *world, const Side *side, int *x, int *y)
+{
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const Unit *unit = &side_object_const(side, i)->as.unit;
+        if (unit->flags & UNIT_AIR) continue;
+        int tile_x = (uint8_t)(unit->x / 65536 / TILE_PIXELS), tile_y = (uint8_t)(unit->y / 65536 / TILE_PIXELS);
+        if (tile_x > world->map.width - 1) tile_x = (uint8_t)(world->map.width - 1);
+        if (tile_y > world->map.height - 1) tile_y = (uint8_t)(world->map.height - 1);
+        *x = tile_x;
+        *y = tile_y;
+        return;
+    }
+    *x = (uint8_t)(side->base_left + (side->base_right - side->base_left) / 2);
+    *y = (uint8_t)(side->base_top + (side->base_bottom - side->base_top) / 2);
+}
+
 bool building_retreat_point(const World *world, const Side *side, int *x, int *y)
 {
     uint16_t anchor = side->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
     if (anchor == NO_OBJECT) anchor = side_first(side, OBJECT_BUILDING);
-    if (anchor == NO_OBJECT) return false;
+    if (side_first(side, OBJECT_BUILDING) == NO_OBJECT) {
+        retreat_point_without_buildings(world, side, x, y);
+        return false;
+    }
     const Building *centre = &side_object_const(side, anchor)->as.building;
     int ax = (centre->x >> 16) / TILE_PIXELS, ay = (centre->y >> 16) / TILE_PIXELS;
     int sum_x = 0, sum_y = 0, count = 0;

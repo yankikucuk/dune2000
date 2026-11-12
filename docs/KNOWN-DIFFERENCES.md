@@ -441,11 +441,6 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Opponent (computer side)
 
-- **awaiting decision — the retreat point without buildings.**
-  GetBestBasePosition asks `0x457310`, which falls back to the side's first
-  ground unit or the base box centre; the port's `building_retreat_point`
-  reports failure instead, so the opponent then sees (0, 0) and uses its
-  remembered spot (`+0x24`). The fallback belongs to the buildings code.
 - **awaiting decision — UnitOnTile in the defend-area scan.** `0x4a1e70`
   (`0x404a8c`) picks the vehicle or infantry occupant of the cell by its
   slot bits and skips carryalls and frigates; the port's
