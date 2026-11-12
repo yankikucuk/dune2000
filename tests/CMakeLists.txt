@@ -77,3 +77,11 @@ set_tests_properties(real_data PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(test_render test_render.c)
 target_link_libraries(test_render PRIVATE dune2000_core)
 add_test(NAME render COMMAND test_render)
+
+# Terrain classes of every shipped map against the original rule; skipped
+# (exit 77) when DUNE2000_DATA is not set. DUNE2000_MISSIONS adds the
+# campaign maps.
+add_executable(test_real_maps test_real_maps.c)
+target_link_libraries(test_real_maps PRIVATE dune2000_core)
+add_test(NAME real_maps COMMAND test_real_maps)
+set_tests_properties(real_maps PROPERTIES SKIP_RETURN_CODE 77)
