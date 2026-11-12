@@ -532,21 +532,16 @@ static void base_position(World *world, Opponent *opponent, int *x, int *y)
 }
 
 /* The side's base box (side + 0x262e8..0x262eb), which BuildableSet
-   (0x454d70) computes; until the port's side carries that box this is the
-   bounding box of the side's buildings (docs/KNOWN-DIFFERENCES.md, open).
-   Every opponent reader of the box goes through here. */
+   (0x454d70, 0x454fb5..0x454ff4) keeps in Side.base_*; every opponent
+   reader of the box (0x404393, 0x401fd1, 0x404850, 0x403a02, 0x4079a8)
+   goes through here. */
 static void base_box(World *world, const Opponent *opponent, int *x1, int *y1, int *x2, int *y2)
 {
-    Side *side = own_side(world, opponent);
-    *x1 = world->map.width; *y1 = world->map.height; *x2 = 0; *y2 = 0;
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-        const Building *building = &side_object(side, i)->as.building;
-        if (building->origin_x < *x1) *x1 = building->origin_x;
-        if (building->origin_y < *y1) *y1 = building->origin_y;
-        if (building->far_x > *x2) *x2 = building->far_x;
-        if (building->far_y > *y2) *y2 = building->far_y;
-    }
-    if (*x2 < *x1) { *x1 = *x2 = opponent->base_x; *y1 = *y2 = opponent->base_y; }
+    const Side *side = own_side(world, opponent);
+    *x1 = side->base_left;
+    *y1 = side->base_top;
+    *x2 = side->base_right;
+    *y2 = side->base_bottom;
 }
 
 static void side_base_box(World *world, int side, int *x1, int *y1, int *x2, int *y2)

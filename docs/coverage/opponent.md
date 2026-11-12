@@ -430,9 +430,8 @@ branch; the remaining differences are entries of
 | `0x40a0c0` | LetAITakeOver | not applicable: only the player-left handling of network games (`0x440747`, `0x44505f`) calls it through `0x4578e0`. |
 | `0x4093e0` / `0x409560` | DoSaboteur / DoFremen | the marks and CommenceOperation of the original added. |
 
-Findings 1 to 12: done; the base box itself (finding 4) still comes from
-the port's `base_box` until it reads the box BuildableSet (`0x454d70`)
-computes (KNOWN-DIFFERENCES, open). Section 4: every port-only behaviour
+Findings 1 to 12: done; the base box (finding 4) is the one BuildableSet
+(`0x454d70`) keeps in `Side.base_*`. Section 4: every port-only behaviour
 is gone. Section 5: the MoraleCheck, GetBestBuilding and DoDefendChecks
 entries of KNOWN-DIFFERENCES are replaced by the port itself.
 

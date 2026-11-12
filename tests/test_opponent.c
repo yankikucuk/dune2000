@@ -694,7 +694,7 @@ static void test_base_defend_area(void)
 }
 
 /* MonitorGroups, Returning (0x40436e): units inside the side's base box
-   leave the group; a unit one cell outside it stays (no margin). */
+   (Side.base_*) leave the group; a unit one cell outside it stays. */
 static void test_returning_release(void)
 {
     GameData *data = make_data();
@@ -702,11 +702,11 @@ static void test_returning_release(void)
     Opponent *opponent = &world->opponents[1];
     opponent->params[0x1d45] = 0;
     opponent->params[0x1d] = 0;
-    building_spawn(world, 1, YARD, 30, 30, true, false, true);   /* 3 x 3: box 30..32 */
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
     world_activate_opponent(world, 1);
     Side *side = &world->sides[1];
-    uint16_t inside = unit_spawn(world, 1, TANK, 32, 33, 32, 33, 0, 0);
-    uint16_t outside = unit_spawn(world, 1, TANK, 33, 33, 33, 33, 0, 0);
+    uint16_t inside = unit_spawn(world, 1, TANK, 30, 33, 30, 33, 0, 0);
+    uint16_t outside = unit_spawn(world, 1, TANK, 31, 33, 31, 33, 0, 0);
     int g = 5;
     OpponentGroup *record = &opponent->groups[g];
     memset(record, 0, sizeof *record);
@@ -717,16 +717,12 @@ static void test_returning_release(void)
     record->target_index = NO_OBJECT;
     Unit *in_unit = &side_object(side, inside)->as.unit;
     Unit *out_unit = &side_object(side, outside)->as.unit;
-    int x1 = 99, x2 = -1;
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-        const Building *b = &side_object(side, i)->as.building;
-        if (b->origin_x < x1) x1 = b->origin_x;
-        if (b->far_x > x2) x2 = b->far_x;
-    }
+    /* the box BuildableSet (0x454d70) keeps on the side */
+    int x2 = side->base_right, y = side->base_top;
     in_unit->tile_x = (uint8_t)x2;
-    in_unit->tile_y = 31;
+    in_unit->tile_y = (uint8_t)y;
     out_unit->tile_x = (uint8_t)(x2 + 1);
-    out_unit->tile_y = 31;
+    out_unit->tile_y = (uint8_t)y;
     in_unit->group = (uint8_t)g;
     out_unit->group = (uint8_t)g;
     run_to_phase(world, 32, (uint32_t)g, 64);

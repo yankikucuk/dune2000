@@ -441,14 +441,6 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Opponent (computer side)
 
-- **open — the side's base box (`side + 0x262e8..0x262eb`).** BuildableSet
-  (`0x454d70`, `0x454fb5..0x454ff4`) computes it; the opponent's readers
-  (Returning release `0x404393`, the base defend area `0x401fd1` /
-  `0x404850`, RecalculateSideToAttack `0x403a02`,
-  FindRandomBuildingPosition `0x4079a8`) all go through `base_box` in
-  `opponent.c`, which still derives the box from the side's buildings. Once
-  the buildings-economy branch (Side.base_left/right/top/bottom) is in,
-  `base_box` should return those fields.
 - **awaiting decision — the retreat point without buildings.**
   GetBestBasePosition asks `0x457310`, which falls back to the side's first
   ground unit or the base box centre; the port's `building_retreat_point`
