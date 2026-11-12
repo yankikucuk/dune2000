@@ -116,77 +116,218 @@ int production_unit_factor(const World *world, const Side *side, int template_in
     return factor * credits_speed_percent(production_level(world, side)) / 100;
 }
 
-/* Owner house masks (+0x04) of the side's buildings, OR-ed per type id
-   (0x454e27 .. 0x454f00). A type whose count already dropped to zero is
-   left out, so a building being removed no longer counts. */
-static void owned_house_masks(const World *world, const Side *side, uint8_t masks[TYPE_COUNT])
+/* A building template whose tech byte +0x10 is 9 (the construction yards
+   of the shipped Templates.bin) lets the side build (0x454e44). */
+#define YARD_TECH_LEVEL 9
+/* Progress of a finished record: refunds pay cost x progress / 0x5a00. */
+#define REFUND_DIVISOR 0x5a00u
+/* Special id 19 (0x6cec2b): the Death Hand missile's unit template. */
+#define SPECIAL_ID_DEATH_HAND_TEMPLATE 19
+
+/* Owner house masks (+0x04) of every building in the side's list, dying
+   ones included, OR-ed per type id; true when one of them is a yard
+   (0x454e27..0x454f00). */
+static bool owned_house_masks(const World *world, const Side *side, uint8_t masks[TYPE_COUNT])
 {
     const Templates *templates = templates_of(world);
+    bool yard = false;
     memset(masks, 0, TYPE_COUNT);
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
         const BuildingTemplate *template = &templates->buildings[side_object_const(side, i)->as.building.template_index];
-        if (side->buildings_of_type[template->type_id] > 0) masks[template->type_id] |= template->house_mask;
+        if (template->tech_level[0] == YARD_TECH_LEVEL) yard = true;
+        if (template->type_id < TYPE_COUNT) masks[template->type_id] |= template->house_mask;
+    }
+    return yard;
+}
+
+static int clamp_low(int value) { return value > 0 ? value : 0; }
+static int clamp_high(int value, int limit) { return value < limit ? value : limit; }
+
+/* The side's base box (0x454e27..0x454ff4): every building widened by two
+   tiles; when the top-left corner comes out at exactly (0, 0), the unit
+   tiles widen it instead (x..x + 1, y..y + 1). Stored clamped to the map. */
+static void update_base_box(const World *world, Side *side)
+{
+    const Templates *templates = templates_of(world);
+    int width = world->map.width, height = world->map.height;
+    int left = width, top = height, right = 0, bottom = 0;
+    if (side_first(side, OBJECT_BUILDING) == NO_OBJECT) {
+        left = 0;
+        top = 0;
+    }
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const Building *building = &side_object_const(side, i)->as.building;
+        const BuildingTemplate *template = &templates->buildings[building->template_index];
+        int x = (building->x / 65536) / TILE_PIXELS, bottom_row = (building->y / 65536) / TILE_PIXELS;
+        if (x - 2 < left) left = x - 2;
+        if (x + (template->width_px >> 5) + 2 > right) right = x + (template->width_px >> 5) + 2;
+        if (bottom_row - (template->height_px >> 5) - 2 < top) top = bottom_row - (template->height_px >> 5) - 2;
+        if (bottom_row + 2 > bottom) bottom = bottom_row + 2;
+    }
+    if (left == 0 && top == 0) {
+        left = width;
+        top = height;
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            const Unit *unit = &side_object_const(side, i)->as.unit;
+            int x = (unit->x / 65536) / TILE_PIXELS, y = (unit->y / 65536) / TILE_PIXELS;
+            if (x < left) left = x;
+            if (x + 1 > right) right = x + 1;
+            if (y < top) top = y;
+            if (y + 1 > bottom) bottom = y + 1;
+        }
+    }
+    side->base_top = (uint8_t)clamp_low(top);
+    side->base_bottom = (uint8_t)clamp_high(bottom, height - 1);
+    side->base_left = (uint8_t)clamp_low(left);
+    side->base_right = (uint8_t)clamp_high(right, width - 1);
+}
+
+/* One dependency of a building template (0x45501a..0x455076): a type id
+   of -1 fails the first dependency and passes the second. */
+static bool building_dependency(const Side *side, const uint8_t masks[TYPE_COUNT], int type_id, uint8_t houses,
+                                uint8_t level, bool first)
+{
+    if (type_id < 0 || type_id >= TYPE_COUNT) return !first;
+    return (masks[type_id] & houses) != 0 && side->upgrade_level[type_id] >= level;
+}
+
+/* Templates that pass their dependencies and the tech level become
+   available for good (0x45507c); nothing here takes it back. */
+static void mark_available_buildings(const World *world, Side *side, const uint8_t masks[TYPE_COUNT])
+{
+    const Templates *templates = templates_of(world);
+    for (int i = 0; i < templates->building_count; i++) {
+        const BuildingTemplate *template = &templates->buildings[i];
+        bool ok = building_dependency(side, masks, template->prerequisite1, template->prerequisite1_houses,
+                                      template->prerequisite1_level, true);
+        if (template->tech_level[0] > side->tech_level) ok = false;
+        if (!building_dependency(side, masks, template->prerequisite2, template->prerequisite2_houses,
+                                 template->prerequisite2_level, false)) ok = false;
+        if (ok) side->building_available[i] = 1;
     }
 }
 
-/* A dependency is met when a building of the type is owned whose owner
-   house mask intersects `houses` and that type reached the upgrade
-   `level` (0x45501a .. 0x455076). */
-static bool dependency_met(const Side *side, const uint8_t masks[TYPE_COUNT], int type_id, uint8_t houses, uint8_t level)
+/* The unit pass (0x4550c9) runs with or without a yard. */
+static bool unit_available(const World *world, const Side *side, const uint8_t masks[TYPE_COUNT], const UnitTemplate *template)
 {
-    if (type_id < 0 || type_id >= TYPE_COUNT) return true;
-    return (masks[type_id] & houses) != 0 && side->upgrade_level[type_id] >= level;
+    int factory = template->factory_type;
+    if (factory < 0 || factory >= TYPE_COUNT) return false;
+    if ((masks[factory] & template->factory_house_mask) == 0 || side->upgrade_level[factory] < template->factory_level) return false;
+    int second = template->second_dependency;
+    if (second >= 0 && second < TYPE_COUNT && masks[second] == 0) return false;
+    if (template->tech_level > side->tech_level) return false;
+    if (template->multiplayer_only) {
+        /* 0x45512a: multiplayer units only in skirmish (and network)
+           games, and among them the thumper only with the worms option */
+        if (world->game_type != GAME_SKIRMISH) return false;
+        if (template->special_kind == KIND_THUMPER && !world->worms_option) return false;
+    }
+    return true;
+}
+
+/* 0x4551c3..0x4552b2: a build whose icon went away is refunded
+   cost x progress / 0x5a00 to cash and dropped; for the building record
+   the level-0 cost, for every unit queue slot of a lost unit icon the
+   unit cost. Only the record's type is cleared, as in the original. */
+static void refund_lost_icons(World *world, Side *side, const int8_t old_buildings[TYPE_COUNT], const int8_t old_units[TYPE_COUNT])
+{
+    ProductionRecord *record = &side->building_build;
+    for (int t = 0; t < TYPE_COUNT; t++) {
+        if (old_buildings[t] < 0 || side->buildable_building[t] == old_buildings[t]) continue;
+        if (record->type != t) continue;
+        uint32_t cost = (uint32_t)production_building_cost(world, side, old_buildings[t], 0);
+        credits_add_cash(side, (int32_t)(cost * (uint16_t)record->progress / REFUND_DIVISOR));
+        record->type = -1;
+    }
+    for (int t = 0; t < TYPE_COUNT; t++) {
+        if (old_units[t] < 0 || side->buildable_unit[t] == old_units[t]) continue;
+        for (int slot = 0; slot < UNIT_QUEUE_SLOTS; slot++) {
+            record = &side->unit_queue[slot];
+            if (record->type != old_units[t]) continue;
+            uint32_t cost = (uint32_t)production_unit_cost(world, side, old_units[t]);
+            credits_add_cash(side, (int32_t)(cost * (uint16_t)record->progress / REFUND_DIVISOR));
+            record->type = -1;
+        }
+    }
+}
+
+static bool icons_hold(const int8_t icons[TYPE_COUNT], int template_index)
+{
+    for (int t = 0; t < TYPE_COUNT; t++) {
+        if (icons[t] == template_index) return true;
+    }
+    return false;
+}
+
+/* 0x4552ca: the local side hears DEATHPREPPING when the Death Hand's
+   icon appears. */
+static void announce_death_prepping(World *world, const Side *side, const int8_t old_units[TYPE_COUNT])
+{
+    int death_hand = templates_of(world)->special_ids[SPECIAL_ID_DEATH_HAND_TEMPLATE];
+    if (side->index != world->local_side || death_hand == 0xff) return;
+    if (!icons_hold(old_units, death_hand) && icons_hold(side->buildable_unit, death_hand)) {
+        world_announce(world, side->index, MESSAGE_DEATH_PREPPING);
+    }
 }
 
 void production_recompute_buildable(World *world, Side *side)
 {
-    /* BuildableSet (0x454d70): every template is tested, not just the
-       side's own version; a template that passes makes its type buildable
-       and the side's own version of that type (MyVersionOfBuilding 0x455370,
-       MyVersionOfUnit 0x455490) goes into the sidebar. The house masks of
-       the dependencies are matched against the owners of the buildings the
-       side actually has, so a unit whose factory house mask (+0x2c) misses
-       every owned factory never appears (the computer otherwise chose it
-       and waited for it forever). */
+    /* BuildableSet (0x454d70). The sidebar holds the side's own version
+       (MyVersionOfBuilding 0x455370 / MyVersionOfUnit 0x455490, one icon
+       per type) of every type with an available template; the house
+       masks of the dependencies are matched against the owners of the
+       buildings the side actually has. */
     const Templates *templates = templates_of(world);
-    int before = 0, after = 0;
-    for (int t = 0; t < TYPE_COUNT; t++) {
-        before += side->buildable_building[t] >= 0;
-        before += side->buildable_unit[t] >= 0;
-        side->buildable_building[t] = -1;
-        side->buildable_unit[t] = -1;
-    }
-    int yard_type = construction_yard_type(world);
-    if (yard_type < 0 || side->buildings_of_type[yard_type] == 0) return;
+    int8_t old_buildings[TYPE_COUNT], old_units[TYPE_COUNT];
+    memcpy(old_buildings, side->buildable_building, sizeof old_buildings);
+    memcpy(old_units, side->buildable_unit, sizeof old_units);
+    memset(side->buildable_building, -1, sizeof side->buildable_building);
+    memset(side->buildable_unit, -1, sizeof side->buildable_unit);
+    side->building_icon_count = 0;
+    side->unit_icon_count = 0;
     uint8_t masks[TYPE_COUNT];
-    owned_house_masks(world, side, masks);
+    bool yard = owned_house_masks(world, side, masks);
+    update_base_box(world, side);
+    if (yard) mark_available_buildings(world, side, masks);
+    else memset(side->building_available, 0, sizeof side->building_available);
     for (int i = 0; i < templates->building_count; i++) {
-        const BuildingTemplate *template = &templates->buildings[i];
-        if (template->tech_level[0] > side->tech_level) continue;
-        if (!dependency_met(side, masks, template->prerequisite1, template->prerequisite1_houses, template->prerequisite1_level)) continue;
-        if (!dependency_met(side, masks, template->prerequisite2, template->prerequisite2_houses, template->prerequisite2_level)) continue;
-        int version = building_house_version(world, side, template->type_id);
-        if (version >= 0) side->buildable_building[template->type_id] = (int8_t)version;
+        int type = templates->buildings[i].type_id;
+        if (!side->building_available[i] || type >= TYPE_COUNT || side->buildable_building[type] >= 0) continue;
+        int version = building_house_version(world, side, type);
+        if (version < 0) continue;
+        side->buildable_building[type] = (int8_t)version;
+        side->building_icon_count++;
     }
     for (int i = 0; i < templates->unit_count; i++) {
         const UnitTemplate *template = &templates->units[i];
-        if (template->tech_level > side->tech_level) continue;
-        if (template->factory_type < 0 || template->factory_type >= TYPE_COUNT) continue;
-        if (!dependency_met(side, masks, template->factory_type, template->factory_house_mask, template->factory_level)) continue;
-        if (template->second_dependency >= 0 && template->second_dependency < TYPE_COUNT
-            && masks[template->second_dependency] == 0) continue;
-        if (template->multiplayer_only && world->game_type == GAME_CAMPAIGN) continue;
-        if (template->special_kind == KIND_THUMPER && !world->worms_option) continue;
-        int version = unit_house_version(world, side, template->type_id);
-        if (version >= 0) side->buildable_unit[template->type_id] = (int8_t)version;
+        int type = template->type_id;
+        if (type >= TYPE_COUNT || side->buildable_unit[type] >= 0 || !unit_available(world, side, masks, template)) continue;
+        int version = unit_house_version(world, side, type);
+        if (version < 0) continue;
+        side->buildable_unit[type] = (int8_t)version;
+        side->unit_icon_count++;
     }
-    for (int t = 0; t < TYPE_COUNT; t++) {
-        after += side->buildable_building[t] >= 0;
-        after += side->buildable_unit[t] >= 0;
-    }
-    if (after > before) {
+    refund_lost_icons(world, side, old_buildings, old_units);
+    announce_death_prepping(world, side, old_units);
+}
+
+void production_announce_new_options(World *world)
+{
+    /* 0x42eb8a, once per tick for the local side: more unit icons or more
+       building icons than in the last tick */
+    Side *side = &world->sides[world->local_side];
+    if ((uint32_t)side->unit_icon_count > (uint32_t)side->announced_unit_icons
+        || (uint32_t)side->building_icon_count > (uint32_t)side->announced_building_icons) {
         world_announce(world, side->index, MESSAGE_NEW_OPTIONS);
     }
+    side->announced_unit_icons = side->unit_icon_count;
+    side->announced_building_icons = side->building_icon_count;
+}
+
+void production_forget_new_options(Side *side)
+{
+    side->announced_unit_icons = side->unit_icon_count;
+    side->announced_building_icons = side->building_icon_count;
 }
 
 /* ---- the production records ---- */
@@ -547,11 +688,10 @@ void production_tick(World *world, Side *side)
     /* building */
     ProductionRecord *record = &side->building_build;
     if (record->type != -1 && record->progress < PROGRESS_COMPLETE) {
+        /* BuildableSet drops a record whose icon went away, so the type
+           is always buildable here */
         int template_index = side->buildable_building[record->type];
-        if (template_index < 0) {
-            refund_record(world, side, record, 0);
-            clear_record(record);
-        } else {
+        if (template_index >= 0) {
             const BuildingTemplate *template = &templates->buildings[template_index];
             int step = template->build_step[0] * production_building_factor(world, side) / 100;
             bool was_incomplete = record->progress < PROGRESS_COMPLETE;

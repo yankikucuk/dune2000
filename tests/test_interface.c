@@ -53,6 +53,11 @@ static GameData *make_data(void)
     }
     t->buildings[YARD].kind = BUILDING_KIND_CONSTRUCTION_YARD;
     t->buildings[YARD].type_id = 0;
+    t->buildings[YARD].tech_level[0] = 9;          /* a yard lets the side build (0x454e44) */
+    t->buildings[YARD].prerequisite1 = 0;          /* a second yard needs a yard */
+    t->buildings[YARD].prerequisite1_houses = 0xff;
+    t->buildings[WINDTRAP].prerequisite1 = 0;
+    t->buildings[WINDTRAP].prerequisite1_houses = 0xff;
     t->buildings[YARD].power = 30;
     t->buildings[WINDTRAP].kind = 1 + 100;
     t->buildings[WINDTRAP].type_id = 3;
@@ -85,6 +90,7 @@ static World *make_world(GameData *data)
     }
     for (int s = 0; s < SIDE_COUNT; s++) world->sides[s].starting_cash = 3000;
     world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    world->sides[0].tech_level = 9;
     /* scored like a campaign: the side alone on the map would win the
        skirmish at once (0x43b9c0) and the outcome would take the keys */
     world->game_type = GAME_CAMPAIGN;

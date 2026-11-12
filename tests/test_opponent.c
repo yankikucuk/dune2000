@@ -84,12 +84,12 @@ static GameData *make_data(void)
     t->bullet_facing_frames[0] = 1;
     t->building_count = 6;
     define_building(t, YARD, BUILDING_KIND_CONSTRUCTION_YARD, TYPE_YARD, 2000, 30, 0x0333, -1);
-    t->buildings[YARD].tech_level[0] = 99;     /* as in the game: no yard on the sidebar */
-    define_building(t, CONCRETE, BUILDING_KIND_CONCRETE, TYPE_CONCRETE, 20, 0, 0x0033, -1);
+    t->buildings[YARD].tech_level[0] = 9;      /* as in the game: tech 9 marks a yard (0x454e44), no first dependency keeps it off the sidebar */
+    define_building(t, CONCRETE, BUILDING_KIND_CONCRETE, TYPE_CONCRETE, 20, 0, 0x0033, TYPE_YARD);
     t->buildings[CONCRETE].height_px = 32;
     t->buildings[CONCRETE].width_px = 32;
-    define_building(t, WALL, BUILDING_KIND_WALL, TYPE_WALL, 50, 0, 0x0001, -1);
-    define_building(t, WINDTRAP, 101, TYPE_WINDTRAP, 300, -100, 0x0033, -1);
+    define_building(t, WALL, BUILDING_KIND_WALL, TYPE_WALL, 50, 0, 0x0001, TYPE_YARD);
+    define_building(t, WINDTRAP, 101, TYPE_WINDTRAP, 300, -100, 0x0033, TYPE_YARD);
     define_building(t, REFINERY, BUILDING_KIND_REFINERY, TYPE_REFINERY, 1500, 30, 0x0333, TYPE_WINDTRAP);
     define_building(t, FACTORY, BUILDING_KIND_LIGHT_FACTORY, TYPE_FACTORY, 500, 20, 0x0033, TYPE_WINDTRAP);
     for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;

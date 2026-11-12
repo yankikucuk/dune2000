@@ -39,8 +39,19 @@ int32_t production_building_cost(const struct World *world, const Side *side, in
 int production_building_factor(const struct World *world, const Side *side);
 int production_unit_factor(const struct World *world, const Side *side, int template_index);
 
-/* 0x454d70: recompute what the side may build. */
+/* BuildableSet (0x454d70): recompute the side's building and unit icons
+   and its base box. Building templates stay available while a yard
+   stands; units are evaluated with or without one. A build whose icon
+   went away is refunded and dropped; the local side hears DEATHPREPPING
+   when the Death Hand's icon appears. */
 void production_recompute_buildable(struct World *world, Side *side);
+
+/* 0x42eb8a: once per tick, NEWOPTIONS for the local side when it has more
+   unit icons or more building icons than in the last tick. */
+void production_announce_new_options(struct World *world);
+
+/* 0x4308f7: at mission start the icon counts are taken as already heard. */
+void production_forget_new_options(Side *side);
 
 /* Orders 36 .. 40, 45, 46 (spec 7.2.2). */
 bool production_pick_building(struct World *world, Side *side, int type_id);

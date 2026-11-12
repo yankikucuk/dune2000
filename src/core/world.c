@@ -330,6 +330,11 @@ static void model_tick(World *world)
 void world_begin_mission(World *world)
 {
     shroud_reveal_side(world, world->local_side);
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        /* 0x4308eb: BuildableSet for every side, the icons taken as heard */
+        production_recompute_buildable(world, &world->sides[s]);
+        production_forget_new_options(&world->sides[s]);
+    }
     campaign_refresh_all(world);
 }
 
@@ -384,6 +389,7 @@ void world_tick(World *world)
     for (int s = 0; s < SIDE_COUNT; s++) {
         if (world->sides[s].active) production_tick(world, &world->sides[s]);    /* 0x431953 */
     }
+    production_announce_new_options(world);    /* the end of ProductionTick, 0x42eb78 */
     Side *phase_side = &world->sides[world->ticks & 7];
     if (phase_side->active) {
         transport_manage_requests(world, phase_side);

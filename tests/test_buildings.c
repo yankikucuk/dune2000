@@ -76,7 +76,8 @@ static GameData *make_data(void)
     t->units[TRIKE].starport = 1;
     t->building_count = 6;
     define_building(t, YARD, BUILDING_KIND_CONSTRUCTION_YARD, TYPE_YARD, 2000, 100, 30, 0x0333, 96, -1);
-    define_building(t, WINDTRAP, 1 + 100, TYPE_WINDTRAP, 300, 2304, -100, 0x0033, 64, -1);
+    t->buildings[YARD].tech_level[0] = 9;      /* a yard lets the side build (0x454e44) */
+    define_building(t, WINDTRAP, 1 + 100, TYPE_WINDTRAP, 300, 2304, -100, 0x0033, 64, TYPE_YARD);
     define_building(t, REFINERY, BUILDING_KIND_REFINERY, TYPE_REFINERY, 1500, 1152, 30, 0x0333, 96, TYPE_WINDTRAP);
     define_building(t, LIGHT_FACTORY, BUILDING_KIND_LIGHT_FACTORY, TYPE_LIGHT_FACTORY, 500, 2304, 20, 0x0033, 64, TYPE_REFINERY);
     define_building(t, STARPORT, BUILDING_KIND_STARPORT, TYPE_STARPORT, 1000, 2304, 50, 0x0333, 96, TYPE_REFINERY);
@@ -199,9 +200,9 @@ static void test_production_and_power(void)
     /* a held record resumes from any building icon, but not without money (0x43dac8) */
     int32_t cash = side->cash, spice = side->spice;
     side->cash = 0; side->spice = 0;
-    EXPECT(!production_pick_building(world, side, TYPE_YARD) && side->building_build.on_hold);
+    EXPECT(!production_pick_building(world, side, TYPE_REFINERY) && side->building_build.on_hold);
     side->cash = cash; side->spice = spice;
-    EXPECT(production_pick_building(world, side, TYPE_YARD) && !side->building_build.on_hold
+    EXPECT(production_pick_building(world, side, TYPE_REFINERY) && !side->building_build.on_hold
            && side->building_build.type == TYPE_WINDTRAP);
     production_cancel_building(world, side, TYPE_WINDTRAP);
     EXPECT(side->building_build.on_hold);
@@ -538,10 +539,80 @@ static void test_death_survivors_gate(void)
     }
 }
 
+/* Unlink a building the way ModelTick does after its removal (0x440a06)
+   and run BuildableSet (0x440a0d). */
+static void remove_and_recompute(World *world, Side *side, uint16_t index)
+{
+    const Building *building = &side_object(side, index)->as.building;
+    side->buildings_of_type[world->data->templates.buildings[building->template_index].type_id]--;
+    side_release(side, index);
+    production_recompute_buildable(world, side);
+}
+
+/* BuildableSet (0x454d70): building templates stay available while a yard
+   stands (+0x24718), units are evaluated without a yard (0x4550c9), a
+   build whose icon went away is refunded cost x progress / 0x5a00
+   (0x4551c3..0x4552b2), NEWOPTIONS compares the icon counts once a tick
+   (0x42eb8a) and the base box follows the buildings (0x454e27). */
+static void test_buildable_set(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t yard = building_spawn(world, 0, YARD, 4, 4, true, false, true);
+    uint16_t windtrap = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    building_spawn(world, 0, REFINERY, 3, 8, true, true, true);
+    uint16_t factory = building_spawn(world, 0, LIGHT_FACTORY, 12, 8, true, false, true);
+    world_begin_mission(world);
+    EXPECT(side->buildable_building[TYPE_YARD] == -1);      /* no first dependency: never on the sidebar */
+    EXPECT(side->buildable_building[TYPE_REFINERY] == REFINERY && side->buildable_unit[TRIKE] == TRIKE);
+    EXPECT(side->building_icon_count == 5 && side->unit_icon_count == 5);
+    /* the box: buildings widened by two tiles, clamped to the map */
+    EXPECT(side->base_left == 1 && side->base_top == 0 && side->base_right == 16 && side->base_bottom == 13);
+
+    /* the windtrap goes: the refinery it allowed stays available */
+    remove_and_recompute(world, side, windtrap);
+    EXPECT(side->buildable_building[TYPE_REFINERY] == REFINERY && side->buildable_building[TYPE_WINDTRAP] == WINDTRAP);
+
+    /* a refinery under way and a trike in the queue */
+    EXPECT(production_pick_building(world, side, TYPE_REFINERY));
+    side->building_build.progress = 0x2d00;              /* half done */
+    side->unit_queue[3].type = TRIKE;
+    side->unit_queue[3].progress = 0x1680;               /* a quarter */
+    /* the yard goes: every building icon with it, the refinery's progress
+       refunded at the level-0 cost; the units stay */
+    int32_t drip = side->cash_drip;
+    remove_and_recompute(world, side, yard);
+    EXPECT(side->building_icon_count == 0 && side->building_available[REFINERY] == 0);
+    EXPECT(side->building_build.type == -1 && side->cash_drip == drip + 1500 / 2);
+    EXPECT(side->buildable_unit[TRIKE] == TRIKE && side->unit_queue[3].type == TRIKE);
+    /* the factory goes: its units' icons and the queued trike, refunded */
+    drip = side->cash_drip;
+    remove_and_recompute(world, side, factory);
+    EXPECT(side->unit_icon_count == 0 && side->unit_queue[3].type == -1 && side->cash_drip == drip + 300 / 4);
+
+    /* NEWOPTIONS: more icons than in the last tick, heard once */
+    run(world, 1);
+    while (world_next_message(world) != MESSAGE_NONE) {}
+    data->templates.special_ids[19] = INFANTRY;     /* stands in for the Death Hand (0x6cec2b) */
+    building_spawn(world, 0, LIGHT_FACTORY, 12, 8, true, false, true);
+    run(world, 2);
+    int heard = 0, prepping = 0;
+    GameMessage m;
+    while ((m = world_next_message(world)) != MESSAGE_NONE) {
+        heard += m == MESSAGE_NEW_OPTIONS;
+        prepping += m == MESSAGE_DEATH_PREPPING;    /* 0x455328: its icon appeared */
+    }
+    EXPECT(heard == 1 && prepping == 1);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_survivors_walk_out();
     test_death_survivors_gate();
+    test_buildable_set();
     test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();

@@ -118,6 +118,12 @@ typedef struct Side {
     int32_t upgrade_on_hold;      /* +0x26608 */
     int8_t buildable_building[TYPE_COUNT];        /* template index per building type id, -1 none (0x454d70) */
     int8_t buildable_unit[TYPE_COUNT];            /* template index per unit type id, -1 none */
+    uint8_t building_available[MAX_BUILDING_TEMPLATES];  /* +0x24718: set while a yard stands, cleared only without one */
+    int32_t building_icon_count;                  /* +0x260b4 */
+    int32_t unit_icon_count;                      /* +0x261ac */
+    int32_t announced_building_icons;             /* +0x260b8: icon counts NEWOPTIONS compared with last tick */
+    int32_t announced_unit_icons;                 /* +0x261b0 */
+    uint8_t base_top, base_bottom, base_left, base_right;  /* +0x262e8..+0x262eb: the base box of BuildableSet */
     int32_t starport_price[MAX_UNIT_TEMPLATES];   /* +0x24448 */
     int32_t starport_ordered[MAX_UNIT_TEMPLATES]; /* +0x24268 */
     int32_t starport_timer;                       /* price update countdown */
