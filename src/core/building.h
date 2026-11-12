@@ -97,6 +97,14 @@ void building_sell(struct World *world, struct Side *side, GameObject *object);
 /* Capture (0x4565f0): false when refused. */
 bool building_capture(struct World *world, int victim_side, int new_side, uint16_t index);
 
+/* SpawnSurvivors (spec 7.3.5, 0x47fa70): for a template with flag 0x200
+   and a building without 0x2000, sets 0x80000 and adds min(4, cost / 3 /
+   infantry cost) soldiers of the first infantry template. Each stands on
+   a random solid footprint cell and walks to a free drive-on cell next to
+   it (0x47fc70); 20 tries are shared by all the soldiers. Called by the
+   sale and the death countdown. */
+void building_spawn_survivors(struct World *world, struct Side *side, Building *building);
+
 /* 0x4568c0: re-elect the primary building of a kind after a loss. */
 void building_reelect_primary(struct World *world, struct Side *side, int kind);
 

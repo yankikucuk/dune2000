@@ -439,13 +439,51 @@ void building_reelect_primary(World *world, Side *side, int kind)
     }
 }
 
-/* SpawnSurvivors (0x47fa70): min(4, cost / 3 / infantry cost) infantry. */
-/* Survivors (0x47fa70): for real buildings without the no-survivors flag,
-   min(4, cost / 3 / infantry cost) soldiers of the first infantry template
-   (any house), each on a random solid cell free of occupants; one draw of
-   rand & 15 picks the column (& 3) and row (>> 2), with 20 attempts shared
-   by all the soldiers. */
-static void spawn_survivors(World *world, Side *side, Building *building)
+/* 0x47fc70: the cell a survivor walks to. The cells round (x, y) are
+   scanned row by row, rows max(y - 1, 0) .. min(y + 2, height - 1) - 1 and
+   columns max(x - 1, 0) .. min(x + 2, width - 1) - 1 (so the map's last
+   row and column are never chosen). Every free (no 0x3f8) drive-on cell is
+   written back and then kept when rand & 1 is 1, ending the scan; past the
+   scan the last candidate stands. False when no candidate changed (x, y). */
+static bool survivor_destination(World *world, int *x, int *y)
+{
+    int start_x = *x, start_y = *y;
+    int first_row = start_y - 1 > 0 ? start_y - 1 : 0;
+    int end_row = start_y + 2 < world->map.height - 1 ? start_y + 2 : world->map.height - 1;
+    int first_column = start_x - 1 > 0 ? start_x - 1 : 0;
+    int end_column = start_x + 2 < world->map.width - 1 ? start_x + 2 : world->map.width - 1;
+    for (int row = first_row; row < end_row; row++) {
+        for (int column = first_column; column < end_column; column++) {
+            uint32_t flags = map_cell(&world->map, column, row)->flags;
+            if ((flags & OCCUPANCY_MASK) || !(flags & CELL_DRIVE_ON)) continue;
+            *x = column;
+            *y = row;
+            if (rng_next(&world->rng) & 1) return true;
+        }
+    }
+    return *x != start_x || *y != start_y;
+}
+
+/* One try of SpawnSurvivors (0x47fb7e .. 0x47fc0d): rand & 15 picks a
+   footprint cell (column & 3, row >> 2) and 0x47fc70 a free drive-on
+   neighbour for it, drawing its own rand values. The try succeeds on a
+   solid cell (template +0x54 bit) with such a neighbour and no unit on the
+   cell itself (0x3e8). */
+static bool survivor_try(World *world, const Building *building, int *x, int *y, int *exit_x, int *exit_y)
+{
+    const BuildingTemplate *template = template_of(world, building);
+    int pick = rng_next(&world->rng) & 15;
+    *x = (building_tile_x(building) + (pick & 3)) & 0xff;
+    *y = (building_tile_y(world, building) + (pick >> 2)) & 0xff;
+    *exit_x = *x;
+    *exit_y = *y;
+    bool has_exit = survivor_destination(world, exit_x, exit_y);
+    if (!((template->solid_mask >> pick) & 1u) || !has_exit) return false;
+    /* the map test only guards the port's cell read; a solid cell lies on the map */
+    return map_contains(&world->map, *x, *y) && !(map_cell(&world->map, *x, *y)->flags & 0x3e8u);
+}
+
+void building_spawn_survivors(World *world, Side *side, Building *building)
 {
     const Templates *templates = &world->data->templates;
     const BuildingTemplate *template = template_of(world, building);
@@ -460,18 +498,18 @@ static void spawn_survivors(World *world, Side *side, Building *building)
     if (soldier_cost <= 0) return;
     int count = production_building_cost(world, side, building->template_index, 0) / 3 / soldier_cost;
     if (count > 4) count = 4;
+    /* the 20 tries are shared by all the soldiers; once they are used up,
+       every remaining soldier still makes one try (with its rand draws)
+       and is not added, and neither is a soldier found on the 20th try */
     int attempts = 0;
     for (int n = 0; n < count; n++) {
-        while (attempts < 20) {
-            uint32_t pick = rng_next(&world->rng) & 15;
-            int column = (int)(pick & 3), row = (int)(pick >> 2);
-            int cx = building->origin_x + column, cy = building->origin_y + row;
+        int x, y, exit_x, exit_y;
+        bool found;
+        do {
+            found = survivor_try(world, building, &x, &y, &exit_x, &exit_y);
             attempts++;
-            if (!footprint_bit(template->solid_mask, column, row) || !map_contains(&world->map, cx, cy)) continue;
-            if (map_cell(&world->map, cx, cy)->flags & 0x3e8u) continue;
-            unit_spawn(world, side->index, infantry, cx, cy, cx, cy, 0, 0);
-            break;
-        }
+        } while (!found && attempts < 20);
+        if (attempts < 20) unit_spawn(world, side->index, infantry, x, y, exit_x, exit_y, 0, 0);
     }
 }
 
@@ -663,10 +701,14 @@ static void state_dying(World *world, Side *side, GameObject *object, bool *aliv
         building->death_countdown--;
         return;
     }
-    if (building->death_countdown == SURVIVOR_COUNTDOWN && !(building->flags & (BUILDING_NO_SURVIVORS | BUILDING_SURVIVORS_SPAWNED))
-        && (building->flags & BUILDING_REAL)) {
-        building->flags |= BUILDING_SURVIVORS_SPAWNED;
-        spawn_survivors(world, side, building);
+    /* 0x483f96: at countdown 25 unless removed silently (0x10000);
+       SpawnSurvivors makes its own template 0x200 and 0x2000 tests. The
+       original does not test 0x80000 here, so a building destroyed during
+       its sale gets a second batch; the port keeps that test (recorded in
+       docs/KNOWN-DIFFERENCES.md, awaiting decision). */
+    if (building->death_countdown == SURVIVOR_COUNTDOWN
+        && !(building->flags & (BUILDING_SILENT_REMOVAL | BUILDING_SURVIVORS_SPAWNED))) {
+        building_spawn_survivors(world, side, building);
     }
     if (building->death_countdown > 0) {
         building->death_countdown--;
@@ -701,7 +743,7 @@ bool building_update(World *world, Side *side, GameObject *object)
         int end = template->kind == BUILDING_KIND_CONSTRUCTION_YARD ? 60 : 1;
         if (building->build_up_counter / 3 == template->buildup_body_frame && !(building->flags & BUILDING_SURVIVOR_TRIGGER)) {
             building->flags |= BUILDING_SURVIVOR_TRIGGER;
-            if (building->flags & BUILDING_REAL) spawn_survivors(world, side, building);
+            if (building->flags & BUILDING_REAL) building_spawn_survivors(world, side, building);
         }
         if (building->build_up_counter == end) {
             building->state = BUILDING_STATE_DYING;

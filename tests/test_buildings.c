@@ -424,8 +424,97 @@ static void test_skirt(void)
     free(data);
 }
 
+/* SpawnSurvivors (0x47fa70): every survivor stands on a solid footprint
+   cell and walks to a free drive-on cell next to it (0x47fc70). */
+static void test_survivors_walk_out(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t yard = building_spawn(world, 0, YARD, 4, 4, true, false, true);
+    Building *building = &side_object(side, yard)->as.building;
+    building_spawn_survivors(world, side, building);    /* 2000 / 3 / 50 capped at 4 */
+    EXPECT(building->flags & BUILDING_SURVIVORS_SPAWNED);
+    int survivors = 0;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->template_index != INFANTRY) continue;
+        survivors++;
+        EXPECT(unit->tile_x >= 4 && unit->tile_x <= 6 && unit->tile_y >= 4 && unit->tile_y <= 6);
+        EXPECT(map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_BUILDING);
+        EXPECT(abs(unit->destination_x - unit->tile_x) <= 1 && abs(unit->destination_y - unit->tile_y) <= 1);
+        uint32_t target = map_cell(&world->map, unit->destination_x, unit->destination_y)->flags;
+        EXPECT((target & CELL_DRIVE_ON) && !(target & CELL_BUILDING));
+        EXPECT(unit->state == UNIT_STATE_MOVE_TO_TILE);
+    }
+    EXPECT(survivors >= 1 && survivors <= 4);
+    free(world);
+    free(data);
+}
+
+/* The survivor loop's rand draws: one rand & 15 per try plus one rand & 1
+   for each free drive-on candidate 0x47fc70 meets until one is kept; the
+   20 tries are shared, and every soldier after they run out still makes
+   one try. Only cell (3, 4) is drive-on, so a try finds a destination only
+   from (4, 4) or (4, 5), the picks 0 and 4. */
+static void test_survivor_rand_draws(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t yard = building_spawn(world, 0, YARD, 4, 4, true, false, true);
+    Building *building = &side_object(side, yard)->as.building;
+    for (int i = 0; i < 24 * 24; i++) world->map.cells[i].flags &= ~(uint32_t)CELL_DRIVE_ON;
+    map_cell(&world->map, 3, 4)->flags |= CELL_DRIVE_ON;
+    /* expected run, worked out from the rules above */
+    Rng model = world->rng;
+    bool taken[2] = {false, false};    /* (4, 4) and (4, 5) */
+    int expected_x[4], expected_y[4], expected_count = 0, attempts = 0;
+    for (int n = 0; n < 4; n++) {
+        bool found = false;
+        int x = 0, y = 0;
+        do {
+            int pick = rng_next(&model) & 15;
+            x = 4 + (pick & 3);
+            y = 4 + (pick >> 2);
+            bool has_exit = x == 4 && (y == 4 || y == 5);
+            if (has_exit) rng_next(&model);
+            attempts++;
+            found = has_exit && !taken[y - 4];
+        } while (!found && attempts < 20);
+        if (attempts < 20) {
+            taken[y - 4] = true;
+            expected_x[expected_count] = x;
+            expected_y[expected_count] = y;
+            expected_count++;
+        }
+    }
+    building_spawn_survivors(world, side, building);
+    EXPECT(world->rng.seed == model.seed);
+    EXPECT(side->lists[OBJECT_UNIT].count == expected_count && expected_count > 0);
+    int n = 0;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next, n++) {
+        const Unit *unit = &side_object(side, i)->as.unit;
+        EXPECT(unit->tile_x == expected_x[n] && unit->tile_y == expected_y[n]);
+        EXPECT(unit->destination_x == 3 && unit->destination_y == 4);
+    }
+    /* with no destination anywhere every try fails: 20 draws for the first
+       soldier and one more for each of the other three */
+    building->flags &= ~(uint32_t)BUILDING_SURVIVORS_SPAWNED;
+    map_cell(&world->map, 3, 4)->flags &= ~(uint32_t)CELL_DRIVE_ON;
+    model = world->rng;
+    for (int draw = 0; draw < 23; draw++) rng_next(&model);
+    int before = side->lists[OBJECT_UNIT].count;
+    building_spawn_survivors(world, side, building);
+    EXPECT(world->rng.seed == model.seed && side->lists[OBJECT_UNIT].count == before);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_survivors_walk_out();
+    test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();
     test_production_and_power();
