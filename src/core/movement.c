@@ -1,4 +1,5 @@
 #include "core/movement.h"
+#include "core/route_finder.h"
 #include "core/building.h"
 #include "core/combat.h"
 #include "core/specials.h"
@@ -346,365 +347,93 @@ bool find_free_neighbour(World *world, const GameObject *object, int side, int *
     return find_free_neighbour_in_mode(world, object, side, ROUTE_STRICT, out_x, out_y);
 }
 
-/* ---- FindPath (0x447030): line walk with left / right edge following ---- */
+/* ---- GetNextSquare (0x47b9d0, spec 10.5) ----
 
-typedef struct Walker {
-    int x[PATH_MAX_NODES];
-    int y[PATH_MAX_NODES];
-    int count;
-} Walker;
+   The original's third argument is the unit's record index (UpdateUnit
+   0x4408b5 passes +0x8c down through MoveUnit); it only spreads the
+   waits of a crowd, so units blocked together do not re-plan on the
+   same tick. */
 
-static int chebyshev(int ax, int ay, int bx, int by)
+/* The route is stored top-down: waypoint i (1-based) at +0x5b + i, the
+   next tile at the top. */
+static void top_waypoint(const Unit *unit, int *x, int *y)
 {
-    int dx = abs(ax - bx);
-    int dy = abs(ay - by);
-    return dx > dy ? dx : dy;
+    *x = unit->waypoint_x[unit->waypoint_count - 1];
+    *y = unit->waypoint_y[unit->waypoint_count - 1];
 }
 
-/* GetBestAngle (0x446620): dominant axis, diagonals on ties. */
-static int best_angle(int x, int y, int tx, int ty)
+/* Copy nodes path[first] .. into the route, the first one on top, at
+   most twelve: min(length - 1, 12) computed without sign, so a length of
+   0 stores twelve stale nodes of the static list, as in the original. */
+static void store_waypoints(Unit *unit, const PathNode *path, uint32_t first, uint32_t length)
 {
-    int dx = tx - x;
-    int dy = ty - y;
-    if (dx == 0 && dy == 0) return 0;
-    if (abs(dx) == abs(dy)) {
-        if (dx > 0) return dy < 0 ? 4 : 12;
-        return dy < 0 ? 28 : 20;
-    }
-    if (abs(dx) > abs(dy)) return dx > 0 ? 8 : 24;
-    return dy > 0 ? 16 : 0;
-}
-
-/* Bresenham step towards the target (0x448360, 8-connected). */
-typedef struct LineWalk {
-    int x, y, tx, ty;
-    int dx, dy, sx, sy, error;
-} LineWalk;
-
-static void line_start(LineWalk *line, int x, int y, int tx, int ty)
-{
-    line->x = x;
-    line->y = y;
-    line->tx = tx;
-    line->ty = ty;
-    line->dx = abs(tx - x);
-    line->dy = abs(ty - y);
-    line->sx = tx > x ? 1 : tx < x ? -1 : 0;
-    line->sy = ty > y ? 1 : ty < y ? -1 : 0;
-    line->error = line->dx - line->dy;
-}
-
-static bool line_step(LineWalk *line)
-{
-    if (line->x == line->tx && line->y == line->ty) {
-        return false;
-    }
-    int doubled = 2 * line->error;
-    if (doubled > -line->dy) {
-        line->error -= line->dy;
-        line->x += line->sx;
-    }
-    if (doubled < line->dx) {
-        line->error += line->dx;
-        line->y += line->sy;
-    }
-    return true;
-}
-
-static bool walker_push(Walker *walker, int x, int y)
-{
-    if (walker->count >= PATH_MAX_NODES) {
-        return false;
-    }
-    walker->x[walker->count] = x;
-    walker->y[walker->count] = y;
-    walker->count++;
-    return true;
-}
-
-typedef struct PathSearch {
-    World *world;
-    const GameObject *object;
-    int side;
-    int route_mode;
-    int start_x, start_y;
-} PathSearch;
-
-static bool passable(const PathSearch *search, int x, int y)
-{
-    if (x == search->start_x && y == search->start_y) {
-        return true;
-    }
-    return can_unit_use_square(search->world, x, y, search->object, search->side, search->route_mode);
-}
-
-/* One edge follower (0x4468f0): probes rotate clockwise (direction +1) or
-   counter-clockwise (-1); after a step the probe angle turns back 135
-   degrees towards the wall. Returns 2 when the sub-target was reached,
-   3 with no passable neighbour, 4 when stuck or the list is full. */
-static int follow_edge(const PathSearch *search, Walker *walker, int direction, int angle,
-                       int target_x, int target_y, int max_steps)
-{
-    int x = walker->x[walker->count - 1];
-    int y = walker->y[walker->count - 1];
-    int origin_x = x;
-    int origin_y = y;
-    int near_origin = 0;
-    for (int step = 0; step < max_steps; step++) {
-        bool moved = false;
-        for (int probe = 0; probe < 8; probe++) {
-            int nx, ny;
-            next_square_in_direction(x, y, angle, &nx, &ny);
-            if (passable(search, nx, ny)) {
-                x = nx;
-                y = ny;
-                moved = true;
-                break;
-            }
-            angle = (angle + direction * 4 + 32) % 32;
-        }
-        if (!moved) {
-            return 3;
-        }
-        if (!walker_push(walker, x, y)) {
-            return 4;
-        }
-        if (chebyshev(x, y, target_x, target_y) <= 1) {
-            if (x == target_x && y == target_y) {
-                return 2;
-            }
-            if (!passable(search, target_x, target_y)) {
-                return 4;
-            }
-            walker_push(walker, target_x, target_y);
-            return 2;
-        }
-        if (chebyshev(x, y, origin_x, origin_y) <= 1 && ++near_origin > 8) {
-            return 4;
-        }
-        angle = (angle - direction * 12 + 32) % 32;   /* turn back 135 degrees towards the wall */
-    }
-    return 4;
-}
-
-static void find_path_raw(PathSearch *search, int from_x, int from_y, int to_x, int to_y, PathResult *out)
-{
-    static Walker main_walk;      /* the static node lists of the original (0x6ca468 / 0x6cc3b0) */
-    static Walker follow_a, follow_b;
-    main_walk.count = 0;
-    out->status = 4;
-    out->length = 0;
-    out->remaining = chebyshev(from_x, from_y, to_x, to_y);
-
-    /* Pre-pass (0x446ea0): the exit tile after every obstacle on the line. */
-    int exit_x[64], exit_y[64];
-    int exit_count = 0;
-    {
-        LineWalk line;
-        line_start(&line, from_x, from_y, to_x, to_y);
-        bool inside_obstacle = false;
-        while (line_step(&line)) {
-            bool ok = passable(search, line.x, line.y);
-            if (!ok) {
-                inside_obstacle = true;
-            } else if (inside_obstacle) {
-                inside_obstacle = false;
-                if (exit_count < 64) {
-                    exit_x[exit_count] = line.x;
-                    exit_y[exit_count] = line.y;
-                    exit_count++;
-                }
-            }
-        }
-    }
-
-    int next_exit = 0;
-    int cursor_x = from_x;
-    int cursor_y = from_y;
-    for (int round = 0; round < 64; round++) {
-        LineWalk line;
-        line_start(&line, cursor_x, cursor_y, to_x, to_y);
-        bool blocked = false;
-        int blocked_x = 0, blocked_y = 0;
-        while (line_step(&line)) {
-            if (!passable(search, line.x, line.y)) {
-                blocked = true;
-                blocked_x = line.x;
-                blocked_y = line.y;
-                break;
-            }
-            if (!walker_push(&main_walk, line.x, line.y)) {
-                goto finish_partial;
-            }
-        }
-        if (!blocked) {
-            out->status = 1;
-            out->remaining = 0;
-            break;
-        }
-        if (blocked_x == to_x && blocked_y == to_y) {
-            goto finish_partial;
-        }
-        /* sub-target: the next exit point or the destination */
-        int sub_x = to_x, sub_y = to_y;
-        while (next_exit < exit_count) {
-            int candidate = next_exit++;
-            if (chebyshev(exit_x[candidate], exit_y[candidate], to_x, to_y)
-                < chebyshev(blocked_x, blocked_y, to_x, to_y)) {
-                sub_x = exit_x[candidate];
-                sub_y = exit_y[candidate];
-                break;
-            }
-        }
-        int last_x = main_walk.count > 0 ? main_walk.x[main_walk.count - 1] : cursor_x;
-        int last_y = main_walk.count > 0 ? main_walk.y[main_walk.count - 1] : cursor_y;
-        follow_a.count = 0;
-        follow_b.count = 0;
-        walker_push(&follow_a, last_x, last_y);
-        walker_push(&follow_b, last_x, last_y);
-        int angle = best_angle(last_x, last_y, blocked_x, blocked_y);
-        int status_a = follow_edge(search, &follow_a, 1, angle, sub_x, sub_y, 200);
-        int status_b = follow_edge(search, &follow_b, -1, angle, sub_x, sub_y, 200);
-        const Walker *winner = NULL;
-        if (status_a == 2 && status_b == 2) {
-            winner = follow_a.count <= follow_b.count ? &follow_a : &follow_b;
-        } else if (status_a == 2) {
-            winner = &follow_a;
-        } else if (status_b == 2) {
-            winner = &follow_b;
-        }
-        if (winner == NULL) {
-            goto finish_partial;    /* "Problem with routefind" / "Error with route - full" */
-        }
-        for (int i = 1; i < winner->count; i++) {   /* node 0 repeats the last main node */
-            if (!walker_push(&main_walk, winner->x[i], winner->y[i])) {
-                goto finish_partial;
-            }
-        }
-        cursor_x = sub_x;
-        cursor_y = sub_y;
-        if (cursor_x == to_x && cursor_y == to_y) {
-            out->status = 1;
-            out->remaining = 0;
-            break;
-        }
-    }
-    goto finish;
-
-finish_partial:
-    {
-        /* truncate at the closest approach (0x446dd0) */
-        int best = -1;
-        int best_distance = out->remaining;
-        for (int i = 0; i < main_walk.count; i++) {
-            int distance = chebyshev(main_walk.x[i], main_walk.y[i], to_x, to_y);
-            if (distance < best_distance) {
-                best_distance = distance;
-                best = i;
-            }
-        }
-        main_walk.count = best + 1;
-        out->remaining = best_distance;
-        out->status = main_walk.count == 0 ? 3 : 4;
-    }
-finish:
-    out->length = main_walk.count;
-    memcpy(out->x, main_walk.x, sizeof(int) * (size_t)main_walk.count);
-    memcpy(out->y, main_walk.y, sizeof(int) * (size_t)main_walk.count);
-}
-
-static bool adjacent(int ax, int ay, int bx, int by)
-{
-    return chebyshev(ax, ay, bx, by) <= 1;
-}
-
-/* The clean-up pass 0x448200 over the first 12 nodes. */
-static void clean_path(PathSearch *search, int from_x, int from_y, PathResult *path)
-{
-    bool changed = true;
-    while (changed && path->length > 0) {
-        changed = false;
-        int limit = path->length < ROUTE_MAX_WAYPOINTS ? path->length : ROUTE_MAX_WAYPOINTS;
-        /* 0x447eb0: remove the first loop */
-        for (int i = 0; i < limit && !changed; i++) {
-            for (int j = i + 1; j < limit; j++) {
-                if (path->x[i] == path->x[j] && path->y[i] == path->y[j]) {
-                    memmove(&path->x[i], &path->x[j], sizeof(int) * (size_t)(path->length - j));
-                    memmove(&path->y[i], &path->y[j], sizeof(int) * (size_t)(path->length - j));
-                    path->length -= j - i;
-                    changed = true;
-                    break;
-                }
-            }
-        }
-        if (changed) continue;
-        /* 0x447f50: node 0 is redundant when node 1 touches the unit */
-        if (path->length > 1 && adjacent(from_x, from_y, path->x[1], path->y[1])) {
-            memmove(&path->x[0], &path->x[1], sizeof(int) * (size_t)(path->length - 1));
-            memmove(&path->y[0], &path->y[1], sizeof(int) * (size_t)(path->length - 1));
-            path->length--;
-            changed = true;
-            continue;
-        }
-        for (int i = 1; i + 1 < limit; i++) {
-            if (adjacent(path->x[i - 1], path->y[i - 1], path->x[i + 1], path->y[i + 1])) {
-                memmove(&path->x[i], &path->x[i + 1], sizeof(int) * (size_t)(path->length - i - 1));
-                memmove(&path->y[i], &path->y[i + 1], sizeof(int) * (size_t)(path->length - i - 1));
-                path->length--;
-                changed = true;
-                break;
-            }
-        }
-        if (changed) continue;
-        /* 0x448040: straighten a two-tile dogleg when the corner tile is free */
-        for (int i = 1; i + 1 < limit; i++) {
-            int ax = path->x[i - 1], ay = path->y[i - 1];
-            int cx = path->x[i + 1], cy = path->y[i + 1];
-            if (abs(ax - cx) == 2 && abs(ay - cy) == 2) {
-                int mid_x = (ax + cx) / 2, mid_y = (ay + cy) / 2;
-                if ((path->x[i] != mid_x || path->y[i] != mid_y)
-                    && can_unit_use_square(search->world, mid_x, mid_y, search->object, search->side, ROUTE_STRICT)) {
-                    path->x[i] = mid_x;
-                    path->y[i] = mid_y;
-                    changed = true;
-                    break;
-                }
-            }
-        }
-    }
-}
-
-void find_path(World *world, const GameObject *object, int side, int from_x, int from_y, int to_x, int to_y,
-               int route_mode, PathResult *out)
-{
-    PathSearch search = {world, object, side, route_mode, from_x, from_y};
-    find_path_raw(&search, from_x, from_y, to_x, to_y, out);
-    clean_path(&search, from_x, from_y, out);
-}
-
-/* ---- GetNextSquare (0x47b9d0) ---- */
-
-static void store_route(Unit *unit, const PathResult *path, int first_node, int budget)
-{
-    int count = path->length - first_node;
-    if (count > ROUTE_MAX_WAYPOINTS) {
-        count = ROUTE_MAX_WAYPOINTS;
-    }
-    if (count < 0) {
-        count = 0;
-    }
-    /* waypoint i (1-based, counted down) holds node first_node + count - i */
-    for (int i = 1; i <= count; i++) {
-        unit->waypoint_x[i - 1] = (uint8_t)path->x[first_node + count - i];
-        unit->waypoint_y[i - 1] = (uint8_t)path->y[first_node + count - i];
-    }
+    uint32_t count = length - 1u;
+    if (count >= ROUTE_MAX_WAYPOINTS) count = ROUTE_MAX_WAYPOINTS;
     unit->waypoint_count = (uint8_t)count;
-    unit->route_budget = (uint8_t)(budget > 255 ? 255 : budget);
+    for (uint32_t i = 0; i < count; i++) {
+        unit->waypoint_x[count - 1 - i] = (uint8_t)path[first + i].x;
+        unit->waypoint_y[count - 1 - i] = (uint8_t)path[first + i].y;
+    }
 }
 
-static void drop_route(Unit *unit)
+/* 0x47bbfe / 0x47be12: a re-planned route replaces the stored one from
+   its node 0, so its last node (the destination) is left for the next
+   search; mode 0, budget = node count. */
+static void store_replanned_route(Unit *unit, const PathNode *path, uint32_t length)
 {
-    unit->waypoint_count = 0;
+    unit->route_mode = 0;
+    unit->route_budget = (uint16_t)length;
+    store_waypoints(unit, path, 0, length);
+}
+
+/* FindPath in route mode 0 followed by the clean-up pass, as both
+   re-plans of a blocked route do (0x47bba9, 0x47bdc1). The clean-up runs
+   only after a complete search. */
+static PathNode *replan_strict(World *world, const GameObject *object, int side, uint8_t *status, uint32_t *length)
+{
+    const Unit *unit = &object->as.unit;
+    uint32_t remaining = 0;
+    PathNode *path = route_find_path(world, unit->tile_x, unit->tile_y, unit->destination_x, unit->destination_y,
+                                     object, side, status, &remaining, length, ROUTE_STRICT);
+    if (*status != PATH_COMPLETE) return path;
+    return route_clean_path(world, unit->tile_x, unit->tile_y, object, side, path, length, ROUTE_STRICT);
+}
+
+/* 0x47bb75..0x47bcb3: the next waypoint is held by an occupant the route
+   mode tolerates. Unless the unit waits or attacks a tile on its route, a
+   strict re-plan shorter than the budget + 10 replaces the route; a
+   longer one costs a blocked unit 10 of its budget (or the route, below
+   10). A failed re-plan raises the mode of a unit already blocked, or in
+   mode 2 and more gives up the destination (outside state 13); a unit
+   not blocked before waits 0x320 + (index & 0x3f) ticks. */
+static void replan_around_occupant(World *world, GameObject *object, int side)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->route_wait != 0 || unit->state == STATE_ATTACK_TILE_ON_ROUTE) return;
+    uint8_t status;
+    uint32_t length;
+    PathNode *path = replan_strict(world, object, side, &status, &length);
+    if (status == PATH_COMPLETE) {
+        if (length < (uint32_t)unit->route_budget + 10u) {
+            store_replanned_route(unit, path, length);
+        } else if (unit->route_blocked) {
+            if (unit->route_budget >= 10) unit->route_budget -= 10;
+            else unit->waypoint_count = 0;
+        }
+        return;
+    }
+    if (!unit->route_blocked) {
+        unit->route_wait = (uint16_t)(0x320 + (object->index & 0x3f));
+    } else if (unit->route_mode < ROUTE_ATTACK_MOVE) {
+        unit->route_mode++;
+    } else if (unit->state != STATE_RETURN_TO_REFINERY) {
+        unit->waypoint_count = 0;
+        unit->route_mode = 0;
+        unit->destination_x = unit->tile_x;
+        unit->destination_y = unit->tile_y;
+    } else {
+        unit->route_mode = 0;
+    }
 }
 
 /* GetNextSquare 0x47bd0a..0x47bd62 (spec 10.5): a hostile occupant blocks
@@ -725,154 +454,197 @@ static void attack_blocker_on_route(World *world, GameObject *object, int x, int
     unit_set_state(world, object, STATE_ATTACK_TILE_ON_ROUTE);
 }
 
-void get_next_square(World *world, Side *side, GameObject *object, int random_word)
+/* 0x47bb75..0x47bd92: the occupant of the next waypoint is tolerated by
+   the unit's route mode. After the re-plan, in mode 2 and above a hostile
+   occupant is attacked and any other one asked to scatter
+   (ScatterUnitsOnTile 0x47fdc0 over the unit's own side); the unit then
+   waits 0x50 + (index & 0xf) ticks unless already waiting. */
+static void wait_for_occupant(World *world, Side *side, GameObject *object, int x, int y)
 {
     Unit *unit = &object->as.unit;
-    static PathResult path;
-    if (unit->route_wait > 0) {
-        unit->route_wait--;
+    replan_around_occupant(world, object, side->index);
+    uint32_t flags = cell_at(world, x, y)->flags;
+    if (unit->route_mode >= ROUTE_ATTACK_MOVE && (flags & OCCUPANCY_MASK)) {
+        int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
+        if (world->diplomacy[side->index][occupant] == 1) {
+            attack_blocker_on_route(world, object, x, y);
+        } else {
+            unit_scatter_on_tile(world, side, object, x, y);
+        }
     }
+    if (unit->route_wait == 0) unit->route_wait = (uint16_t)(0x50 + (object->index & 0xf));
+    unit->route_blocked = 1;
+}
+
+/* 0x47bd97..0x47be8a: the next waypoint is impassable even under the
+   route mode. Only in mode 0 a strict re-plan is tried: shorter than the
+   budget + 10 it replaces the route, longer it keeps the old route and
+   sets mode 1; a failed search or any other mode empties the route. */
+static void replan_around_obstacle(World *world, GameObject *object, int side)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->route_mode != 0) {
+        unit->waypoint_count = 0;
+        return;
+    }
+    uint8_t status;
+    uint32_t length;
+    PathNode *path = replan_strict(world, object, side, &status, &length);
+    if (status != PATH_COMPLETE) {
+        unit->waypoint_count = 0;
+    } else if (length < (uint32_t)unit->route_budget + 10u) {
+        store_replanned_route(unit, path, length);
+    } else {
+        unit->route_mode = 1;
+    }
+}
+
+/* 0x47bac3..0x47bedd: the route holds waypoints. A free top waypoint is
+   taken (budget - 1, wait cleared; a unit blocked before is no longer
+   blocked and leaves modes 2 and 3). Otherwise the unit stays where it is
+   and handles the occupant or the obstacle. */
+static void follow_stored_route(World *world, Side *side, GameObject *object, int *next_x, int *next_y)
+{
+    Unit *unit = &object->as.unit;
+    int x, y;
+    top_waypoint(unit, &x, &y);
+    if (can_unit_use_square(world, x, y, object, side->index, ROUTE_STRICT)) {
+        unit->waypoint_count--;
+        unit->route_wait = 0;
+        if (unit->route_budget > 0) unit->route_budget--;
+        if (unit->route_blocked) {
+            unit->route_blocked = 0;
+            if (unit->route_mode != 1) unit->route_mode = 0;
+        }
+        *next_x = x;
+        *next_y = y;
+        return;
+    }
+    if (can_unit_use_square(world, x, y, object, side->index, unit->route_mode)) {
+        wait_for_occupant(world, side, object, x, y);
+    } else {
+        replan_around_obstacle(world, object, side->index);
+    }
+}
+
+/* 0x47bf5c..0x47bfc3: a search found no node at all. The failures are
+   counted in the route mode itself (which the next search then uses);
+   past mode 3 (mode 3 already for unarmed templates) the destination is
+   given up and the unit waits 0x50 + (index & 0xf) ticks. */
+static void count_failed_search(World *world, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    unit->route_mode++;
+    unit->route_wait = (uint16_t)(8 + (object->index & 7));
+    bool unarmed = template_of(world, unit)->primary_weapon == 0xff;
+    if (unit->route_mode > ROUTE_GIVE_UP || (unit->route_mode == ROUTE_GIVE_UP && unarmed)) {
+        unit->waypoint_count = 0;
+        unit->route_mode = 0;
+        unit->destination_x = unit->tile_x;
+        unit->destination_y = unit->tile_y;
+        unit->route_wait = (uint16_t)(0x50 + (object->index & 0xf));
+    }
+}
+
+/* 0x47bee2..0x47c11d: the route is empty. Unless the unit waits, FindPath
+   runs in the unit's route mode followed by the clean-up pass; node 0 is
+   the next tile and the following nodes (at most 12) become the route,
+   the budget the node count. Partial routes are used like complete ones.
+   A node 0 the unit may not enter now becomes the top waypoint instead
+   (the original steps its node pointer back by one, 0x47bfec) and the
+   unit stays on its tile. */
+static void plan_route(World *world, Side *side, GameObject *object, int *next_x, int *next_y)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->route_wait != 0) return;
+    uint8_t status;
+    uint32_t remaining = 0, length;
+    PathNode *path = route_find_path(world, unit->tile_x, unit->tile_y, unit->destination_x, unit->destination_y,
+                                     object, side->index, &status, &remaining, &length, unit->route_mode);
+    path = route_clean_path(world, unit->tile_x, unit->tile_y, object, side->index, path, &length, unit->route_mode);
+    uint32_t first = 1;
+    *next_x = path[0].x;
+    *next_y = path[0].y;
+    if (status != PATH_COMPLETE && length == 0) {
+        *next_x = unit->tile_x;
+        *next_y = unit->tile_y;
+        count_failed_search(world, object);
+    } else if (length != 0 && !can_unit_use_square(world, path[0].x, path[0].y, object, side->index, ROUTE_STRICT)) {
+        *next_x = unit->tile_x;
+        *next_y = unit->tile_y;
+        length++;
+        first = 0;
+    }
+    unit->route_budget = (uint16_t)length;
+    if (length != 0) store_waypoints(unit, path, first, length);
+}
+
+void get_next_square(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->route_wait != 0) unit->route_wait--;
     if (unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) {
         unit->waypoint_count = 0;
         unit->route_mode = 0;
-        unit->next_tile_x = unit->tile_x;
-        unit->next_tile_y = unit->tile_y;
         return;
     }
+    /* 0x47ba6b: in mode 2 or 3 a travelling unit within two tiles of its
+       destination is close enough and stops there */
     if (unit->route_mode >= ROUTE_ATTACK_MOVE && unit->state == STATE_TRAVEL
-        && chebyshev(unit->tile_x, unit->tile_y, unit->destination_x, unit->destination_y) <= 2) {
-        drop_route(unit);
+        && abs(unit->destination_x - unit->tile_x) <= 2 && abs(unit->destination_y - unit->tile_y) <= 2) {
+        unit->waypoint_count = 0;
+        unit->route_mode = 0;
         unit->destination_x = unit->tile_x;
         unit->destination_y = unit->tile_y;
-        unit->next_tile_x = unit->tile_x;
-        unit->next_tile_y = unit->tile_y;
         return;
     }
-    if (unit->waypoint_count > 0) {
-        int top = unit->waypoint_count - 1;
-        int nx = unit->waypoint_x[top];
-        int ny = unit->waypoint_y[top];
-        if (can_unit_use_square(world, nx, ny, object, side->index, ROUTE_STRICT)) {
-            unit->waypoint_count--;
-            unit->route_wait = 0;
-            if (unit->route_budget > 0) unit->route_budget--;
-            unit->route_blocked = 0;
-            if (unit->route_mode != 1) unit->route_mode = 0;
-            unit->next_tile_x = (uint8_t)nx;
-            unit->next_tile_y = (uint8_t)ny;
-            return;
-        }
-        bool tolerated = can_unit_use_square(world, nx, ny, object, side->index, unit->route_mode);
-        if (tolerated) {
-            if (unit->route_wait == 0 && unit->state != STATE_ATTACK_TILE_ON_ROUTE) {
-                find_path(world, object, side->index, unit->tile_x, unit->tile_y,
-                          unit->destination_x, unit->destination_y, 0, &path);
-                if (path.status == 1 && path.length > 0 && path.length < unit->route_budget + 10) {
-                    store_route(unit, &path, 0, path.length);
-                } else if (path.status == 1 && unit->route_blocked) {
-                    if (unit->route_budget >= 10) unit->route_budget -= 10;
-                } else if (path.status != 1) {
-                    unit->route_mode++;
-                    if (unit->route_mode >= ROUTE_ATTACK_MOVE && unit->state != STATE_RETURN_TO_REFINERY) {
-                        drop_route(unit);
-                    }
-                    if (!unit->route_blocked) {
-                        unit->route_wait = (uint8_t)(0x50 + (random_word & 0xf));
-                    }
-                }
-            }
-            const MapCell *cell = cell_at(world, nx, ny);
-            if (unit->route_mode >= ROUTE_ATTACK_MOVE && (cell->flags & OCCUPANCY_MASK)) {
-                int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
-                if (world->diplomacy[side->index][occupant] == 1) {
-                    attack_blocker_on_route(world, object, nx, ny);
-                } else {
-                    unit_scatter_on_tile(world, side, object, nx, ny);
-                }
-            }
-            if (unit->route_wait == 0) {
-                unit->route_wait = (uint8_t)(0x50 + (random_word & 0xf));
-            }
-            unit->route_blocked = 1;
-        } else {
-            if (unit->route_mode == 0) {
-                find_path(world, object, side->index, unit->tile_x, unit->tile_y,
-                          unit->destination_x, unit->destination_y, 0, &path);
-                if (path.status == 1 && path.length > 0 && path.length < unit->route_budget + 10) {
-                    store_route(unit, &path, 0, path.length);
-                } else {
-                    unit->route_mode = 1;
-                    drop_route(unit);
-                }
-            } else {
-                drop_route(unit);
-            }
-        }
-        unit->next_tile_x = unit->tile_x;
-        unit->next_tile_y = unit->tile_y;
-        return;
-    }
-    /* route empty */
-    if (unit->route_wait > 0) {
-        unit->next_tile_x = unit->tile_x;
-        unit->next_tile_y = unit->tile_y;
-        return;
-    }
-    find_path(world, object, side->index, unit->tile_x, unit->tile_y, unit->destination_x, unit->destination_y,
-              unit->route_mode, &path);
-    if (path.length == 0) {
-        unit->route_mode++;
-        unit->route_wait = (uint8_t)(8 + (random_word & 7));
-        unit->route_blocked++;
-        int give_up = template_of(world, unit)->primary_weapon == 0xff ? 3 : 4;
-        if (unit->route_blocked >= give_up) {
-            unit->route_blocked = 0;
-            unit->route_mode = 0;
-            unit->destination_x = unit->tile_x;
-            unit->destination_y = unit->tile_y;
-            unit->route_wait = (uint8_t)(0x50 + (random_word & 0xf));
-        }
-        unit->next_tile_x = unit->tile_x;
-        unit->next_tile_y = unit->tile_y;
-        return;
-    }
-    if (can_unit_use_square(world, path.x[0], path.y[0], object, side->index, ROUTE_STRICT)) {
-        unit->next_tile_x = (uint8_t)path.x[0];
-        unit->next_tile_y = (uint8_t)path.y[0];
-        store_route(unit, &path, 1, path.length);
+    int next_x = unit->tile_x, next_y = unit->tile_y;
+    if (unit->waypoint_count != 0) {
+        follow_stored_route(world, side, object, &next_x, &next_y);
     } else {
-        unit->next_tile_x = unit->tile_x;
-        unit->next_tile_y = unit->tile_y;
-        store_route(unit, &path, 0, path.length);
+        plan_route(world, side, object, &next_x, &next_y);
     }
+    unit->next_tile_x = (uint8_t)next_x;
+    unit->next_tile_y = (uint8_t)next_y;
 }
 
 /* ---- speed ---- */
 
-int32_t unit_step_speed(const World *world, const Unit *unit, bool scale_for_damage)
+/* GetSpeed (0x487610): the template speed (+0x08) times 1.1 on a road
+   cell (bit 11), otherwise times the SPEED.BIN factor of the cell's
+   terrain type (bits 29..31) and the template's movement class (+0xa9),
+   truncated. */
+static int32_t terrain_speed(const World *world, const Unit *unit)
 {
     const UnitTemplate *template = template_of(world, unit);
     const MapCell *cell = map_cell((Map *)&world->map, unit->tile_x, unit->tile_y);
-    double speed;
     if (cell->flags & CELL_CONCRETE) {
-        speed = (double)template->speed * 1.1;
-    } else {
-        unsigned terrain = cell->flags >> CELL_SPEED_TYPE_SHIFT;
-        unsigned class = template->movement_class < 4 ? template->movement_class : 0;
-        speed = (double)template->speed * world->data->speed.factor[terrain][class];
+        return (int32_t)((double)template->speed * 1.1);
     }
-    if (scale_for_damage && template->infantry == 0) {
-        if (unit->hit_points < template->hit_points / 3) {
-            speed *= 0.85;
-        } else if (unit->hit_points < template->hit_points / 2) {
-            speed *= 0.66;
-        }
+    unsigned terrain = cell->flags >> CELL_SPEED_TYPE_SHIFT;
+    /* the original only warns about a class of 4 or more and reads past
+       the row; the port uses class 0 then (no template has one) */
+    unsigned class = template->movement_class < 4 ? template->movement_class : 0;
+    return (int32_t)((double)template->speed * (double)world->data->speed.factor[terrain][class]);
+}
+
+int32_t unit_step_speed(const World *world, const Unit *unit, bool scale_for_damage)
+{
+    const UnitTemplate *template = template_of(world, unit);
+    int32_t speed = terrain_speed(world, unit);
+    if (!scale_for_damage) return speed;
+    if (template->infantry) {
+        /* 0x47c9a9: crawling infantry (animation 5) at half speed */
+        return unit->animation_id == 5 ? (int32_t)((uint32_t)speed >> 1) : speed;
     }
-    int32_t step = (int32_t)speed;       /* template speed is already 16.16 pixels per tick (65536 = 1 px) */
-    if (scale_for_damage && template->infantry != 0 && unit->animation_id == 5) {
-        step /= 2;                       /* crawling infantry */
-    }
-    return step;
+    /* 0x47c9cb: damaged vehicles, compared as hit points * 3 and * 2
+       against the template's (unsigned), scaled by the floats 0.85
+       (0x4d4088) and 0.66 (0x4d408c) */
+    uint32_t hit_points = (uint32_t)unit->hit_points;
+    uint32_t full = (uint32_t)template->hit_points;
+    if (hit_points * 3u < full) return (int32_t)((double)speed * (double)0.85f);
+    if (hit_points * 2u < full) return (int32_t)((double)speed * (double)0.66f);
+    return speed;
 }
 
 /* ---- cell occupancy ---- */
@@ -947,7 +719,7 @@ void unit_release_cells(World *world, GameObject *object, int side)
     }
 }
 
-/* Reserve the next tile (MoveUnit step 3 / MoveUnitSimple step 2, 3). */
+/* Reserve the next tile for MoveUnitSimple with blockTo (0x47d96b..0x47dc24). */
 static void reserve_next_tile(World *world, Side *side, Unit *unit, const UnitTemplate *template, int32_t step)
 {
     MapCell *cell = cell_at(world, unit->next_tile_x, unit->next_tile_y);
@@ -980,13 +752,11 @@ static void reserve_next_tile(World *world, Side *side, Unit *unit, const UnitTe
     unit->flags |= UNIT_BLOCK_TO_MARKED;
 }
 
-/* Advance along the current step; hands the tile over at the half step. */
-/* One tick of a tile step. MoveUnit hands the tile over only once the next
-   cell has been marked for the unit (flag bit 28); MoveUnitSimple
-   (0x47dd62..0x47de66, `simple`) hands it over unconditionally mid-step and
-   clears the half-way mark, so a unit walking into a building (state 23,
-   no blockTo) still arrives on the building cell. */
-static void advance_step(World *world, Side *side, GameObject *object, int32_t step, bool unblock_from, bool simple)
+/* One tick of a MoveUnitSimple step (0x47dc91..0x47de66): the unit hands
+   the tile over unconditionally mid-step and clears the half-way mark,
+   so a unit walking into a building (state 23, no blockTo) still arrives
+   on the building cell. MoveUnit has its own tick (movement_tick). */
+static void advance_step(World *world, GameObject *object, int32_t step, bool unblock_from)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
@@ -1000,8 +770,8 @@ static void advance_step(World *world, Side *side, GameObject *object, int32_t s
     }
     bool handed_over = unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y;
     if (unit->steps_left < unit->half_step || unit->steps_left == 0) {
-        if (simple) unit->half_step = 0;
-        if (simple ? !handed_over : (unit->flags & UNIT_BLOCK_TO_MARKED) != 0) {
+        unit->half_step = 0;
+        if (!handed_over) {
             if (unblock_from) {
                 release_cell(world, unit, template, unit->tile_x, unit->tile_y, unit->slot_current);
             }
@@ -1009,9 +779,6 @@ static void advance_step(World *world, Side *side, GameObject *object, int32_t s
             unit->tile_x = unit->next_tile_x;
             unit->tile_y = unit->next_tile_y;
             unit->flags &= ~(uint32_t)UNIT_BLOCK_TO_MARKED;
-            if (cell_at(world, unit->tile_x, unit->tile_y)->flags & CELL_SPECIAL) {
-                specials_enter_cell(world, side->index, object->index, unit->tile_x, unit->tile_y);
-            }
         }
         if (unit->steps_left == 0) {
             unit->x = unit->step_x;
@@ -1020,82 +787,210 @@ static void advance_step(World *world, Side *side, GameObject *object, int32_t s
     }
 }
 
-bool move_unit(World *world, Side *side, GameObject *object, int random_word)
+/* ---- MoveUnit (0x47c580, spec 10.3 / 10.5) ---- */
+
+/* The infantry slot of the next cell (0x47c88f): the current slot when
+   free there, else the highest free one. The original keeps shifting its
+   mask into the vehicle and building bits when no slot is free ("Can't
+   find a free slot for a soldier") and indexes its offset table with the
+   resulting negative slot; the port takes slot 0 instead. */
+static int slot_in_next_cell(uint32_t cell_flags, int current_slot)
+{
+    uint32_t busy = cell_flags & OCCUPANCY_MASK;
+    if ((busy & (0x20u << current_slot)) == 0) return current_slot;
+    unsigned mask = free_infantry_slot_mask(busy);
+    return mask != 0 ? slot_of_mask(mask) : 0;
+}
+
+/* 0x47c87b..0x47cf42: reserve the next tile (blockTo): flag bit 28, the
+   step destination (tile centre, or the infantry slot's spot), the speed
+   of this tile and the step count, then the cell's occupant bits. The
+   count is truncated to a byte as in the original. */
+static void reserve_step(World *world, Side *side, Unit *unit, const UnitTemplate *template)
+{
+    MapCell *cell = cell_at(world, unit->next_tile_x, unit->next_tile_y);
+    unit->flags |= UNIT_BLOCK_TO_MARKED;
+    int dest_x, dest_y;
+    if (template->infantry) {
+        unit->slot_next = (uint8_t)slot_in_next_cell(cell->flags, unit->slot_current);
+        dest_x = unit->next_tile_x * TILE_PIXELS + SLOT_OFFSET_X[unit->slot_next];
+        dest_y = unit->next_tile_y * TILE_PIXELS + SLOT_OFFSET_Y[unit->slot_next];
+    } else {
+        dest_x = unit->next_tile_x * TILE_PIXELS + 16;
+        dest_y = unit->next_tile_y * TILE_PIXELS + 16;
+    }
+    unit->step_x = dest_x << 16;
+    unit->step_y = dest_y << 16;
+    unit->step = unit_step_speed(world, unit, true);
+    uint32_t dx = (uint32_t)abs(unit->x - unit->step_x);
+    uint32_t dy = (uint32_t)abs(unit->y - unit->step_y);
+    uint32_t longest = dx > dy ? dx : dy;
+    /* GetSpeed never returns 0 for real templates ("theSpeed == 0"); the
+       original would divide by zero */
+    uint32_t steps = unit->step > 0 ? longest / (uint32_t)unit->step : 0;
+    unit->steps_left = (uint8_t)steps;
+    unit->half_step = (uint8_t)(unit->steps_left >> 1);
+    claim_cell(world, unit, template, side->index, unit->next_tile_x, unit->next_tile_y, unit->slot_next);
+}
+
+/* 0x47cf47..0x47cfe7: the next tile cannot be reserved now. After a
+   state change that needed a big turn (flag bit 30) every stored
+   waypoint is checked again and the route mode becomes 1 when one fails
+   (0 otherwise); without bit 30 the mode becomes 1. Either way the route
+   is dropped and the unit stays, so the next call plans afresh. */
+static void step_blocked(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->flags & UNIT_ROUTE_REVALIDATE) {
+        unit->flags &= ~(uint32_t)UNIT_ROUTE_REVALIDATE;
+        bool failed = false;
+        for (int i = 0; i < unit->waypoint_count && !failed; i++) {
+            failed = !can_unit_use_square(world, unit->waypoint_x[i], unit->waypoint_y[i], object, side->index,
+                                          ROUTE_STRICT);
+        }
+        unit->route_mode = failed ? 1 : 0;
+    } else {
+        unit->route_mode = 1;
+    }
+    unit->steps_left = 0;
+    unit->waypoint_count = 0;
+    unit->next_tile_x = unit->tile_x;
+    unit->next_tile_y = unit->tile_y;
+}
+
+/* 0x47c77e..0x47c7df: a unit standing on its next tile asks
+   GetNextSquare for one. A crate or bloom on that tile (0x486e70) is
+   picked up as soon as it is chosen; the route is then dropped and the
+   unit asks again. False when the unit stays (dying, or no next tile). */
+static bool choose_next_tile(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    get_next_square(world, side, object);
+    bool picked = map_contains(&world->map, unit->next_tile_x, unit->next_tile_y)
+               && (cell_at(world, unit->next_tile_x, unit->next_tile_y)->flags & CELL_SPECIAL)
+               && specials_enter_cell(world, side->index, object->index, unit->next_tile_x, unit->next_tile_y);
+    if (picked) {
+        unit->waypoint_count = 0;
+        get_next_square(world, side, object);
+    } else if (unit->state == STATE_DYING) {
+        return false;
+    }
+    if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y) return false;
+    unit->flags &= ~(uint32_t)UNIT_BLOCK_TO_MARKED;
+    return true;
+}
+
+/* The body facing difference (body - wanted) mod 32 of 0x47c81a. */
+static int facing_difference(const Unit *unit, int wanted)
+{
+    return (unit->facing - wanted + 32) & 31;
+}
+
+static bool is_big_turn(int difference)
+{
+    return difference >= BIG_TURN_LOW && difference <= BIG_TURN_HIGH;
+}
+
+/* 0x47c6f8..0x47cb4e: no step in progress. A waiting unit fires back on
+   its phase tick or at its target; then the next tile is chosen, and
+   unless the unit is turning or must make a big turn first the tile is
+   reserved. False when the unit stays on its tile this tick. */
+static bool start_step(World *world, Side *side, GameObject *object, const UnitTemplate *template)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->route_wait != 0
+        && ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT)
+        && !unit_is_hidden(unit) && unit->state != STATE_ATTACK_TILE_ON_ROUTE
+        && template->special_kind != KIND_SANDWORM) {
+        unit_guard_fire(world, side, object);
+    }
+    if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y
+        && !choose_next_tile(world, side, object)) {
+        return false;
+    }
+    int difference = facing_difference(unit, facing_between_tiles(unit->tile_x, unit->tile_y, unit->next_tile_x,
+                                                                    unit->next_tile_y));
+    if (difference == 0) unit->flags &= ~(uint32_t)UNIT_TURNING;
+    if ((unit->flags & UNIT_TURNING) || is_big_turn(difference)) return true;
+    if (!can_unit_use_square(world, unit->next_tile_x, unit->next_tile_y, object, side->index, ROUTE_STRICT)
+        || (unit->flags & UNIT_ROUTE_REVALIDATE)) {
+        step_blocked(world, side, object);
+        return false;
+    }
+    reserve_step(world, side, unit, template);
+    return true;
+}
+
+/* 0x47ccc0 (one axis): the pixel coordinate, rounded towards zero, moves
+   by the step while it lies outside dest +- step / 2 (computed without
+   sign). */
+static int32_t step_axis(int32_t position, int32_t destination, int32_t step)
+{
+    uint32_t half = (uint32_t)step >> 1;
+    int32_t pixel = position / 65536;
+    if (pixel < (int32_t)(((uint32_t)destination - half) >> 16)) return position + step;
+    if (pixel > (int32_t)(((uint32_t)destination + half) >> 16)) return position - step;
+    return position;
+}
+
+/* 0x47cd0f..0x47ce35: once the remaining count drops below the half-way
+   count the unit hands its old cell over, once (the half-way count
+   becomes 0): the infantry slot bit, the sandworm bit or the vehicle bit
+   (the occupant side reloaded from bits 25..27 while infantry remain). */
+static void hand_over_tile(World *world, GameObject *object, const UnitTemplate *template)
+{
+    Unit *unit = &object->as.unit;
+    unit->half_step = 0;
+    release_cell(world, unit, template, unit->tile_x, unit->tile_y, unit->slot_current);
+    if (template->infantry) unit->slot_current = unit->slot_next;
+    unit->tile_x = unit->next_tile_x;
+    unit->tile_y = unit->next_tile_y;
+    unit->flags &= ~(uint32_t)UNIT_BLOCK_TO_MARKED;
+}
+
+/* 0x47cb4e..0x47ce38: one movement tick. The body turns towards the next
+   tile; a turreted unit turns its turret towards the destination. While
+   turning in place (flag bit 5, set by a big turn; a state change still
+   fresh, bit 31, becomes bit 30 then) nothing moves. */
+static void movement_tick(World *world, GameObject *object, const UnitTemplate *template)
+{
+    Unit *unit = &object->as.unit;
+    bool on_next = unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y;
+    int wanted = on_next ? unit->facing
+                         : facing_between_tiles(unit->tile_x, unit->tile_y, unit->next_tile_x, unit->next_tile_y);
+    int difference = facing_difference(unit, wanted);
+    if (difference == 0) unit->flags &= ~(uint32_t)UNIT_TURNING;
+    bool may_move = !(unit->flags & UNIT_TURNING) && !is_big_turn(difference);
+    if (!may_move) {
+        if (unit->flags & UNIT_FRESH_STATE) {
+            unit->flags = (unit->flags & 0x3fffffffu) | UNIT_ROUTE_REVALIDATE;
+        }
+        unit->flags |= UNIT_TURNING;
+    }
+    unit_turn_body(world, unit, wanted);
+    if (template->has_turret
+        && (unit->tile_x != unit->destination_x || unit->tile_y != unit->destination_y)) {
+        unit_turn_turret(world, unit,
+                         facing_between_tiles(unit->tile_x, unit->tile_y, unit->destination_x, unit->destination_y));
+    }
+    if (!may_move) return;
+    unit->flags &= 0x3fffffffu;
+    if (template->infantry) unit_set_animation(world, unit, 1);
+    unit->x = step_axis(unit->x, unit->step_x, unit->step);
+    unit->y = step_axis(unit->y, unit->step_y, unit->step);
+    unit->steps_left--;
+    if (unit->steps_left < unit->half_step) hand_over_tile(world, object, template);
+}
+
+bool move_unit(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
-    /* 0x47c713: a unit waiting for its route (+0x78) fires back on its
-       phase tick or at its target, unless it is hidden or fading, attacking
-       a tile on its route (state 10) or a sandworm */
-    if (unit->steps_left == 0 && unit->route_wait != 0
-        && ((world->ticks & 7) == (uint32_t)(object->index & 7) || unit->target_index != NO_OBJECT)
-        && !unit_is_hidden(unit) && unit->state != STATE_ATTACK_TILE_ON_ROUTE && template->special_kind != KIND_SANDWORM) {
-        unit_guard_fire(world, side, object);
+    if (unit->steps_left == 0 && unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) {
+        return false;
     }
-    if (unit->steps_left == 0) {
-        if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y) {
-            if (unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) {
-                unit->flags &= ~(uint32_t)UNIT_TURNING;
-                return false;
-            }
-            get_next_square(world, side, object, random_word);
-            if (unit->state == STATE_DYING) {
-                return true;
-            }
-            if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y) {
-                return true;
-            }
-        }
-        int wanted = facing_between_tiles(unit->tile_x, unit->tile_y, unit->next_tile_x, unit->next_tile_y);
-        int diff = (unit->facing - wanted + 32) & 31;
-        if (diff >= BIG_TURN_LOW && diff <= BIG_TURN_HIGH) {
-            unit->flags |= UNIT_TURNING;
-            if (unit->flags & UNIT_FRESH_STATE) {
-                unit->flags = (unit->flags & ~UNIT_FRESH_STATE) | UNIT_ROUTE_REVALIDATE;
-            }
-            unit_turn_body(world, unit, wanted);
-            return true;
-        }
-        unit->flags &= ~(uint32_t)UNIT_TURNING;
-        if (!(unit->flags & UNIT_BLOCK_TO_MARKED)) {
-            bool revalidate_ok = true;
-            if (unit->flags & UNIT_ROUTE_REVALIDATE) {
-                for (int i = 0; i < unit->waypoint_count && revalidate_ok; i++) {
-                    revalidate_ok = can_unit_use_square(world, unit->waypoint_x[i], unit->waypoint_y[i], object,
-                                                        side->index, ROUTE_STRICT);
-                }
-                unit->route_mode = revalidate_ok ? 0 : 1;
-                unit->flags &= ~(uint32_t)UNIT_ROUTE_REVALIDATE;
-            }
-            if (!revalidate_ok
-                || !can_unit_use_square(world, unit->next_tile_x, unit->next_tile_y, object, side->index, ROUTE_STRICT)) {
-                if (revalidate_ok) {
-                    unit->route_mode = 1;
-                }
-                drop_route(unit);
-                unit->next_tile_x = unit->tile_x;
-                unit->next_tile_y = unit->tile_y;
-                return true;
-            }
-            reserve_next_tile(world, side, unit, template, unit_step_speed(world, unit, true));
-        }
-    }
-    int wanted = facing_between_tiles(unit->tile_x, unit->tile_y, unit->next_tile_x, unit->next_tile_y);
-    if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y) {
-        wanted = unit->facing;
-    }
-    bool turning = unit_turn_body(world, unit, wanted);
-    if (template->has_turret) {
-        unit_turn_turret(world, unit, wanted);
-    }
-    if (turning && (unit->flags & UNIT_TURNING)) {
-        return true;
-    }
-    unit->flags &= ~(UNIT_ROUTE_REVALIDATE | UNIT_FRESH_STATE);
-    if (template->infantry) {
-        unit_set_animation(world, unit, 1);
-    }
-    advance_step(world, side, object, unit->step, true, false);
+    if (unit->steps_left == 0 && !start_step(world, side, object, template)) return true;
+    movement_tick(world, object, template);
     return true;
 }
 
@@ -1151,6 +1046,6 @@ bool move_unit_simple(World *world, Side *side, GameObject *object, bool unblock
     if (template->infantry) {
         unit_set_animation(world, unit, 1);
     }
-    advance_step(world, side, object, unit->step, unblock_from, true);
+    advance_step(world, object, unit->step, unblock_from);
     return true;
 }

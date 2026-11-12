@@ -1,6 +1,7 @@
 /* Unit milestone: creation, state rules, turning, passability, routes,
    movement and harvesting (spec 7.1, 10). */
 #include "core/movement.h"
+#include "core/route_finder.h"
 #include "core/shroud.h"
 #include "core/unit.h"
 #include "core/world.h"
@@ -205,13 +206,15 @@ static void test_route_and_move(void)
     uint16_t index = unit_spawn(world, 0, TRIKE, 2, 5, 2, 5, 0, 0);
     GameObject *object = side_object(&world->sides[0], index);
     Unit *unit = &object->as.unit;
-    PathResult *path = malloc(sizeof *path);
-    find_path(world, object, 0, 2, 5, 10, 5, ROUTE_STRICT, path);
-    EXPECT(path->status == 1 && path->length > 8);
-    for (int i = 0; i < path->length; i++) {
-        EXPECT(map_cell(&world->map, path->x[i], path->y[i])->flags & CELL_DRIVE_ON);
+    uint8_t status;
+    uint32_t remaining = 0, length;
+    PathNode *path = route_find_path(world, 2, 5, 10, 5, object, 0, &status, &remaining, &length, ROUTE_STRICT);
+    path = route_clean_path(world, 2, 5, object, 0, path, &length, ROUTE_STRICT);
+    EXPECT(status == PATH_COMPLETE && length > 8);
+    for (uint32_t i = 0; i < length; i++) {
+        EXPECT(map_cell(&world->map, path[i].x, path[i].y)->flags & CELL_DRIVE_ON);
     }
-    EXPECT(path->x[path->length - 1] == 10 && path->y[path->length - 1] == 5);
+    EXPECT(path[length - 1].x == 10 && path[length - 1].y == 5);
     EXPECT(unit_order_move(world, &world->sides[0], object, 10, 5) && unit->state == UNIT_STATE_TRAVEL);
     int ticks = 0;
     while (unit->state == UNIT_STATE_TRAVEL && ticks < 2000) {
@@ -219,7 +222,10 @@ static void test_route_and_move(void)
         ticks++;
     }
     EXPECT(unit->state == UNIT_STATE_IDLE && unit->tile_x == 10 && unit->tile_y == 5);
-    EXPECT((unit->x >> 16) == 10 * 32 + 16 && (unit->y >> 16) == 5 * 32 + 16);
+    /* MoveUnit stops stepping once the pixel lies within half a step of
+       the tile centre and never snaps onto it (0x47ccc0) */
+    EXPECT(abs((unit->x >> 16) - (10 * 32 + 16)) <= (unit->step >> 17) + 1);
+    EXPECT(abs((unit->y >> 16) - (5 * 32 + 16)) <= (unit->step >> 17) + 1);
     EXPECT(ticks > 60 && ticks < 400);
     EXPECT(!(map_cell(&world->map, 2, 5)->flags & CELL_VEHICLE_OR_BUILDING));
     EXPECT(map_cell(&world->map, 10, 5)->flags & CELL_VEHICLE_OR_BUILDING);
@@ -239,7 +245,6 @@ static void test_route_and_move(void)
     EXPECT(unit_step_speed(world, unit, true) == 2 << 16);
     unit->hit_points = 20;
     EXPECT(unit_step_speed(world, unit, true) == (int32_t)(2 * 0.85 * 65536));
-    free(path);
     free(world);
     free(data);
 }

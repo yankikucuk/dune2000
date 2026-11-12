@@ -12,7 +12,6 @@ struct World;
 struct Side;
 
 #define ROUTE_MAX_WAYPOINTS 12
-#define PATH_MAX_NODES 1000
 
 /* Route modes passed to CanUnitUseSquare (spec 10.4). */
 enum RouteMode {
@@ -58,30 +57,22 @@ GameObject *movement_unit_on_tile(struct World *world, int side, int x, int y);
 /* First free infantry slot mask (0x435740): 0x200 .. 0x20, or 0 when full. */
 unsigned free_infantry_slot_mask(uint32_t cell_flags);
 
-typedef struct PathResult {
-    int status;            /* 1 complete, 3 dead end, 4 partial */
-    int length;            /* nodes in x[] / y[] */
-    int remaining;         /* Chebyshev distance of the last node to the destination */
-    int x[PATH_MAX_NODES];
-    int y[PATH_MAX_NODES];
-} PathResult;
+/* GetNextSquare (0x47b9d0): choose the next tile of the unit from its
+   route, re-planning with FindPath when needed; writes next_tile_x / y
+   and the route fields, never cell flags. The waits it sets are spread
+   by the unit's record index, which the original passes in. */
+void get_next_square(struct World *world, struct Side *side, GameObject *object);
 
-/* FindPath (0x447030) followed by the clean-up pass 0x448200. */
-void find_path(struct World *world, const GameObject *object, int side, int from_x, int from_y, int to_x, int to_y,
-               int route_mode, PathResult *out);
-
-/* GetNextSquare (0x47b9d0): choose the next tile of the unit from its route
-   (re-planning when needed); writes next_tile_x / y only. */
-void get_next_square(struct World *world, struct Side *side, GameObject *object, int random_word);
-
-/* MoveUnit (0x47c580): false when no step is in progress and the unit
-   stands on its destination tile. */
-bool move_unit(struct World *world, struct Side *side, GameObject *object, int random_word);
+/* MoveUnit (0x47c580): one tick of route movement. False only when no
+   step is in progress and the unit stands on its destination tile; the
+   state handlers then decide what follows. */
+bool move_unit(struct World *world, struct Side *side, GameObject *object);
 
 /* MoveUnitSimple (0x47d880): straight stepping without a route. */
 bool move_unit_simple(struct World *world, struct Side *side, GameObject *object, bool unblock_from, bool block_to);
 
-/* GetSpeed (0x487610) with the damage scaling of MoveUnit (spec 10.3). */
+/* GetSpeed (0x487610); with scale_for_damage also the scaling MoveUnit
+   applies (crawling infantry, damaged vehicles, spec 10.3). */
 int32_t unit_step_speed(const struct World *world, const Unit *unit, bool scale_for_damage);
 
 /* Claim the current tile for a unit set down by a carryall or transferred. */

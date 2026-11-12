@@ -736,7 +736,7 @@ static void state_travel(World *world, Side *side, GameObject *object)
         }
         return;
     }
-    if (!move_unit(world, side, object, world->tick_random)) {
+    if (!move_unit(world, side, object)) {
         int next = unit->previous_state;
         if (next == 1 || next == UNIT_STATE_TRAVEL || next == UNIT_STATE_WAIT_CARRYALL) {
             next = UNIT_STATE_IDLE;
@@ -799,7 +799,7 @@ static void state_step_aside(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     if (unit->steps_left > 0) {
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     int x, y;
@@ -810,7 +810,7 @@ static void state_step_aside(World *world, Side *side, GameObject *object)
             unit->saved_destination_x = (uint8_t)x;    /* 0x481449: a hunter keeps the new spot */
             unit->saved_destination_y = (uint8_t)y;
         }
-        if (move_unit(world, side, object, world->tick_random)) {
+        if (move_unit(world, side, object)) {
             if (unit->flags & UNIT_BLOCK_TO_MARKED) unit_set_state(world, object, UNIT_STATE_TRAVEL);
             return;
         }
@@ -840,7 +840,7 @@ static void state_step_aside(World *world, Side *side, GameObject *object)
 
 static void state_harvester_drive(World *world, Side *side, GameObject *object)
 {
-    if (!move_unit(world, side, object, world->tick_random)) {
+    if (!move_unit(world, side, object)) {
         unit_set_state(world, object, UNIT_STATE_HARVEST);
         return;
     }
@@ -938,7 +938,7 @@ static void state_return_to_refinery(World *world, Side *side, GameObject *objec
         building_dock(world, &refinery->as.building, &dock_x, &dock_y);
         unit->destination_x = (uint8_t)dock_x;
         unit->destination_y = (uint8_t)dock_y;
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         if (at_dock(unit, dock_x, dock_y)) {
             unit->animation_frame = 0;
             unit_set_state(world, object, UNIT_STATE_ENTER_REFINERY);
@@ -965,12 +965,12 @@ static void state_return_to_refinery(World *world, Side *side, GameObject *objec
             unit->destination_x = (uint8_t)dock_x;
             unit->destination_y = (uint8_t)dock_y;
             unit->refinery_index = found;
-            if (!move_unit(world, side, object, world->tick_random)) {
+            if (!move_unit(world, side, object)) {
                 unit->animation_frame = 0;
                 unit_set_state(world, object, UNIT_STATE_ENTER_REFINERY);
             }
         } else if (unit->steps_left > 0) {
-            move_unit(world, side, object, world->tick_random);
+            move_unit(world, side, object);
         } else {
             unit_set_state(world, object, UNIT_STATE_IDLE);
         }
@@ -1000,7 +1000,7 @@ static void state_enter_refinery(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     if (unit->steps_left > 0) {
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     if (unit->cargo == 0 || !on_refinery_dock(world, side, unit, NULL)) {
@@ -1295,7 +1295,7 @@ static void state_mcv_deploy(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     if (unit->steps_left > 0) {
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     if (unit_turn_body(world, unit, 29)) return;
@@ -1358,7 +1358,7 @@ static bool attack_unit(World *world, Side *side, GameObject *object)
     Unit *unit = &object->as.unit;
     if (unit->target_index == NO_OBJECT || !target_alive(world, unit, OBJECT_UNIT)) {
         if (unit->steps_left > 0) {
-            move_unit(world, side, object, world->tick_random);
+            move_unit(world, side, object);
             return true;
         }
         return false;
@@ -1375,7 +1375,7 @@ static bool attack_unit(World *world, Side *side, GameObject *object)
     }
     unit->destination_x = target->next_tile_x;
     unit->destination_y = target->next_tile_y;
-    move_unit(world, side, object, world->tick_random);
+    move_unit(world, side, object);
     return true;
 }
 
@@ -1385,7 +1385,7 @@ static bool attack_building(World *world, Side *side, GameObject *object)
     Unit *unit = &object->as.unit;
     if (unit->target_index == NO_OBJECT || !target_alive(world, unit, OBJECT_BUILDING)) {
         if (unit->steps_left > 0) {
-            move_unit(world, side, object, world->tick_random);
+            move_unit(world, side, object);
             return true;
         }
         return false;
@@ -1446,7 +1446,7 @@ static bool attack_building(World *world, Side *side, GameObject *object)
         }
         unit->destination_x = (uint8_t)best_x;
         unit->destination_y = (uint8_t)best_y;
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return true;
     }
     if (unit_can_attack_tile(world, object, best_x, best_y, false) && unit->steps_left == 0) {
@@ -1459,7 +1459,7 @@ static bool attack_building(World *world, Side *side, GameObject *object)
     }
     unit->destination_x = (uint8_t)best_x;
     unit->destination_y = (uint8_t)best_y;
-    move_unit(world, side, object, world->tick_random);
+    move_unit(world, side, object);
     return true;
 }
 
@@ -1474,7 +1474,7 @@ static bool attack_tile(World *world, Side *side, GameObject *object)
                    NO_OBJECT, NO_SIDE, OBJECT_FREE);
         return true;
     }
-    move_unit(world, side, object, world->tick_random);
+    move_unit(world, side, object);
     return true;
 }
 
@@ -1514,12 +1514,12 @@ static void state_hunt(World *world, Side *side, GameObject *object)
     if (unit->steps_left > 0) {
         unit->destination_x = unit->saved_destination_x;
         unit->destination_y = unit->saved_destination_y;
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     bool phase_tick = (world->ticks & 7) == (uint32_t)(object->index & 7);
     if ((!phase_tick && target_at_start == NO_OBJECT) || unit_guard_fire(world, side, object)) {
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     TargetSearch found;
@@ -1534,7 +1534,7 @@ static void state_hunt(World *world, Side *side, GameObject *object)
     unit->destination_x = unit->saved_destination_x;
     unit->destination_y = unit->saved_destination_y;
     unit->waypoint_count = 0;
-    if (move_unit(world, side, object, world->tick_random)) return;
+    if (move_unit(world, side, object)) return;
     if (template->infantry) unit_set_animation(world, unit, 0);
     if (unit->flags & UNIT_CAN_CLOAK) return;
     if (!unit_guard_fire(world, side, object)) turret_sweep(world, unit);
@@ -1544,7 +1544,7 @@ static void state_attack_unit(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     if (unit->steps_left > 0) {
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     if (!attack_unit(world, side, object)) go_to_destination_then_idle(world, object);
@@ -1554,7 +1554,7 @@ static void state_attack_building(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     if (unit->steps_left > 0) {
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     if (!attack_building(world, side, object)) go_to_destination_then_idle(world, object);
@@ -1569,7 +1569,7 @@ static void state_attack_tile_on_route(World *world, Side *side, GameObject *obj
 {
     Unit *unit = &object->as.unit;
     if (unit->steps_left > 0) {
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     const MapCell *cell = map_cell(&world->map, unit->destination_x, unit->destination_y);
@@ -1630,7 +1630,7 @@ static void state_go_to_repair(World *world, Side *side, GameObject *object)
     GameObject *pad = find_repair_pad(world, side, unit, &index);
     if (pad == NULL) {
         if (unit->steps_left > 0) {
-            move_unit(world, side, object, world->tick_random);
+            move_unit(world, side, object);
         } else {
             unit_set_state(world, object, UNIT_STATE_IDLE);
         }
@@ -1640,7 +1640,7 @@ static void state_go_to_repair(World *world, Side *side, GameObject *object)
         building_dock(world, &pad->as.building, &dock_x, &dock_y);
         unit->destination_x = (uint8_t)dock_x;
         unit->destination_y = (uint8_t)dock_y;
-        if (!move_unit(world, side, object, world->tick_random) || at_dock(unit, dock_x, dock_y)) {
+        if (!move_unit(world, side, object) || at_dock(unit, dock_x, dock_y)) {
             world_announce(world, side->index, MESSAGE_REPAIR_UNIT);
             if (credits_total(side) <= 0) world_announce(world, side->index, MESSAGE_LOW_MONEY);
             unit_set_state(world, object, UNIT_STATE_REPAIRING);
@@ -1736,7 +1736,7 @@ static void state_worm_hunt(World *world, Side *side, GameObject *object)
         unit_set_state(world, object, UNIT_STATE_WORM_SLEEP);
         return;
     }
-    if (!move_unit(world, side, object, world->tick_random)) {
+    if (!move_unit(world, side, object)) {
         /* arrived: eat a non-infantry unit on the tile */
         for (int s = 0; s < SIDE_COUNT; s++) {
             Side *victim_side = &world->sides[s];
@@ -1849,7 +1849,7 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
     if (unit->steps_left > 0) {
         unit->destination_x = unit->saved_destination_x;
         unit->destination_y = unit->saved_destination_y;
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     if ((rng_next(&world->rng) % 3) == 0) {
@@ -1881,7 +1881,7 @@ static void state_thumper(World *world, Side *side, GameObject *object)
     if (unit->steps_left > 0) {
         unit->destination_x = unit->saved_destination_x;
         unit->destination_y = unit->saved_destination_y;
-        move_unit(world, side, object, world->tick_random);
+        move_unit(world, side, object);
         return;
     }
     if (unit_turn_body(world, unit, 8)) return;

@@ -4,6 +4,7 @@
    depend on them (GetNextSquare 0x47b9d0, the scatter order 0x43efa0). */
 #include "core/building.h"
 #include "core/movement.h"
+#include "core/route_finder.h"
 #include "core/orders.h"
 #include "core/shroud.h"
 #include "core/unit.h"
@@ -123,14 +124,17 @@ static void test_infantry_only_cell(void)
     /* a strip of infantry-only rock across column 8, open below row 12:
        the trike plans round it, the soldier walks straight through */
     for (int y = 0; y <= 12; y++) make_infantry_only(world, 8, y);
-    static PathResult path;
-    find_path(world, trike, 0, 4, 2, 12, 2, ROUTE_STRICT, &path);
-    EXPECT(path.status == 1 && path.length > 0);
-    EXPECT(path.x[path.length - 1] == 12 && path.y[path.length - 1] == 2);
-    for (int i = 0; i < path.length; i++) EXPECT(!(path.x[i] == 8 && path.y[i] <= 12));
-    find_path(world, foot, 0, 4, 2, 12, 2, ROUTE_STRICT, &path);
-    EXPECT(path.status == 1);
-    for (int i = 0; i < path.length; i++) EXPECT(path.y[i] == 2);
+    uint8_t status;
+    uint32_t remaining = 0, length;
+    PathNode *path = route_find_path(world, 4, 2, 12, 2, trike, 0, &status, &remaining, &length, ROUTE_STRICT);
+    path = route_clean_path(world, 4, 2, trike, 0, path, &length, ROUTE_STRICT);
+    EXPECT(status == PATH_COMPLETE && length > 0);
+    EXPECT(path[length - 1].x == 12 && path[length - 1].y == 2);
+    for (uint32_t i = 0; i < length; i++) EXPECT(!(path[i].x == 8 && path[i].y <= 12));
+    path = route_find_path(world, 4, 2, 12, 2, foot, 0, &status, &remaining, &length, ROUTE_STRICT);
+    path = route_clean_path(world, 4, 2, foot, 0, path, &length, ROUTE_STRICT);
+    EXPECT(status == PATH_COMPLETE);
+    for (uint32_t i = 0; i < length; i++) EXPECT(path[i].y == 2);
     free(world);
     free(data);
 }
@@ -271,7 +275,7 @@ static void test_attack_tile_on_route(void)
     unit->waypoint_y[0] = 2;
     unit->route_mode = ROUTE_GIVE_UP;
     unit->route_wait = 5;
-    get_next_square(world, &world->sides[0], tank, 0);
+    get_next_square(world, &world->sides[0], tank);
     EXPECT(unit->state == UNIT_STATE_ATTACK_TILE_ON_ROUTE && unit->previous_state == UNIT_STATE_TRAVEL);
     EXPECT(unit->destination_x == 3 && unit->destination_y == 2);
     EXPECT(unit->saved_destination_x == 9 && unit->saved_destination_y == 2);
@@ -290,7 +294,7 @@ static void test_attack_tile_on_route(void)
     runner->waypoint_y[0] = 6;
     runner->route_mode = ROUTE_GIVE_UP;
     runner->route_wait = 5;
-    get_next_square(world, &world->sides[0], trike, 0);
+    get_next_square(world, &world->sides[0], trike);
     EXPECT(runner->state == UNIT_STATE_TRAVEL && runner->destination_x == 3 && runner->saved_destination_x == 9);
     /* a friendly blocker steps aside */
     GameObject *friend = spawn(world, 0, TRIKE, 3, 10);
@@ -304,7 +308,7 @@ static void test_attack_tile_on_route(void)
     walker->waypoint_y[0] = 10;
     walker->route_mode = ROUTE_GIVE_UP;
     walker->route_wait = 5;
-    get_next_square(world, &world->sides[0], mover, 0);
+    get_next_square(world, &world->sides[0], mover);
     EXPECT(walker->state == UNIT_STATE_TRAVEL && friend->as.unit.state == UNIT_STATE_STEP_ASIDE);
     free(world);
     free(data);
