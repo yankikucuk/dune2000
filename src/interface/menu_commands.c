@@ -557,12 +557,32 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
         menu_navigate(menu, NAV_BACK, NULL, NULL, 0);
         return true;
     }
-    case CMD_LOAD_MISSION:
+    case CMD_LOAD_MISSION: {
+        /* 0x45d7a5: a campaign stem sets the house and the mission and
+           jumps to the house's mission film, whose pages lead on to the
+           briefing and the start; otherwise the LOADING page */
         text_copy(menu->chosen_stem, sizeof menu->chosen_stem, a0);
-        menu_set_int(menu, "gUseCampaignSelection", 0);
-        menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
-        menu_request(menu, MENU_REQUEST_START_MISSION, a0, 0);
+        if (menu_get_int(menu, "gGameType") != GAME_TYPE_CAMPAIGN) {
+            if (!menu_is_open(menu, "LOADING")) menu_navigate(menu, NAV_JUMP, "LOADING", NULL, 0);
+            return true;
+        }
+        static const char *const FILMS[3] = {"MVE_ATREIDES%d", "MVE_HARKONNEN%d", "MVE_ORDOS%d"};
+        int mission = atoi(a0[0] != 0 ? a0 + 1 : a0);
+        menu_set_int(menu, "gMissionNumber", mission);
+        int house = -1;
+        switch (toupper((unsigned char)a0[0])) {
+        case 'A': house = 0; break;
+        case 'H': house = 1; break;
+        case 'O': house = 2; break;
+        default: break;
+        }
+        if (house < 0) return true;
+        menu_set_int(menu, "gSideId", house);
+        char film[32];
+        snprintf(film, sizeof film, FILMS[house], mission);
+        menu_navigate(menu, NAV_JUMP, film, NULL, 0);
         return true;
+    }
     case CMD_UI_LOAD_GAME: {
         MenuWidget *list = menu_find_widget(page, a0);
         if (list == NULL || list->selected <= 0) return false;

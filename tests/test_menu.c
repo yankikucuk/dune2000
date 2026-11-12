@@ -751,6 +751,19 @@ int main(void)
     EXPECT(menu->page_count == 1 && strcmp(menu_top(menu)->name, "ONE") == 0);
     menu_take_requests(menu, requests, MENU_REQUESTS);
 
+    /* LoadMission from the mission list (0x45d7a5): house and mission from
+       the stem, then the house's mission film, no start yet */
+    MenuCommand load;
+    bool load_immediate;
+    EXPECT(menu_command_parse("LoadMission h3v1", &load, &load_immediate) && !load_immediate);
+    menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
+    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+    EXPECT(menu_command_execute(menu, menu_top(menu), &menu_top(menu)->widgets[0], &load));
+    EXPECT(menu_get_int(menu, "gSideId") == 1 && menu_get_int(menu, "gMissionNumber") == 3);
+    EXPECT(menu->pending == NAV_JUMP && strcmp(menu->pending_target, "MVE_HARKONNEN3") == 0);
+    EXPECT(menu_get_int(menu, "gGameState") == GAME_STATE_BRIEFING && strcmp(menu->chosen_stem, "h3v1") == 0);
+    menu->pending = NAV_NONE;
+
     /* ---- drawing runs without a background ---- */
     Framebuffer *buffer = calloc(1, sizeof *buffer);
     menu_draw(menu, buffer);
