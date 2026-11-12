@@ -25,31 +25,52 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Interface and input
 
-- **open — selecting other sides' objects for viewing.** A plain click on
-  an ally's unit selects it (`0x4a2650` from `0x42d3ec`), an ally's
-  building with template flag `0x200` likewise (`0x4a26b0` from
-  `0x42d6ef`), and with nothing selected a click on an enemy building with
-  flag `0x200` selects it (`0x42d85d`); a selected turret that cannot reach
-  a building selects that building instead (`0x42d748`). The port's
-  selection holds own objects only, so such clicks just clear the
-  selection. Needs a selection that can point at another side, plus the
-  selection box, health bar and sidebar/tooltip display for it.
-- **open — the full cursor routine.** Matched so far: the modifier rules
-  (Ctrl, Alt, allies), the foreign-building rules (`0x42b50e`,
-  `0x42b6b5`), the ground table over a cell with no unit and no building
-  (`0x42b72e..0x42b78f`) and the shroud rule (`0x42b3ae..0x42b3f3`). Not
-  yet checked line by line against `0x42b3xx..0x42bc13`: the arrow (0)
-  over an already selected own unit without a special action (the port
-  shows the select cursor); own-building cursors (repair pad 4 via
-  `0x4a2540`, refinery 4 for an all-harvester selection, building kind
-  16 → 5, else 3, `0x42b5d4..0x42b65f`); every cursor while a turret is
-  the selection (`0x42b794..`). The original finds the unit under the
-  cursor by tile (`0x4a1e70`) and the building by its solid cells
-  (`0x4a2240`); the port's `interface_object_at` tests unit pictures by
-  pixel, so a cursor near a tile edge can still pick a different object.
-- **unverified — CANTDEPLOY voice.** Clicking a selected MCV where the
-  yard does not fit plays `H_CANTDEPLOY` (`0x42d2b7`); check the port's
-  order path does the same.
+- **open — the cursor and click hit test.** The cursor routine and the
+  map clicks follow `0x42b3ae..0x42bc13` and `0x42d120..0x42d8fb` branch
+  by branch, but the original finds the unit under the pointer with
+  `0x4a1e70` (by map pixel and cell occupancy) and the building by its
+  solid cells (`0x4a2240`); the port's `interface_object_at` tests unit
+  pictures by their selection box, so near a tile edge it can pick a
+  different unit. Buildings already use the cell.
+- **kept as original (original defect), awaiting decision — aircraft
+  flash.** The target flash of units and buildings runs down only for
+  records of the display list (`0x411d41`, `0x411d4f`); aircraft and
+  carried units are never listed, so a flash set on them never ends.
+- **awaiting decision — move marker stray write (original defect, not
+  reproduced: it writes past the marker records).** With all ten markers
+  busy, `0x43e780` reuses the furthest one but clears the delay of the
+  slot after the last record (`0x43e7ea` writes `0x50f0ac`, the 16-bit
+  red of the health line, and `0x50f0ae`), so from then on health lines
+  below a third would be black in 16-bit mode. The port keeps the reused
+  record's delay, as the original does, and leaves the stray write out.
+- **kept as original (original defect), awaiting decision — production
+  clock rows.** `UpdateIconImage` (`0x40dba0`) never reaches the top row
+  of an icon nor the rows below `cy + cy - 2`; the icon of the record in
+  production keeps them grey even when ready.
+- **kept as original (original defect), awaiting decision — long message
+  lines.** The loop of `0x40cf30` that should shorten lines wider than the
+  view never runs (inverted test, `0x40cfc3`); long lines are kept whole.
+- **unverified — the message line colours.** The timer and the message
+  lines use font slot 1 (the colour font of "Ready") with the palette
+  handle `FontCol` built by `0x415810`; the port draws them with the
+  colour font's white row. `0x415810` was not followed.
+- **deferred — message lines under the chat pages.** The lines start 20
+  pixels lower while `PAGE_INGAME` or `GAMEMESSAGE` is open
+  (`0x40ce8d`); only network chat opens them.
+- **open — 16-bit radar colours.** `SetPixelOnRadar16` (`0x44b190`) and
+  the unit dots of `0x40d800` use exact 16-bit constants (`0x432b97..`,
+  side colours `0x78e058`); the port shows the 8-bit entries through the
+  palette. The view frame and the worm dots are exact.
+- **open — explosion tints.** Explosion draw flags `0x40` / `0x80` (red /
+  green tints `0x41b910` / `0x41bdb0`) are drawn plain; whether any
+  explosion or code path sets them was not checked.
+- **open — starport LOWMONEY.** The refused starport pick says LOWMONEY
+  without an interval (`0x43eab9`); the audio side has
+  `MESSAGE_LOW_MONEY_AT_ONCE`, the production caller still raises
+  `MESSAGE_LOW_MONEY` (2000-tick interval).
+- **open — text details.** `GL_DrawString` (`0x415eb0`) first-character
+  and spacing fields and the tooltip's 16-bit text colours (`0x40b3d0`)
+  were not compared.
 - **unverified — sell-mode capture cheat.** In single player without the
   debug flag, sell mode on an enemy building captures it (`0x4565f0`,
   spec 7.2.3, mode 3). Check whether the port has it; if added, keep it
@@ -72,6 +93,20 @@ or a port-only behaviour; the owner decides whether it stays),
   build lists tracks in FindFirstFile order (alphabetical on NTFS); the
   port sorts them so every file system shows that order. The skirmish map
   list is not sorted and follows the file system's order.
+- **awaiting decision — sorted music folder (port only).** The random
+  next track of a campaign game (`0x4698a0`) indexes the accepted `.aud`
+  files in FindFirstFile order; the port sorts them by name, which is
+  that order on the CD and on NTFS, as for the jukebox list.
+- **awaiting decision — a music folder with only the current track
+  (original defect, not reproduced: it hangs).** `0x4698a0` draws again
+  while the pick is the track that ended (`0x469a5e`); with no other
+  accepted track it loops forever. The port keeps the track playing.
+- **awaiting decision — the mixer's pan and gain law (port only).** Miles
+  mixes the six sample channels and the music; its pan law is not in
+  the binary. The port scales every channel and the music by volume / 127
+  and splits it linearly by pan (`src/audio/audio.c`), so the relative
+  levels follow the original's volumes (speech `gSFXVolume` or 100,
+  effects 50 / 35 .. 5 scaled by `gSFXVolume`, music `gCDVolume` or 100).
 
 ## Menus: pages, score and start-up
 

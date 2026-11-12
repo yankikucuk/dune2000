@@ -15,6 +15,45 @@ disassembly during this audit; `EXACT*` means "the port cites the routine
 and nothing in the frame order contradicts it, but its body was not
 re-read in this round".
 
+
+## 0. Fix status (2026-11-13)
+
+Every finding of section 3 was re-read in the binary before the fix.
+Open remainders are recorded in `docs/KNOWN-DIFFERENCES.md`.
+
+| Finding | Status |
+|---|---|
+| 1 move markers (`0x43e780`, `0x40fa00`, `0x4302e0`) | done; the stray write `0x43e7ea` is not reproduced (awaiting decision) |
+| 2 craters (`0x40b5b0`, jitter `0x44f325`) | done; both jitter indexes are `(tx + ty) & 15` |
+| 3 message lines | done: only text callers (also ReachedUnitLimit, NeutralBecomeHostile), 5 lines, 200 ticks, captions removed; the trimming loop never runs in the original (kept); font palette unverified; chat-page offset deferred |
+| 4 selection marks in sort order, saboteur / carryall / upgrade markers | done (`interface/game_view.c`); the upgrade marker shows once the type was upgraded (`+0x24544[type id]`) |
+| 5 speech rings | done (`0x458760`, 4 per ring, own-ring duplicates, ResetSoundQueues) |
+| 6 box selection | done (map pixels, both axes, strict, empty box keeps, any box ends the cursor mode, selection voice) |
+| 7 primary building | done (`0x42b1d0` table: yard, factories, barracks, WOR, starport, palaces; real buildings only) |
+| 8 radar | done (green frame, cloaked enemies hidden, worms, next cell, plain frame behind the map, fade counter); 16-bit radar constants open |
+| 9 music | done (game RNG over the music folder, campaign only: `0x458f7a` excludes skirmish, so this audit's "also in skirmish" was wrong) |
+| 10 sidebar | done (half-icon scroll, starport digit, price line removed, tangent-table clock) |
+| 11 drag rectangle | done (colour, layer, clip) |
+| 12 placement marks layer | done |
+| 13 mission banner | done |
+| 14 positional sound, volume scales | done; mixer law recorded (awaiting decision) |
+| 15 flash counters, capture-mark buildings | done |
+| 16 air pass | done (group digits on every aircraft, no box, plain body) |
+| 17 explosion tints | open (recorded) |
+| 18 shade tables | done: the retail game loads PALETTE.RES; the rebuilt tables differ in thousands of entries |
+| `0x42b280` cursor routine | done branch by branch; the unit hit test (`0x4a1e70`) stays open |
+| viewing other sides' objects | done (selected bytes on every side, box drawn) |
+
+New findings made while fixing: BlitVehicles draws the map specials
+(crates, bloom stages via image byte `+4`, which starts at 4 for map
+blooms, `0x4527f8`) before the display list; the home view takes the
+lowest building type (`0x455e7d`); a hidden-cell click only moves units
+(`0x42d1ad`); empty ground with nothing selected keeps a selected
+building; special actions are the clicked unit's alone and answer with
+the selection voice; building attack orders need a selected turret
+(`0x4a2460`) that reaches the target; the repair cursor turns over own
+damaged vehicles while a repair pad stands; labels are not drawn on a
+half-scrolled column.
 ## 1. Summary
 
 | Status | Routines | Bytes |
