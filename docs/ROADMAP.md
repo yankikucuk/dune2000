@@ -13,7 +13,7 @@ platforms and passing tests.
    reveal (4), crate pick-up (4), damage and homing (6).
 4. **Units** (done): movement (`CanUnitUseSquare`, `FindPath`, `MoveUnit`),
    creation, state rules, turning, infantry animation, harvesting, death,
-   crates, unit sprites (spec 7.1, 10; ADR 0003). Left for later: hunt /
+   crates, unit sprites (spec 7.1, 10; ADR 0006). Left for later: hunt /
    attack states (6), carryall and air flight (5), repair pad (5),
    sandworm, MCV deploy, Devastator and thumper (5 / 6).
 5. **Buildings, production, economy** (done): placement, concrete, walls,

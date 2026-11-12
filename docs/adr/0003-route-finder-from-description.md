@@ -2,6 +2,9 @@
 
 Date: 2026-11-05
 
+Status: superseded by [ADR 0006](0006-route-finder-from-the-binary.md)
+(2026-11-12): the route finder now follows the binary.
+
 ## Context
 
 `FindPath` (`0x447030`, 3,712 bytes) and its helpers are the largest

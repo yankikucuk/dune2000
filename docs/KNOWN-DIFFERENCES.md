@@ -184,24 +184,62 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Movement and combat
 
-- **open — GetNextSquare when the re-plan fails (`0x47bc6d..0x47bcb3`).**
-  The original, when already blocked, cancels the route in mode 2 or 3
-  (count and mode 0, destination = current tile; in state 13 only mode 0)
-  and otherwise raises the mode; when not blocked before it waits
-  `0x320 + (rand & 0x3f)` ticks. The port raises the mode and waits
-  `0x50 + (rand & 0xf)`. The long wait needs `+0x78` (and the budget
-  `+0x76`) as 16-bit fields; the port stores both as bytes.
-- **open — GetNextSquare details around the step (`0x47bea3..0x47bedd`,
-  `0x47bc51..0x47bc6b`).** A step taken from the route resets the mode to
-  0 only when the unit was blocked before (the port always does); a
-  longer re-plan while blocked with a budget below 10 empties the route
-  (the port keeps it).
-- **open — GetNextSquare with an empty route (`0x47bee2..0x47bfc3`).**
-  The original counts failed searches in the route mode itself: mode + 1,
-  wait `8 + (rand & 7)`, and the route is cancelled once the mode passes
-  3 (reaches 3 for unarmed templates). The port counts them in the
-  blocked flag `+0x7a`. The original also passes the unit's mode to the
-  post-pass `0x448200`; not yet compared with the port's clean-up.
+- **kept as original (original defect), awaiting decision — units
+  shuttling between two tiles.** `GetNextSquare` stores at most twelve
+  waypoints and plans again from where they end (`0x47c031`). Behind a
+  long obstacle the edge followers of `FindPath` (`0x4468f0`) can send a
+  unit round one side from tile P and round the other side from tile Q,
+  each route passing the other tile within twelve steps, so the unit
+  walks P, Q, P, ... for ever (seen in O7V1 between (18,51) and (16,60)
+  for infantry heading to (43,59)). The port does the same.
+- **kept as original (original defect), awaiting decision — a
+  "complete" route of no nodes.** When a follower fails ("Problem with
+  routefind", `0x4476c4`) the walk still resumes from the sub-target; if
+  that is the destination FindPath reports a complete route
+  (`0x447ce7`) although no node reaches it, possibly with length 0. The
+  callers then read stale nodes of the static lists: `GetNextSquare`
+  takes node 0 as the next tile (`0x47bf43`) or stores twelve nodes
+  (`min(len - 1, 12)` without sign, `0x47bbfe`). The port keeps the
+  static lists and does the same.
+- **kept as original, awaiting decision — FindPath's distance after no
+  progress.** When neither list gets closer, the route ends at the node
+  closest to the last node reached and `remaining` is measured to that
+  node, not to the destination (`0x447d41`). No caller reads it.
+- **awaiting decision — FindPath from a tile to itself (original defect,
+  not reproduced).** The Bresenham set-up then steps diagonally away and
+  never meets the destination, so the pre-pass and the walk would loop
+  for ever (`0x446ea0`, `0x4470e2`). Every caller tests this case first;
+  the port returns an empty route.
+- **awaiting decision — list spans without a check (original defect,
+  not reproduced).** FindPath subtracts a list's start index from its
+  count and from a node index without checking (`0x4476e0`,
+  `0x447b63`); a start past the end would copy gigabytes with
+  `rep movsd`. Never seen; the port treats such a span as empty. Some
+  appends also write one node past the 1000th before the limit test
+  (`0x446cda`, `0x44717c`); the port's lists have spare room for them.
+- **awaiting decision — no free infantry slot (original defect, not
+  reproduced).** When a soldier reserves a cell with all five slots
+  taken (possible only through a state rule of `CanUnitUseSquare`),
+  `MoveUnit` keeps shifting its mask into the vehicle and building bits
+  and indexes its slot offset table with a negative slot
+  (`0x47c8d4..0x47c900`, "Can't find a free slot for a soldier"); the
+  port takes slot 0.
+- **awaiting decision — zero speed and class 4 (original defect, not
+  reproduced).** `MoveUnit` divides by the speed without a check
+  (`0x47ca6b`; GetSpeed only warns "theSpeed == 0"), and GetSpeed reads
+  past its SPEED.BIN row for a movement class of 4 or more after a
+  warning (`0x48769c`). No template has either; the port counts no steps
+  and uses class 0.
+- **unverified — the return value of the crate pick-up `0x486e70`.**
+  `MoveUnit` drops the route and asks `GetNextSquare` again when the
+  pick-up returns non-zero (`0x47c7a8`). The function returns the crate
+  type byte on some paths; the port treats every crate or bloom that
+  `specials_enter_cell` handles as a pick-up. Compare per type.
+- **open — the MoveUnitSimple step (`0x47dc91..0x47de66`).** Its axis
+  test compares the pixel with `(dest -+ step / 2) >> 16` (arithmetic
+  shift, template speed), the port compares 16.16 values, and the port
+  still snaps the position onto the destination when the count runs
+  out. Not re-verified with this round's MoveUnit work.
 - **kept as original (original defect), awaiting decision — unarmed
   unit blocked by an enemy in route mode 2 or 3.** GetNextSquare moves the
   destination to the blocked tile and parks the old one before asking
@@ -309,6 +347,7 @@ or a port-only behaviour; the owner decides whether it stays),
 ## Earlier substitutions recorded as ADRs
 
 These were decided before the rule above and are listed so the owner can
-review them: [ADR 0003](adr/0003-route-finder-from-description.md) (route
-finder rebuilt from the description), [ADR 0004](adr/0004-menu-engine-deviations.md)
-(menu engine substitutions).
+review them: [ADR 0004](adr/0004-menu-engine-deviations.md) (menu engine
+substitutions). [ADR 0003](adr/0003-route-finder-from-description.md)
+(route finder rebuilt from the description) is superseded by
+[ADR 0006](adr/0006-route-finder-from-the-binary.md).
