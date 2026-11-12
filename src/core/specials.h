@@ -60,4 +60,14 @@ bool specials_hit_bloom(struct World *world, int x, int y);
    case after which MoveUnit plans its route again. */
 bool specials_enter_cell(struct World *world, int side, uint16_t unit_index, int x, int y);
 
+/* What 0x436660 returns for a cell without an active entry. */
+#define SPECIAL_NONE_AT_CELL 11
+
+/* 0x436660, the opponent's probe of a special cell (DoStopStartStuff,
+   0x406645): the active entry at (x, y) is "taken" without its effect - a
+   crate simply disappears, a bloom of stage 8 to 10 starts over or ends
+   (0x436da0), a bloom of stage 7 stays. Returns the entry's stage, or
+   SPECIAL_NONE_AT_CELL when there is none. */
+int specials_take_at(struct World *world, int x, int y);
+
 #endif

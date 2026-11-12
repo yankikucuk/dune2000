@@ -296,3 +296,8 @@ bool delivery_unload(World *world, Side *side, GameObject *carrier)
     delivery->units[entry] = DELIVERY_UNIT_DELIVERED;
     return true;
 }
+
+bool delivery_landing_cell(const World *world, int side, int *x, int *y)
+{
+    return landing_cell(world, side, x, y);
+}

@@ -40,4 +40,10 @@ bool delivery_starport_dock(const struct World *world, const Side *side, int *x,
    when the delivery is finished or abandoned. */
 bool delivery_unload(struct World *world, Side *side, GameObject *carrier);
 
+/* 0x486510: the cell next to (*x, *y) a unit of `side` may drive to - the
+   last unoccupied drivable cell of the 3 x 3 box, else the last drivable
+   one held by the side (then false). The computer opponent also sends a
+   hit unarmed unit there (DoStopStartStuff, 0x406366). */
+bool delivery_landing_cell(const struct World *world, int side, int *x, int *y);
+
 #endif

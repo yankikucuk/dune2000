@@ -352,3 +352,18 @@ bool specials_enter_cell(World *world, int side_index, uint16_t unit_index, int 
         return false;   /* nothing there, an immature bloom, or "an unsupported crate type" */
     }
 }
+
+int specials_take_at(World *world, int x, int y)
+{
+    int index = find_entry_at(&world->specials, x, y);
+    if (index == NO_SPECIAL) return SPECIAL_NONE_AT_CELL;
+    SpecialEntry *entry = &world->specials.entries[index];
+    int stage = entry->stage;
+    if (stage == BLOOM_FIRST_STAGE) return stage;
+    if (stage > BLOOM_FIRST_STAGE && stage <= BLOOM_LAST_STAGE) {
+        bloom_reset(world, entry);
+        return stage;
+    }
+    deactivate(world, entry);
+    return stage;
+}
