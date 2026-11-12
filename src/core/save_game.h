@@ -7,7 +7,7 @@
 
 #include <stdbool.h>
 
-#define SAVE_GAME_VERSION 1
+#define SAVE_GAME_VERSION 2     /* 2: 16-bit route budget and wait of units */
 
 typedef struct SaveHeader {
     char magic[8];              /* "D2KSAVE\0" */

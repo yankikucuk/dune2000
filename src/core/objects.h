@@ -99,8 +99,10 @@ typedef struct Unit {
     uint16_t refinery_index, repair_pad_index;   /* +0x58, +0x5a */
     uint8_t waypoint_x[WAYPOINT_COUNT];          /* +0x5c */
     uint8_t waypoint_y[WAYPOINT_COUNT];          /* +0x68 */
-    uint8_t waypoint_count, route_mode, route_budget; /* +0x74 .. +0x76 */
-    uint8_t route_wait, route_blocked;           /* +0x78, +0x7a */
+    uint8_t waypoint_count, route_mode;          /* +0x74, +0x75 */
+    uint16_t route_budget;                       /* +0x76 length budget of the stored route (spec 10.5) */
+    uint16_t route_wait;                         /* +0x78 wait in ticks; GetNextSquare sets up to 0x35f */
+    uint8_t route_blocked;                       /* +0x7a blocked on the last call */
 } Unit;
 
 /* Building flags (+0x28, spec 7.3.2). */
