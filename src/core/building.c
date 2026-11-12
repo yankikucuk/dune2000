@@ -702,12 +702,11 @@ static void state_dying(World *world, Side *side, GameObject *object, bool *aliv
         return;
     }
     /* 0x483f96: at countdown 25 unless removed silently (0x10000);
-       SpawnSurvivors makes its own template 0x200 and 0x2000 tests. The
-       original does not test 0x80000 here, so a building destroyed during
-       its sale gets a second batch; the port keeps that test (recorded in
-       docs/KNOWN-DIFFERENCES.md, awaiting decision). */
-    if (building->death_countdown == SURVIVOR_COUNTDOWN
-        && !(building->flags & (BUILDING_SILENT_REMOVAL | BUILDING_SURVIVORS_SPAWNED))) {
+       SpawnSurvivors makes its own template 0x200 and 0x2000 tests. Flag
+       0x80000 is not tested, so a building destroyed during its sale,
+       after the sale let its survivors out, gets a second batch (an
+       original defect kept as original, docs/KNOWN-DIFFERENCES.md). */
+    if (building->death_countdown == SURVIVOR_COUNTDOWN && !(building->flags & BUILDING_SILENT_REMOVAL)) {
         building_spawn_survivors(world, side, building);
     }
     if (building->death_countdown > 0) {

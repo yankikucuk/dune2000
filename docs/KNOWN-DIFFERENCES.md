@@ -95,12 +95,12 @@ or a port-only behaviour; the owner decides whether it stays),
   which no special id names, so it can never be built: a queued record
   is dropped without refund and the opponent never queues it. The port
   does the same (`src/core/production.c`, `primary_factory_for`).
-- **awaiting decision — second survivors after a sale (original defect,
-  not reproduced).** The death countdown spawns survivors at 25 unless
-  the building is removed silently (`0x483f96`: only flag `0x10000` is
-  tested); it does not test `0x80000`, so a building destroyed during its
-  sell animation, after the sale already let its survivors out
-  (`0x483c61`), gets a second batch. The port keeps the `0x80000` test
+- **kept as original (original defect), awaiting decision — second
+  survivors after a sale.** The death countdown spawns survivors at 25
+  unless the building is removed silently (`0x483f96`: only flag
+  `0x10000` is tested); it does not test `0x80000`, so a building
+  destroyed during its sell animation, after the sale already let its
+  survivors out (`0x483c61`), gets a second batch. The port does the same
   (`src/core/building.c`, `state_dying`).
 - **open — Death Hand launch details.** Found while checking order 48,
   not changed: (a) the target is `order − rand % (2 × accuracy) +

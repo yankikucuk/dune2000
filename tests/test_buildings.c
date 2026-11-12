@@ -512,9 +512,36 @@ static void test_survivor_rand_draws(void)
     free(data);
 }
 
+/* The death countdown (0x483f96) spawns survivors at 25 unless the
+   building is removed silently (0x10000); it does not test 0x80000, so a
+   building whose sale already let its survivors out gets a second batch
+   when it is destroyed (an original defect, kept). */
+static void test_death_survivors_gate(void)
+{
+    for (int silent = 0; silent <= 1; silent++) {
+        GameData *data = make_data();
+        World *world = make_world(data, 24, 5000);
+        Side *side = &world->sides[0];
+        uint16_t yard = building_spawn(world, 0, YARD, 4, 4, true, false, true);
+        Building *building = &side_object(side, yard)->as.building;
+        building->flags |= BUILDING_SURVIVORS_SPAWNED;    /* as after the sale's batch (0x483c78) */
+        if (silent) building->flags |= BUILDING_SILENT_REMOVAL;
+        building_destroy(world, 0, yard, false);
+        run(world, 10);    /* the countdown passes 25 */
+        int survivors = 0;
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            survivors += side_object(side, i)->as.unit.template_index == INFANTRY;
+        }
+        EXPECT(silent ? survivors == 0 : survivors > 0);
+        free(world);
+        free(data);
+    }
+}
+
 int main(void)
 {
     test_survivors_walk_out();
+    test_death_survivors_gate();
     test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();
