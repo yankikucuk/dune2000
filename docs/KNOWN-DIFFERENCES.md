@@ -84,6 +84,50 @@ or a port-only behaviour; the owner decides whether it stays),
   (`0x452ae0..0x452be4`, `0x43dc40`, template `0x6cec25` CONCRETE). The
   port skips them; of the shipped maps only `TEST.MAP` uses them.
 
+## Production, palace items and survivors
+
+- **awaiting decision — factory lookup by kind instead of type id (port
+  only).** `0x42ab00` maps the unit's factory type id (`+0x28`) through
+  the special ids `0x6cec19..0x6cec24` to a primary slot
+  (`0x42ab29..0x42ac56`); any other type id only warns ("Unit expects to
+  arrive from unknown building type") and finds no factory. FR NON
+  STEALTH (template 22) has factory type 5, the Fremen barracks, which no
+  special id names, so in the original it has no factory: its queue
+  record is dropped and the opponent never queues it. The port maps the
+  type id to a building kind (`src/core/production.c`,
+  `production_find_factory`), so the side's primary barracks (kind 11,
+  which the Fremen barracks is) builds it. The palace fallback order also
+  differs (original 19 → 17 → 18, 17 → 19 → 18, 18 → 17 → 19; port the
+  ordered kind, then 18, 17, 19) but the owner-mask test and the list
+  search make that unobservable. Making the port exact makes the unit
+  unbuildable, which looks like an original defect, so it waits for the
+  owner.
+- **awaiting decision — second survivors after a sale (original defect,
+  not reproduced).** The death countdown spawns survivors at 25 unless
+  the building is removed silently (`0x483f96`: only flag `0x10000` is
+  tested); it does not test `0x80000`, so a building destroyed during its
+  sell animation, after the sale already let its survivors out
+  (`0x483c61`), gets a second batch. The port keeps the `0x80000` test
+  (`src/core/building.c`, `state_dying`).
+- **open — Death Hand launch details.** Found while checking order 48,
+  not changed: (a) the target is `order − rand % (2 × accuracy) +
+  accuracy` per axis (`0x440506..0x44055a`), the port adds `rand % (2 ×
+  accuracy) − accuracy`; (b) `0x486ae0` launches only from the primary
+  palace of kind 17 (slot `0x260aa`, `0x486afc`) and does nothing at all
+  without one, no unit and no "Death Hand launched" (`0x486b0b`), while
+  the port also tries kinds 18 and 19 and, with no palace, launches from
+  the target tile and always announces (`src/core/orders.c`,
+  `launch_death_hand`).
+- **awaiting decision — Death Hand with accuracy 0 (original defect, not
+  reproduced).** With `DeathHandAccuracy` 0 the original divides by zero
+  (`div` at `0x440522`); the port skips the offset. The shipped value is
+  not 0.
+- **awaiting decision — unit added outside the map (original defect, not
+  reproduced).** `ModelAddUnit` only warns ("Unit added at %d %d, outside
+  map area", `0x43d336`) and goes on, reading and writing a cell outside
+  the map; the port refuses a ground unit off the map
+  (`src/core/unit.c`, `unit_spawn`).
+
 ## Units and transport
 
 - **awaiting decision — stray frame under an empty carryall (original
