@@ -170,8 +170,51 @@ static void test_outcome_and_save(void)
     free(data);
 }
 
+/* ADDUNITS (0x43bcc6): each unit takes the next free walk-and-drive cell
+   of the spiral around the event cell (0x4a2ce0, radius 12); the event
+   cell itself, infantry-only rock and occupied cells are passed over. */
+static void test_add_units_spread(void)
+{
+    GameData *data = make_data();
+    MissionFile *mission = make_mission();
+    World *world = make_world(data, mission);
+    map_cell(&world->map, 9, 10)->flags &= ~(uint32_t)CELL_DRIVE_ON;    /* infantry only */
+    unit_spawn(world, 1, TANK, 9, 11, 9, 11, 0, 0);                      /* taken */
+    MissionEvent event;
+    memset(&event, 0, sizeof event);
+    event.action = ACTION_ADD_UNITS;
+    event.side = 0;
+    event.x = 10;
+    event.y = 10;
+    event.unit_count = 8;
+    for (int i = 0; i < 8; i++) event.unit[i] = TANK;
+    campaign_execute_event(world, &event);
+    const Side *side = &world->sides[0];
+    EXPECT(side->lists[OBJECT_UNIT].count == 8);
+    int xs[8], ys[8], n = 0;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const Unit *unit = &side_object_const(side, i)->as.unit;
+        EXPECT(!(unit->tile_x == 10 && unit->tile_y == 10));
+        EXPECT(!(unit->tile_x == 9 && unit->tile_y == 10) && !(unit->tile_x == 9 && unit->tile_y == 11));
+        EXPECT(abs(unit->tile_x - 10) <= 2 && abs(unit->tile_y - 10) <= 2);
+        for (int k = 0; k < n; k++) EXPECT(xs[k] != unit->tile_x || ys[k] != unit->tile_y);
+        xs[n] = unit->tile_x;
+        ys[n] = unit->tile_y;
+        n++;
+    }
+    /* the first free cell of the spiral: west is rock, south-west taken,
+       so south */
+    bool south = false;
+    for (int k = 0; k < n; k++) south |= xs[k] == 10 && ys[k] == 11;
+    EXPECT(n == 8 && south);
+    free(world);
+    free(mission);
+    free(data);
+}
+
 int main(void)
 {
+    test_add_units_spread();
     test_events();
     test_outcome_and_save();
     return 0;

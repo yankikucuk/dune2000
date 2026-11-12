@@ -2,6 +2,7 @@
 #include "core/building.h"
 #include "core/credits.h"
 #include "core/delivery.h"
+#include "core/movement.h"
 #include "core/opponent.h"
 #include "core/shroud.h"
 #include "core/unit.h"
@@ -155,8 +156,15 @@ void campaign_execute_event(World *world, const MissionEvent *event)
         break;
     case ACTION_ADD_UNITS:
         if (event->side < SIDE_COUNT) {
+            /* 0x43bcc6: every unit starts the search at the event cell and
+               takes the next free walk-and-drive cell spiralling outward up
+               to 12 tiles (0x4a2ce0, the event cell itself is never
+               tested); when none is free it is added on the event cell,
+               as the original ignores the result */
             for (int i = 0; i < event->unit_count && i < 20; i++) {
-                unit_spawn(world, event->side, event->unit[i], event->x, event->y, event->x, event->y, 0, 0);
+                int x = event->x, y = event->y;
+                movement_free_cell_spiral(world, &x, &y, 12);
+                unit_spawn(world, event->side, event->unit[i], x, y, x, y, 0, 0);
             }
         }
         break;
