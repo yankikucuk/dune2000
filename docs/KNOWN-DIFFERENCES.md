@@ -12,6 +12,11 @@ is fixed or left out only when the owner decides so; until then it is
 marked **awaiting decision** here, and so is every behaviour that exists
 only in the port.
 
+The full coverage audit of 2026-11-12 (every original function classified
+as exact, partial, described, missing or not needed, with ranked findings)
+lives in [coverage/](coverage/README.md); its findings are the open backlog
+alongside the entries below.
+
 Status words: **open** (original behaviour still to implement),
 **deferred** (waits for a larger feature, e.g. network play),
 **unverified** (needs checking), **awaiting decision** (an original defect
