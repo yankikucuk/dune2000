@@ -277,8 +277,76 @@ static void test_flash_counters(void)
     free(data);
 }
 
+static void click_at(Interface *interface, World *world, InputState *input, int x, int y)
+{
+    static UiResource ui;
+    input->mouse_x = x;
+    input->mouse_y = y;
+    input->left_pressed = true;
+    input->left_released = false;
+    interface_update(interface, world, input, &ui);
+    input->left_pressed = false;
+    input->left_released = true;
+    interface_update(interface, world, input, &ui);
+    input->left_released = false;
+}
+
+/* 0x42d602 .. 0x42d6a0 with 0x42b1d0: the second click on a selected yard
+   makes it primary only with two yards and not yet primary; 0x42d4a7 /
+   0x42d85d: with nothing selected another side's unit or real building
+   is selected for viewing, and the box draws for it. */
+static void test_primary_and_viewing(void)
+{
+    GameData *data = make_data();
+    data->templates.buildings[0].kind = BUILDING_KIND_CONSTRUCTION_YARD;
+    World *world = make_world(data);
+    for (int i = 0; i < 32 * 32; i++) world->map.cells[i].shroud = 0;
+    uint16_t first = building_spawn(world, 0, 0, 2, 2, true, false, true);
+    uint16_t second = building_spawn(world, 0, 0, 6, 2, true, false, true);
+    for (int s = 0; s < 2; s++) {
+        Building *b = &side_object(&world->sides[0], s == 0 ? first : second)->as.building;
+        b->flags &= ~(uint32_t)(BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION | BUILDING_PRIMARY);
+    }
+    uint16_t enemy = unit_spawn(world, 1, TRIKE, 10, 8, 10, 8, 0, 0);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    InputState input = {0};
+    int yard_x = 6 * 32 + 16, yard_y = VIEW_TOP + 2 * 32 + 16;
+    click_at(interface, world, &input, yard_x, yard_y);
+    EXPECT(interface->selection.building == second && world->orders.count == 0);
+    world->sides[0].buildings_of_type[0] = 1;
+    click_at(interface, world, &input, yard_x, yard_y);
+    EXPECT(world->orders.count == 0);                          /* a single yard: no primary */
+    world->sides[0].buildings_of_type[0] = 2;
+    click_at(interface, world, &input, yard_x, yard_y);
+    EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_SET_PRIMARY);
+    EXPECT(interface->new_message_count == 1 && interface->new_messages[0] == MESSAGE_PRIMARY);
+    side_object(&world->sides[0], second)->as.building.flags |= BUILDING_PRIMARY;
+    click_at(interface, world, &input, yard_x, yard_y);
+    EXPECT(world->orders.count == 1);                          /* already primary */
+    /* right click clears; then the enemy trike is selected for viewing */
+    static UiResource ui;
+    input.right_pressed = true;
+    interface_update(interface, world, &input, &ui);
+    input.right_pressed = false;
+    click_at(interface, world, &input, 10 * 32 + 16, VIEW_TOP + 8 * 32 + 16);
+    Unit *viewed = &side_object(&world->sides[1], enemy)->as.unit;
+    EXPECT(viewed->selected == 1 && interface->selection.unit_count == 0 && interface->selection.building == NO_OBJECT);
+    EXPECT(side_object(&world->sides[0], second)->as.building.selected == 0);
+    /* the box of a viewed unit draws (without the own side's marks) */
+    data->sprite_index.health_bar[1] = SPRITE_NONE;
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    DisplayRecordInfo record = {OBJECT_UNIT, 1, enemy, 100, 100, SPRITE_NONE};
+    game_view_draw_selection(buffer, world, data, &record);
+    free(buffer);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_primary_and_viewing();
     test_move_markers();
     test_message_lines();
     test_box_select();

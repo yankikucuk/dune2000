@@ -316,19 +316,51 @@ static void queue_parameter_order(Interface *interface, World *world, int type, 
 
 /* ---- selection ---- */
 
+/* 0x4a2390: the selected bytes of every side's units and buildings are
+   cleared; another side's objects can be selected for viewing. */
 static void clear_selection(Interface *interface, World *world)
 {
-    Side *side = &world->sides[interface->local_side];
-    for (int i = 0; i < interface->selection.unit_count; i++) {
-        GameObject *object = side_object(side, interface->selection.units[i]);
-        if (object->kind == OBJECT_UNIT) object->as.unit.selected = 0;
-    }
-    if (interface->selection.building != NO_OBJECT) {
-        GameObject *object = side_object(side, interface->selection.building);
-        if (object->kind == OBJECT_BUILDING) object->as.building.selected = 0;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            side_object(side, i)->as.unit.selected = 0;
+        }
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+            side_object(side, i)->as.building.selected = 0;
+        }
     }
     interface->selection.unit_count = 0;
     interface->selection.building = NO_OBJECT;
+}
+
+static void select_unit(Interface *interface, World *world, uint16_t index, bool toggle);
+
+/* 0x4a2650: a click selects one unit of any side (not flying or carried,
+   not leaving a factory with no steps left, not dying): alone, or with
+   `toggle` (Shift) its selection flips. Own units also join the order
+   list. */
+static void select_any_unit(Interface *interface, World *world, int side, uint16_t index, bool toggle)
+{
+    Unit *unit = &side_object(&world->sides[side], index)->as.unit;
+    if (unit->flags & (UNIT_AIR | UNIT_CARRIED)) return;
+    if (unit->state == UNIT_STATE_DYING || (unit->state == UNIT_STATE_MOVE_TO_TILE && unit->steps_left == 0)) return;
+    if (!toggle) clear_selection(interface, world);
+    if (side == interface->local_side) {
+        select_unit(interface, world, index, toggle);
+        return;
+    }
+    unit->selected = toggle ? !unit->selected : 1;
+}
+
+/* 0x4a26b0: everything is deselected, then the building of any side is
+   selected unless it is dying or building up / being sold (+0x28 & 6). */
+static void select_any_building(Interface *interface, World *world, int side, uint16_t index)
+{
+    clear_selection(interface, world);
+    Building *building = &side_object(&world->sides[side], index)->as.building;
+    if (building->state == BUILDING_STATE_DYING || (building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION))) return;
+    building->selected = 1;
+    if (side == interface->local_side) interface->selection.building = index;
 }
 
 static void select_unit(Interface *interface, World *world, uint16_t index, bool toggle)
@@ -346,13 +378,6 @@ static void select_unit(Interface *interface, World *world, uint16_t index, bool
     if (interface->selection.unit_count >= SELECTION_MAX) return;
     interface->selection.units[interface->selection.unit_count++] = index;
     object->as.unit.selected = 1;
-}
-
-static void select_building(Interface *interface, World *world, uint16_t index)
-{
-    clear_selection(interface, world);
-    interface->selection.building = index;
-    side_object(&world->sides[interface->local_side], index)->as.building.selected = 1;
 }
 
 /* Drop dead or consumed units from the selection every frame. */
@@ -675,6 +700,235 @@ static void order_ground(Interface *interface, World *world, const InputState *i
                               input->mouse_y - VIEW_TOP + interface->view.scroll_y);
 }
 
+/* The units answer a click with their selection voice (0x4874a0(0)). */
+static void answer_selection(Interface *interface)
+{
+    interface->response_count = 1;
+    interface->response_confirm = false;
+}
+
+/* 0x441d80: the special action of one unit (deploy, detonate, thump, cloak). */
+static void queue_special_action(Interface *interface, World *world, uint16_t unit, int tile_x, int tile_y)
+{
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SPECIAL_ACTION;
+    order.side = (uint8_t)interface->local_side;
+    order.tile_x = (uint16_t)tile_x;
+    order.tile_y = (uint16_t)tile_y;
+    order.target_index = NO_OBJECT;
+    order.count = 1;
+    order.list[0] = (int16_t)unit;
+    orders_queue(world, &order);
+}
+
+/* A click on an own unit without Ctrl (0x42d24d .. 0x42d3ce): Shift flips
+   its selection; an unselected unit is selected alone; a selected one
+   uses its special action where it can - an MCV where the yard fits (else
+   the CANTDEPLOY voice and nothing more), a Devastator not already
+   detonating (state 31), a Thumper on sand, a saboteur with a full
+   stealth meter (0xa0) - and is otherwise selected alone. Every outcome
+   but the MCV's answers with the selection voice. */
+static void click_own_unit(Interface *interface, World *world, const InputState *input, uint16_t index, int tile_x, int tile_y)
+{
+    int side = interface->local_side;
+    const Unit *unit = &side_object(&world->sides[side], index)->as.unit;
+    if (input->shift || !unit->selected) {
+        select_any_unit(interface, world, side, index, input->shift);
+        answer_selection(interface);
+        return;
+    }
+    switch (world->data->templates.units[unit->template_index].special_kind) {
+    case KIND_MCV:
+        if (building_mcv_area_free(world, tile_x, tile_y)) queue_special_action(interface, world, index, tile_x, tile_y);
+        else announce(interface, MESSAGE_CANT_DEPLOY);
+        return;
+    case KIND_DEVASTATOR:
+        if (unit->state == UNIT_STATE_SELF_DESTRUCT) return;
+        queue_special_action(interface, world, index, tile_x, tile_y);
+        break;
+    case KIND_THUMPER:
+        if (map_cell(&world->map, tile_x, tile_y)->flags & CELL_SAND) queue_special_action(interface, world, index, tile_x, tile_y);
+        else select_any_unit(interface, world, side, index, false);
+        break;
+    case KIND_SABOTEUR:
+        if (unit->cargo >= SABOTEUR_STEALTH_FULL) queue_special_action(interface, world, index, tile_x, tile_y);
+        else select_any_unit(interface, world, side, index, false);
+        break;
+    default:
+        select_any_unit(interface, world, side, index, false);
+        break;
+    }
+    answer_selection(interface);
+}
+
+/* A click on another side's unit, or on any unit with Ctrl (0x42d3d3 ..
+   0x42d51b): an ally's unit is selected for viewing; otherwise selected
+   units flash it and attack it (Alt with a crusher over drivable ground
+   runs it over); else a selected own building that reaches the cell
+   (0x47f420) attacks it; failing that the unit is selected for viewing. */
+static void click_other_unit(Interface *interface, World *world, const InputState *input, int side, uint16_t index,
+                             int tile_x, int tile_y)
+{
+    if (is_friendly(interface, world, side) && !input->ctrl) {
+        select_any_unit(interface, world, side, index, false);
+        return;
+    }
+    if (interface->selection.unit_count > 0) {
+        side_object(&world->sides[side], index)->as.unit.flash_countdown = 7;    /* 0x487570 */
+        if (crush_wanted(interface, world, input, side, index, tile_x, tile_y)) {
+            queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, side, index);
+        } else {
+            queue_selection_order(interface, world, ORDER_ATTACK_UNIT, tile_x, tile_y, side, index);
+        }
+        return;
+    }
+    uint16_t own = interface->selection.building;
+    if (own != NO_OBJECT
+        && building_can_attack_tile(world, side_object(&world->sides[interface->local_side], own), tile_x, tile_y, false)) {
+        side_object(&world->sides[side], index)->as.unit.flash_countdown = 7;
+        queue_building_order(interface, world, ORDER_BUILDING_ATTACK_UNIT, own, side, index);
+        return;
+    }
+    select_any_unit(interface, world, side, index, false);
+}
+
+/* 0x47f670: the cell of the target building nearest to (x, y) among its
+   solid cells, by squared distance; like the original a cell at distance
+   0 is replaced by the next one examined. */
+static void nearest_building_cell(const World *world, const Building *target, int x, int y, int *out_x, int *out_y)
+{
+    const BuildingTemplate *template = &world->data->templates.buildings[target->template_index];
+    int origin_x = (pixel_of(target->x) + 16) / TILE_PIXELS;
+    int origin_y = (pixel_of(target->y) - template->height_px + 16) / TILE_PIXELS;
+    unsigned best = 0;
+    *out_x = origin_x;
+    *out_y = origin_y;
+    for (int row = 0; row < 4; row++) {
+        for (int column = 0; column < 4; column++) {
+            if (!((template->solid_mask >> (row * 4 + column)) & 1u)) continue;
+            int dx = origin_x + column - x, dy = origin_y + row - y;
+            unsigned distance = (unsigned)(dx * dx + dy * dy);
+            if (distance < best || best == 0) {
+                best = distance;
+                *out_x = origin_x + column;
+                *out_y = origin_y + row;
+            }
+        }
+    }
+}
+
+
+/* 0x47f810 / 0x47f770: whether the selected own building reaches the
+   target building at the target's cell nearest to the attacker's cell
+   ((x + 16) / 32, (y - height + 16) / 32). */
+static bool building_reaches_building(Interface *interface, World *world, uint16_t attacker, const Building *target)
+{
+    GameObject *object = side_object(&world->sides[interface->local_side], attacker);
+    const Building *own = &object->as.building;
+    int height = world->data->templates.buildings[own->template_index].height_px;
+    int from_x = (pixel_of(own->x) + 16) / TILE_PIXELS, from_y = (pixel_of(own->y) - height + 16) / TILE_PIXELS;
+    int tile_x, tile_y;
+    nearest_building_cell(world, target, from_x, from_y, &tile_x, &tile_y);
+    return building_can_attack_tile(world, object, tile_x, tile_y, false);
+}
+
+/* 0x42b1d0: a building can become primary when the side owns more than
+   one of its type and its kind is a yard, a factory, a barracks or WOR, a
+   starport or a palace (the table at 0x42b23c). */
+static bool primary_allowed(const World *world, int side, const BuildingTemplate *template)
+{
+    if (world->sides[side].buildings_of_type[template->type_id] <= 1) return false;
+    switch (template->kind) {
+    case BUILDING_KIND_CONSTRUCTION_YARD: case BUILDING_KIND_LIGHT_FACTORY: case BUILDING_KIND_HEAVY_FACTORY:
+    case BUILDING_KIND_HIGH_TECH: case BUILDING_KIND_BARRACKS: case BUILDING_KIND_WOR: case BUILDING_KIND_STARPORT:
+    case BUILDING_KIND_PALACE_A: case BUILDING_KIND_PALACE_B: case BUILDING_KIND_PALACE_C:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* 0x4a2540: one of the selected own units is a vehicle. */
+static bool selection_has_vehicle(const Interface *interface, const World *world)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        const Unit *unit = &side_object_const(side, interface->selection.units[i])->as.unit;
+        if (!world->data->templates.units[unit->template_index].infantry) return true;
+    }
+    return false;
+}
+
+/* A click on an own building without Ctrl (0x42d549 .. 0x42d6a8): only
+   harvesters selected and a refinery, or a vehicle selected and a repair
+   pad, give that order (the building flashes, the units answer);
+   otherwise a real building (template 0x200) is selected, and clicking
+   it again while selected makes it primary with the PRIMARY voice when
+   0x42b1d0 allows and it is not primary yet. */
+static void click_own_building(Interface *interface, World *world, uint16_t index, int tile_x, int tile_y)
+{
+    int side = interface->local_side;
+    Building *building = &side_object(&world->sides[side], index)->as.building;
+    const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+    if (selection_all_of_kind(interface, world, KIND_HARVESTER) && template->kind == BUILDING_KIND_REFINERY) {
+        queue_selection_order(interface, world, ORDER_HARVESTER_TO_REFINERY, tile_x, tile_y, side, index);
+        building->flash_countdown = 7;    /* 0x487580 */
+        return;
+    }
+    if (interface->selection.unit_count > 0 && template->kind == BUILDING_KIND_REPAIR_PAD && selection_has_vehicle(interface, world)) {
+        queue_selection_order(interface, world, ORDER_REPAIR_UNIT, tile_x, tile_y, side, index);
+        building->flash_countdown = 7;
+        return;
+    }
+    if (!(template->initial_flags & BUILDING_REAL)) return;
+    if (!building->selected) {
+        select_any_building(interface, world, side, index);
+        return;
+    }
+    if (!primary_allowed(world, side, template) || (building->flags & BUILDING_PRIMARY)) return;
+    queue_building_order(interface, world, ORDER_SET_PRIMARY, index, side, index);
+    announce(interface, MESSAGE_PRIMARY);
+}
+
+/* A click on another side's building, or on an own one with Ctrl
+   (0x42d6ad .. 0x42d858): an ally's real building is selected for
+   viewing; otherwise a selected own building that reaches it attacks it,
+   else selected units attack it (Ctrl on an own building needs an armed
+   unit; only saboteurs need a building they may enter, only engineers
+   one they may capture), the target flashing; with nothing selected, or
+   an own building out of reach, a real building is selected for viewing. */
+static void click_other_building(Interface *interface, World *world, const InputState *input, int side, uint16_t index,
+                                 int tile_x, int tile_y)
+{
+    Building *building = &side_object(&world->sides[side], index)->as.building;
+    bool real = (world->data->templates.buildings[building->template_index].initial_flags & BUILDING_REAL) != 0;
+    if (is_friendly(interface, world, side) && !input->ctrl) {
+        if (real) select_any_building(interface, world, side, index);
+        return;
+    }
+    uint16_t own = interface->selection.building;
+    if (own != NO_OBJECT) {
+        if (building_reaches_building(interface, world, own, building)) {
+            building->flash_countdown = 7;
+            queue_building_order(interface, world, ORDER_BUILDING_ATTACK_BUILDING, own, side, index);
+        } else if (real) {
+            select_any_building(interface, world, side, index);
+        }
+        return;
+    }
+    if (interface->selection.unit_count == 0) {
+        if (real) select_any_building(interface, world, side, index);
+        return;
+    }
+    if (side == interface->local_side && !selection_has_armed_unit(interface, world)) return;
+    if (selection_all_of_kind(interface, world, KIND_SABOTEUR) && !(building->flags & BUILDING_REAL)) return;
+    if (selection_all_of_kind(interface, world, KIND_ENGINEER) && !(building->flags & BUILDING_CAPTURABLE)) return;
+    building->flash_countdown = 7;    /* 0x487580 */
+    queue_selection_order(interface, world, ORDER_ATTACK_BUILDING, tile_x, tile_y, side, index);
+}
+
+/* A click in the view in the normal cursor mode (0x42d120 .. 0x42d8fb). */
 static void click_map_normal(Interface *interface, World *world, const InputState *input, int tile_x, int tile_y)
 {
     if (shroud_is_hidden(map_cell(&world->map, tile_x, tile_y))) {
@@ -690,97 +944,22 @@ static void click_map_normal(Interface *interface, World *world, const InputStat
     int side;
     uint16_t index;
     ObjectKind kind = interface_object_at(world, &interface->view, input->mouse_x, input->mouse_y, &side, &index);
-    Side *mine = &world->sides[interface->local_side];
     /* 0x42d239: Ctrl turns a click on an own unit or building into an
        attack on it, as if it belonged to an enemy */
-    if (kind == OBJECT_UNIT && side == interface->local_side && !input->ctrl) {
-        GameObject *object = side_object(mine, index);
-        const UnitTemplate *template = &world->data->templates.units[object->as.unit.template_index];
-        bool selected = object->as.unit.selected;
-        if (selected && !input->shift) {
-            int special = template->special_kind;
-            /* a saboteur cloaks only with a full stealth meter (0x42d38a) */
-            bool ready = special != KIND_SABOTEUR || object->as.unit.cargo >= SABOTEUR_STEALTH_FULL;
-            if ((special == KIND_MCV || special == KIND_DEVASTATOR || special == KIND_THUMPER || special == KIND_SABOTEUR) && ready) {
-                queue_selection_order(interface, world, ORDER_SPECIAL_ACTION, tile_x, tile_y, 0, NO_OBJECT);
-                return;
-            }
-        }
-        if (!input->shift) clear_selection(interface, world);
-        interface->selection.building = NO_OBJECT;
-        select_unit(interface, world, index, input->shift);
-        interface->response_count = 1;
-        interface->response_confirm = false;
-        return;
-    }
+    bool own = side == interface->local_side && !input->ctrl;
     if (kind == OBJECT_UNIT) {
-        if (is_friendly(interface, world, side) && !input->ctrl) {
-            /* 0x42d3ec: an ally's unit is not attacked (the original selects
-               it for viewing; the port's selection holds own objects only) */
-            clear_selection(interface, world);
-            return;
-        }
-        /* the target flashes grey for a moment (0x487570: +0x1d = 7) */
-        side_object(&world->sides[side], index)->as.unit.flash_countdown = 7;
-        if (interface->selection.unit_count > 0) {
-            if (crush_wanted(interface, world, input, side, index, tile_x, tile_y)) queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, side, index);
-            else queue_selection_order(interface, world, ORDER_ATTACK_UNIT, tile_x, tile_y, side, index);
-        } else if (interface->selection.building != NO_OBJECT) {
-            queue_building_order(interface, world, ORDER_BUILDING_ATTACK_UNIT, interface->selection.building, side, index);
-        }
-        return;
-    }
-    if (kind == OBJECT_BUILDING && side == interface->local_side && !input->ctrl) {
-        GameObject *object = side_object(mine, index);
-        int building_kind = world->data->templates.buildings[object->as.building.template_index].kind;
-        if (interface->selection.unit_count > 0) {
-            bool harvesters = true, vehicles = true;
-            for (int i = 0; i < interface->selection.unit_count; i++) {
-                const UnitTemplate *template = &world->data->templates.units[side_object(mine, interface->selection.units[i])->as.unit.template_index];
-                if (template->special_kind != KIND_HARVESTER) harvesters = false;
-                if (template->infantry) vehicles = false;
-            }
-            if (harvesters && building_kind == BUILDING_KIND_REFINERY) {
-                queue_selection_order(interface, world, ORDER_HARVESTER_TO_REFINERY, tile_x, tile_y, side, index);
-                return;
-            }
-            if (vehicles && building_kind == BUILDING_KIND_REPAIR_PAD) {
-                queue_selection_order(interface, world, ORDER_REPAIR_UNIT, tile_x, tile_y, side, index);
-                return;
-            }
-        }
-        if (interface->selection.building == index) {
-            queue_building_order(interface, world, ORDER_SET_PRIMARY, index, side, index);
-            announce(interface, MESSAGE_PRIMARY);
-            return;
-        }
-        select_building(interface, world, index);
+        if (own) click_own_unit(interface, world, input, index, tile_x, tile_y);
+        else click_other_unit(interface, world, input, side, index, tile_x, tile_y);
         return;
     }
     if (kind == OBJECT_BUILDING) {
-        Building *building = &side_object(&world->sides[side], index)->as.building;
-        if (is_friendly(interface, world, side) && side != interface->local_side && !input->ctrl) return;    /* 0x42d6c8 */
-        if (interface->selection.unit_count > 0) {
-            /* Ctrl on an own building needs an armed unit (0x42d79d) */
-            if (side == interface->local_side && !selection_has_armed_unit(interface, world)) return;
-            /* 0x42d7aa: a selection of only saboteurs needs a building they
-               may enter (0x200), only engineers one they may capture (0x400);
-               otherwise nothing happens. The target flashes when ordered. */
-            if (selection_all_of_kind(interface, world, KIND_SABOTEUR) && !(building->flags & BUILDING_REAL)) return;
-            if (selection_all_of_kind(interface, world, KIND_ENGINEER) && !(building->flags & BUILDING_CAPTURABLE)) return;
-            building->flash_countdown = 7;    /* 0x487580: +0x38 = 7 */
-            queue_selection_order(interface, world, ORDER_ATTACK_BUILDING, tile_x, tile_y, side, index);
-        } else if (interface->selection.building != NO_OBJECT) {
-            building->flash_countdown = 7;
-            queue_building_order(interface, world, ORDER_BUILDING_ATTACK_BUILDING, interface->selection.building, side, index);
-        }
+        if (own) click_own_building(interface, world, index, tile_x, tile_y);
+        else click_other_building(interface, world, input, side, index, tile_x, tile_y);
         return;
     }
-    if (interface->selection.unit_count > 0) {
-        order_ground(interface, world, input, tile_x, tile_y);
-        return;
-    }
-    clear_selection(interface, world);
+    /* open ground: an order for selected units; with none nothing happens
+       and a selected building stays selected (0x42d8c2 .. 0x42d903) */
+    if (interface->selection.unit_count > 0) order_ground(interface, world, input, tile_x, tile_y);
 }
 
 static void click_map(Interface *interface, World *world, const InputState *input)
