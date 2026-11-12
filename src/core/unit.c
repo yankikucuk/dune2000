@@ -56,6 +56,13 @@ static const uint16_t THIN_EDGE_TILE[256] = {
     760, 760, 796, 796, 760, 760, 770, 770, 768, 768, 785, 773, 768, 768, 772, 793
 };
 
+/* Pixel position of each infantry sub-slot inside a tile, from the tile's
+   top left corner (table 0x4c63a8, the same values as movement.c's
+   SLOT_OFFSET_X / SLOT_OFFSET_Y); ModelAddUnit moves a new soldier from the
+   tile centre to its slot (0x43d922 .. 0x43d953). */
+static const int SPAWN_SLOT_X[5] = {16, 23, 23, 7, 7};
+static const int SPAWN_SLOT_Y[5] = {21, 14, 26, 26, 14};
+
 static const UnitTemplate *template_of(const World *world, const Unit *unit)
 {
     return &world->data->templates.units[unit->template_index];
@@ -316,6 +323,42 @@ uint16_t unit_nearest_refinery(World *world, Side *side, int x, int y)
     return best;
 }
 
+/* 0x43d2fc .. 0x43d374: every unit except the carryall, frigate,
+   ornithopter, Death Hand and sandworm (kinds 2, 8, 9, 10, 5; a bird is
+   tested too) is refused on a building cell (bit 4) whose occupant side
+   (bits 0..2) is another side's. */
+static bool spawn_refused_on_building(const World *world, int kind, int side_index, int x, int y)
+{
+    if (kind == KIND_CARRYALL || kind == KIND_FRIGATE || kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND
+        || kind == KIND_SANDWORM) {
+        return false;
+    }
+    if (!map_contains(&world->map, x, y)) return false;
+    uint32_t flags = map_cell((Map *)&world->map, x, y)->flags;
+    return (flags & CELL_BUILDING) && (int)(flags & CELL_OCCUPANT_SIDE_MASK) != side_index;
+}
+
+/* ModelAddUnit's infantry branch (0x43d813 .. 0x43d956): the first free
+   sub-slot from bit 0x200 (slot 4) down to 0x20 (slot 0) is taken; the
+   cell's occupant side bits 0..2 and infantry side bits 25..27 are
+   replaced by the new soldier's side, and the soldier moves from the tile
+   centre to its slot's position. On a full tile the original only warns
+   ("Couldn't find free slot for bloke"): no cell write, no offset, slot 0. */
+static void occupy_infantry_slot(World *world, Unit *unit, int side_index, int x, int y)
+{
+    MapCell *cell = map_cell(&world->map, x, y);
+    unsigned mask = free_infantry_slot_mask(cell->flags);
+    if (mask == 0) return;
+    int slot = 0;
+    while ((0x20u << slot) != mask) slot++;
+    unit->slot_current = unit->slot_next = (uint8_t)slot;
+    uint32_t flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (uint32_t)side_index | mask;
+    flags &= ~(7u << CELL_INFANTRY_SIDE_SHIFT);
+    cell->flags = flags | ((uint32_t)side_index << CELL_INFANTRY_SIDE_SHIFT);
+    unit->x += (SPAWN_SLOT_X[slot] - 16) << 16;
+    unit->y += (SPAWN_SLOT_Y[slot] - 16) << 16;
+}
+
 uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int y, int destination_x,
                     int destination_y, int offset_x, int offset_y)
 {
@@ -328,6 +371,9 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
     bool ground = !is_air_kind(kind) && kind != KIND_SANDWORM;
     if (ground && !map_contains(&world->map, x, y)) {
         return NO_OBJECT;    /* "Unit added at %d %d, outside map area" */
+    }
+    if (spawn_refused_on_building(world, kind, side_index, x, y)) {
+        return NO_OBJECT;
     }
     Side *side = &world->sides[side_index];
     if (!side->active) {
@@ -424,15 +470,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
     if (ground) {
         MapCell *cell = map_cell(&world->map, x, y);
         if (template->infantry) {
-            unsigned mask = free_infantry_slot_mask(cell->flags);
-            if (mask == 0) {
-                mask = 0x20;
-            }
-            int slot = 0;
-            while ((0x20u << slot) != mask) slot++;
-            unit->slot_current = unit->slot_next = (uint8_t)slot;
-            cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (uint32_t)side_index | mask
-                        | ((uint32_t)side_index << CELL_INFANTRY_SIDE_SHIFT);
+            occupy_infantry_slot(world, unit, side_index, x, y);
         } else {
             /* "Tile already occupied by unit" is a warning only */
             cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (uint32_t)side_index

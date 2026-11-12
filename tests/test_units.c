@@ -107,6 +107,57 @@ static void test_spawn_and_state(void)
     free(data);
 }
 
+/* ModelAddUnit's infantry branch (0x43d813 .. 0x43d956): each soldier on a
+   tile takes the next free sub-slot (4, 3, 2, 1, 0) and moves from the
+   tile centre to that slot's pixel position (table 0x4c63a8); a sixth
+   soldier on a full tile gets slot 0, no offset and no cell write. */
+static void test_infantry_spawn_sub_slots(void)
+{
+    static const int SLOT_X[5] = {16, 23, 23, 7, 7};
+    static const int SLOT_Y[5] = {21, 14, 26, 26, 14};
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    Side *side = &world->sides[1];
+    for (int n = 0; n < 5; n++) {
+        uint16_t index = unit_spawn(world, 1, INFANTRY, 6, 7, 6, 7, 0, 0);
+        EXPECT(index != NO_OBJECT);
+        const Unit *unit = &side_object(side, index)->as.unit;
+        int slot = 4 - n;
+        EXPECT(unit->slot_current == slot && unit->slot_next == slot);
+        EXPECT((unit->x >> 16) == 6 * 32 + SLOT_X[slot] && (unit->y >> 16) == 7 * 32 + SLOT_Y[slot]);
+    }
+    /* the first soldier sits at (-9, -2) px from the centre, the second at (-9, +10) */
+    uint32_t full = map_cell(&world->map, 6, 7)->flags;
+    EXPECT((full & 0x3e0) == 0x3e0 && (full & 7) == 1 && ((full >> CELL_INFANTRY_SIDE_SHIFT) & 7) == 1);
+    uint16_t extra = unit_spawn(world, 2, INFANTRY, 6, 7, 6, 7, 0, 0);
+    EXPECT(extra != NO_OBJECT);
+    const Unit *unit = &side_object(&world->sides[2], extra)->as.unit;
+    EXPECT(unit->slot_current == 0 && (unit->x >> 16) == 6 * 32 + 16 && (unit->y >> 16) == 7 * 32 + 16);
+    EXPECT(map_cell(&world->map, 6, 7)->flags == full);    /* "Couldn't find free slot for bloke": untouched */
+    /* the infantry side bits 25..27 are replaced, not merged */
+    map_cell(&world->map, 9, 9)->flags |= 5u << CELL_INFANTRY_SIDE_SHIFT;
+    EXPECT(unit_spawn(world, 2, INFANTRY, 9, 9, 9, 9, 0, 0) != NO_OBJECT);
+    EXPECT(((map_cell(&world->map, 9, 9)->flags >> CELL_INFANTRY_SIDE_SHIFT) & 7) == 2);
+    free(world);
+    free(data);
+}
+
+/* 0x43d354 .. 0x43d374: a ground unit is not added on another side's
+   building cell; its own side's building cell is fine. */
+static void test_spawn_refused_on_foreign_building(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    MapCell *cell = map_cell(&world->map, 4, 4);
+    cell->flags = (cell->flags & ~7u) | CELL_BUILDING | 2u;    /* a building cell of side 2 */
+    EXPECT(unit_spawn(world, 1, INFANTRY, 4, 4, 4, 4, 0, 0) == NO_OBJECT);
+    EXPECT(unit_spawn(world, 1, TRIKE, 4, 4, 4, 4, 0, 0) == NO_OBJECT);
+    EXPECT(world->sides[1].units_created == 0 && world->sides[1].lists[OBJECT_UNIT].count == 0);
+    EXPECT(unit_spawn(world, 2, INFANTRY, 4, 4, 4, 4, 0, 0) != NO_OBJECT);
+    free(world);
+    free(data);
+}
+
 static void test_turning(void)
 {
     GameData *data = make_data();
@@ -332,6 +383,8 @@ static void test_death(void)
 int main(void)
 {
     test_spawn_and_state();
+    test_infantry_spawn_sub_slots();
+    test_spawn_refused_on_foreign_building();
     test_turning();
     test_passability();
     test_route_and_move();
