@@ -46,6 +46,8 @@
 #define FRAME_MILLISECONDS (1000 / 60)
 #define LAST_MISSION 9
 
+#define DUMP_CLICKS 4    /* --dump-click may be given this many times */
+
 typedef struct Options {
     const char *data_directory;
     const char *map_name;             /* a name under maps/ or a path to a .MAP file */
@@ -63,6 +65,9 @@ typedef struct Options {
     const char *dump_page;            /* with --dump: draw this menu page instead of the map */
     int dump_mouse_x, dump_mouse_y;   /* with --dump: the pointer rests here (tooltips), -1 none */
     bool dump_select;                 /* with --dump: select the player's units and first building */
+    int dump_click_x[DUMP_CLICKS], dump_click_y[DUMP_CLICKS];   /* with --dump (development aid): left clicks after the ticks */
+    int dump_clicks;                  /* how many --dump-click were given */
+    int dump_click_ticks;             /* with --dump-click: ticks played on after each click, each with a drawn frame */
     int dump_ticks;                   /* with --dump: model ticks to run first */
     bool dump_battle;                 /* with --dump: centre the view on the busiest explosion area */
     char dump_side;                   /* with --dump-page: gSideId as 'A', 'H' or 'O' (the globe's house), 0 keeps it */
@@ -81,6 +86,7 @@ static void print_usage(void)
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
             "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]\n"
+            "                [--dump-click X,Y ... [--dump-click-ticks N]]   (development: click there, play N more ticks, up to 4 times)\n"
             "                [--dump-campaign A|H|O,N] [--dump-ms 2000]] [--depth 8|16]\n"
             "                [--self-test-skirmish defaults|0..5]   (start a skirmish from its page, headless)\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
@@ -131,6 +137,12 @@ static bool parse_options(int argc, char **argv, Options *options)
             if (options->depth != 8 && options->depth != 16) return false;
         } else if (strcmp(argv[i], "--dump-mouse") == 0 && has_value) {
             if (sscanf(argv[++i], "%d,%d", &options->dump_mouse_x, &options->dump_mouse_y) != 2) return false;
+        } else if (strcmp(argv[i], "--dump-click") == 0 && has_value) {
+            if (options->dump_clicks == DUMP_CLICKS) return false;
+            int click = options->dump_clicks++;
+            if (sscanf(argv[++i], "%d,%d", &options->dump_click_x[click], &options->dump_click_y[click]) != 2) return false;
+        } else if (strcmp(argv[i], "--dump-click-ticks") == 0 && has_value) {
+            options->dump_click_ticks = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-ticks") == 0 && has_value) {
             options->dump_ticks = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-battle") == 0) {
@@ -260,6 +272,7 @@ typedef struct Session {
     Font font, font_colour;
     HudAssets hud;
     Interface interface;
+    HudRadarPicture radar_picture;    /* the radar area carried between frames */
     Audio audio;
     MenuSystem menu;
     SkirmishOptions skirmish;  /* the game-setup options of a skirmish (3.1 step 4) */
@@ -424,6 +437,7 @@ static bool start_mission(Session *session)
         }
     }
     interface_init(&session->interface, &session->world, local_side);
+    hud_forget_radar_picture(&session->radar_picture);
     tooltip_init(&session->tooltip);
     /* the initial view: the primary construction yard, else the first unit (0x455e30) */
     Side *mine = &session->world.sides[local_side];
@@ -594,7 +608,7 @@ static void draw_frame(Framebuffer *buffer, Session *session, bool with_cursor)
     const Resource *tiles = buffer->true_colour && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset;
     framebuffer_clear(buffer, 0);
     game_view_draw(buffer, &session->interface, &session->world, &session->data, &session->shade, tiles, &session->hud);
-    hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud);
+    hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud, &session->radar_picture);
     tooltip_draw(buffer, &session->tooltip, &session->hud);
     if (with_cursor) hud_draw_cursor(buffer, &session->interface, &session->data, NULL);
 }
@@ -622,6 +636,34 @@ static bool write_ppm(const char *path, const Framebuffer *buffer, const Palette
     }
     fclose(stream);
     return true;
+}
+
+/* Development aid for --dump-click: a left click (one frame with the
+   button going down, one with it coming up) at the given point, then
+   --dump-click-ticks ticks with the pointer resting there, each with an
+   interface pass and a drawn frame, as the frame loop runs them, so what
+   carries over between frames (the radar area) shows as in play. */
+static void dump_click(Framebuffer *frame, Session *session, int click)
+{
+    const Options *options = session->options;
+    InputState input = {0};
+    input.mouse_x = options->dump_click_x[click];
+    input.mouse_y = options->dump_click_y[click];
+    begin_frame(frame, session, &session->game_palette, true);
+    draw_frame(frame, session, false);
+    input.left_pressed = input.left_held = true;
+    interface_update(&session->interface, &session->world, &input, &session->ui);
+    draw_frame(frame, session, false);
+    input.left_pressed = input.left_held = false;
+    input.left_released = true;
+    interface_update(&session->interface, &session->world, &input, &session->ui);
+    draw_frame(frame, session, false);
+    input.left_released = false;
+    for (int t = 0; t < options->dump_click_ticks; t++) {
+        world_tick(&session->world);
+        interface_update(&session->interface, &session->world, &input, &session->ui);
+        draw_frame(frame, session, false);
+    }
 }
 
 static int run_dump(Session *session, const char *path)
@@ -694,6 +736,7 @@ static int run_dump(Session *session, const char *path)
             selection->building = side_first(side, OBJECT_BUILDING);
             if (selection->building != NO_OBJECT) side_object(side, selection->building)->as.building.selected = 1;
         }
+        for (int click = 0; click < session->options->dump_clicks; click++) dump_click(frame, session, click);
         if (session->options->dump_mouse_x >= 0) {
             /* the pointer rests long enough for the map and button tooltips */
             /* one interface pass with the pointer there picks its cursor
@@ -868,6 +911,7 @@ static bool load_from_slot(Session *session, int slot)
     session->campaign_difficulty = session->world.difficulty;
     menu_set_int(&session->menu, "gDifficultyLevel", session->world.difficulty);
     interface_init(&session->interface, &session->world, session->world.local_side);
+    hud_forget_radar_picture(&session->radar_picture);
     tooltip_init(&session->tooltip);
     session->interface.view.scroll_x = header.scroll_x;
     session->interface.view.scroll_y = header.scroll_y;
@@ -1304,6 +1348,7 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
             if (save_game_read(options->save_path, &session->world, &header)) {
                 session->world.data = &session->data;
                 interface_init(&session->interface, &session->world, session->world.local_side);
+                hud_forget_radar_picture(&session->radar_picture);
                 tooltip_init(&session->tooltip);
                 session->interface.view.scroll_x = header.scroll_x;
                 session->interface.view.scroll_y = header.scroll_y;

@@ -422,6 +422,12 @@ static void test_tooltips(void)
     for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
     EXPECT(tooltip.visible && strcmp(tooltip.text, "Repair") == 0);
     EXPECT(tooltip.name_box.right == ui->buttons[UI_BUTTON_REPAIR].x && tooltip.name_box.top == 160);
+    /* none while the button is held down (0x42af20 needs the up state) */
+    interface->pressed_button = UI_BUTTON_REPAIR;
+    interface->hover_x = 501;
+    for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(!tooltip.visible);
+    interface->pressed_button = -1;
     free(interface);
     free(ui);
     free(world);
@@ -534,9 +540,88 @@ static void test_ground_cursor(void)
     free(data);
 }
 
+/* The MapToggle button (0x42c26a): outside the campaign the left button
+   going down on it flips the score panel at once and shows the button down
+   until a mouse button comes up (0x42c7f0, 0x42c180); in the campaign it
+   neither flips nor looks pressed. The score panel takes no radar clicks
+   (0x42bf32, 0x42cb6b). */
+static void test_map_toggle(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    UiResource *ui = make_ui();
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    data->templates.buildings[YARD].kind = BUILDING_KIND_OUTPOST;    /* the radar is online */
+    world->sides[0].power_ratio = 100;
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    InputState input = {0};
+    input.mouse_x = ui->buttons[UI_BUTTON_MAP].x + 5;
+    input.mouse_y = ui->buttons[UI_BUTTON_MAP].y + 5;
+
+    /* campaign: nothing happens */
+    input.left_pressed = input.left_held = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(!interface->map_toggle && interface->pressed_button == -1);
+    input.left_pressed = input.left_held = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(!interface->map_toggle);
+
+    /* skirmish: the press itself flips it; the release only shows the button up */
+    world->game_type = GAME_SKIRMISH;
+    input.left_released = false;
+    input.left_pressed = input.left_held = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->map_toggle && interface->pressed_button == UI_BUTTON_MAP);
+    input.left_pressed = false;
+    interface_update(interface, world, &input, ui);    /* held: still down */
+    EXPECT(interface->map_toggle && interface->pressed_button == UI_BUTTON_MAP);
+    input.mouse_x = 300;                               /* released away from it: up again, no second flip */
+    input.left_held = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->map_toggle && interface->pressed_button == -1);
+
+    /* a right button coming up also shows it up again */
+    input.mouse_x = ui->buttons[UI_BUTTON_MAP].x + 5;
+    input.left_released = false;
+    input.left_pressed = input.left_held = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(!interface->map_toggle && interface->pressed_button == UI_BUTTON_MAP);
+    input.left_pressed = false;
+    input.right_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->pressed_button == -1);
+    input.right_released = false;
+    input.left_held = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    EXPECT(!interface->map_toggle);
+
+    /* the radar click centres the view on the map, not on the score panel */
+    int offset = (RADAR_SIZE - world->map.width) / 2;
+    input.mouse_x = RADAR_X + offset + 10;
+    input.mouse_y = RADAR_Y + offset + 10;
+    input.left_released = false;
+    input.left_pressed = input.left_held = true;
+    interface->map_toggle = true;
+    interface->view.scroll_x = interface->view.scroll_y = 0;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->view.scroll_x == 0 && interface->view.scroll_y == 0);
+    interface->map_toggle = false;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->view.scroll_x != 0 || interface->view.scroll_y != 0);
+    free(interface);
+    free(ui);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_order_queue();
+    test_map_toggle();
     test_selection_and_clicks();
     test_sidebar();
     test_tooltips();

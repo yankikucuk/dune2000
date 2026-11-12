@@ -57,6 +57,26 @@ or a port-only behaviour; the owner decides whether it stays),
 - **deferred — message lines under the chat pages.** The lines start 20
   pixels lower while `PAGE_INGAME` or `GAMEMESSAGE` is open
   (`0x40ce8d`); only network chat opens them.
+- **open — the other sidebar buttons act on release.** The original acts
+  on every sidebar button when the left button goes down (the
+  `0x7941b4` chain `0x42c19d..0x42c742`); the button shows its down
+  picture (state 2 of `0x50ee4c`, set by `0x42af20`) until the left or
+  right button comes up (`0x42c7f0`, `0x42c180`), and `0x42af20` hits a
+  button only on a non-zero pixel of its picture. The port does this for
+  the map toggle only; the other buttons still act on a release over the
+  button, hit their whole rectangle, and Repair / Sell stay drawn down
+  while their mode is on, which the original never does.
+- **open — radar clicks.** With units selected the original orders them
+  to the radar cell when the left button comes up over the radar
+  (`0x42cb6b..0x42cc35`, `0x440df0`); with none it moves the view while
+  the left button is held over the radar (`0x42bf18..0x42c06f`). The port
+  does either once, on the press. Both are refused while the score panel
+  of the map toggle is shown, as in the original.
+- **open — the map toggle across saves.** A saved game of the original
+  keeps the interface block `0x50efa0..0x50eff3` (`0x42977c`, read back at
+  `0x429bab`), the map toggle `0x50efac` included, and sets the radar fade
+  counter to 1; the port's saves (ADR 0002) keep only the view, so a
+  loaded skirmish starts with the radar shown and the radar area black.
 - **open — 16-bit radar colours.** `SetPixelOnRadar16` (`0x44b190`) and
   the unit dots of `0x40d800` use exact 16-bit constants (`0x432b97..`,
   side colours `0x78e058`); the port shows the 8-bit entries through the

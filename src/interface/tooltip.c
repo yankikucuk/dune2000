@@ -182,6 +182,8 @@ static Candidate button_candidate(Tooltip *tooltip, const Interface *interface, 
     if (!resting || ++tooltip->rest_frames < TOOLTIP_REST_FRAMES) return candidate;
     int mouse_x = interface->hover_x, mouse_y = interface->hover_y;
     int button = interface_button_at(interface, sources->ui, mouse_x, mouse_y);
+    /* 0x42af20 hits a button only in its up state (1): none while it is held down */
+    if (button >= 0 && button == interface->pressed_button) button = -1;
     const char *key = NULL;
     switch (button) {
     case UI_BUTTON_REPAIR: key = "REPAIR"; break;

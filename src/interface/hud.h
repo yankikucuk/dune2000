@@ -37,9 +37,32 @@ void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, c
 void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text);
 
 
-/* Draw the sidebar, top bar, radar and cursor (after the map). */
+/* The radar area as the last frame left it. The original never redraws
+   that part of its back buffer as a whole: the score panel of the map
+   toggle draws only on some ticks and the radar-off emblem fades in over
+   what is there, so the area carries over from frame to frame. */
+typedef struct HudRadarPicture {
+    bool kept;                                   /* the planes below hold the last frame's area */
+    bool true_colour;                            /* the depth they were kept in */
+    int frame;                                   /* the interface frame drawn into them; a frame redrawn
+                                                    without an interface pass (the in-game menu) only shows them */
+    uint8_t pixels[RADAR_SIZE * RADAR_SIZE];     /* 8-bit mode */
+    uint16_t rgb[RADAR_SIZE * RADAR_SIZE];       /* 16-bit mode */
+} HudRadarPicture;
+
+/* Start a new game's radar area from black (the back buffer at game start). */
+void hud_forget_radar_picture(HudRadarPicture *picture);
+
+/* The radar area of one frame (0x430e8d): the score panel of the map
+   toggle, the radar map or the radar-off emblem, drawn over `picture` and
+   kept in it again (hud_draw_sidebar calls it; public for the tests). */
+void hud_draw_radar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                    const HudAssets *assets, HudRadarPicture *picture);
+
+/* Draw the sidebar, top bar and radar (after the map); `radar_picture`
+   carries the radar area over to the next frame. */
 void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
-                      const HudAssets *assets);
+                      const HudAssets *assets, HudRadarPicture *radar_picture);
 
 /* UpdateIconImage (0x40dba0): whether the production clock has turned
    pixel (x, y) of a width x height icon back to colour at `angle` degrees

@@ -386,6 +386,113 @@ static void test_radar_fade_counter(void)
     free(data);
 }
 
+/* One interface pass and one radar area draw, as a frame of the loop. */
+static void radar_frame(Framebuffer *buffer, Interface *interface, World *world, const GameData *data, const HudAssets *assets,
+                        HudRadarPicture *picture)
+{
+    static UiResource buttons;
+    InputState input = {0};
+    input.mouse_x = 200;
+    input.mouse_y = 200;
+    interface_update(interface, world, &input, &buttons);
+    hud_draw_radar(buffer, interface, world, data, assets, picture);
+}
+
+static int radar_pixel8(const Framebuffer *buffer, int x, int y)
+{
+    return buffer->pixels[(RADAR_Y + y) * SCREEN_WIDTH + RADAR_X + x];
+}
+
+static int radar_pixel16(const Framebuffer *buffer, int x, int y)
+{
+    return buffer->rgb[(RADAR_Y + y) * SCREEN_WIDTH + RADAR_X + x];
+}
+
+/* The radar area carries over between frames (0x430e8d): the score panel
+   of the map toggle draws only on ticks with bit 4 clear (0x40d468), so a
+   press on other ticks leaves the old picture; the plain frame is copied
+   whole, its index-0 rows included (BlitTImage 0x417be0 with transparency
+   off); after the toggle goes off with the radar offline the emblem fades
+   in over the panel (counter 1, 0x40d78d; ColourFadeIn 0x40d200); a frame
+   drawn again without an interface pass does not fade a second time. */
+static void test_radar_area_carries_over(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    world->game_type = GAME_SKIRMISH;
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    static UiResource ui;
+    static uint8_t emblem_pixels[RADAR_SIZE * RADAR_SIZE], plain_pixels[RADAR_SIZE * RADAR_SIZE];
+    static uint16_t palette[256];
+    memset(emblem_pixels, 5, sizeof emblem_pixels);
+    for (int y = 0; y < RADAR_SIZE; y++) memset(&plain_pixels[y * RADAR_SIZE], (y & 1) ? 7 : 0, RADAR_SIZE);
+    palette[0] = 0x0421;    /* (1, 1, 1) */
+    palette[5] = 0x7c00;    /* red */
+    palette[7] = 0x001f;    /* blue */
+    for (int house = 0; house < 3; house++) {
+        ui.singles[UI_SINGLE_RADAR_FRAME_FIRST + house] = (ResourceImage){RADAR_SIZE, RADAR_SIZE, 0, 0, 8, emblem_pixels, palette};
+    }
+    ui.singles[UI_SINGLE_RADAR_PLAIN] = (ResourceImage){RADAR_SIZE, RADAR_SIZE, 0, 0, 8, plain_pixels, palette};
+    static Font font;
+    static const uint8_t dot = 1;
+    font.glyphs[0] = (Glyph){1, 1, &dot};    /* the zero character map sends every character to glyph 0 */
+    static Palette game_palette;
+    HudAssets assets;
+    memset(&assets, 0, sizeof assets);
+    assets.ui = &ui;
+    assets.font = &font;
+    assets.palette = &game_palette;
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    static HudRadarPicture picture;
+    hud_forget_radar_picture(&picture);
+
+    /* 8-bit: the emblem is blitted plainly while the counter runs */
+    radar_frame(buffer, interface, world, data, &assets, &picture);
+    EXPECT(radar_pixel8(buffer, 3, 0) == 5 && radar_pixel8(buffer, 3, 1) == 5);
+    interface->map_toggle = true;
+    world->ticks = 0x10;                                  /* bit 4 set: the panel does not draw */
+    radar_frame(buffer, interface, world, data, &assets, &picture);
+    EXPECT(radar_pixel8(buffer, 3, 0) == 5);
+    memset(buffer->pixels, 9, sizeof buffer->pixels);    /* the next frame starts from another picture */
+    world->ticks = 0x20;                                  /* bit 4 clear: the plain frame, index 0 rows too */
+    radar_frame(buffer, interface, world, data, &assets, &picture);
+    EXPECT(radar_pixel8(buffer, 5, 0) == 0 && radar_pixel8(buffer, 5, 1) == 7);
+    /* one-pixel glyphs: "Name" at the corner itself, "Score" ending at the emblem's width
+       (0x40d4c1, 0x40d4f5), the first row 20 lower */
+    EXPECT(radar_pixel8(buffer, 0, 0) != 0 && radar_pixel8(buffer, 3, 0) != 0 && radar_pixel8(buffer, 4, 0) == 0);
+    EXPECT(radar_pixel8(buffer, RADAR_SIZE - 1, 0) != 0 && radar_pixel8(buffer, RADAR_SIZE - 5, 0) != 0);
+    EXPECT(radar_pixel8(buffer, RADAR_SIZE - 6, 0) == 0);
+    EXPECT(radar_pixel8(buffer, 0, 20) >= 128 && radar_pixel8(buffer, RADAR_SIZE - 1, 20) >= 128);
+    memset(buffer->pixels, 9, sizeof buffer->pixels);
+    world->ticks = 0x30;
+    radar_frame(buffer, interface, world, data, &assets, &picture);
+    EXPECT(radar_pixel8(buffer, 5, 0) == 0 && radar_pixel8(buffer, 5, 1) == 7);    /* kept from the last frame */
+    EXPECT(radar_pixel8(buffer, 0, 0) != 0);
+
+    /* 16-bit: the emblem fades in with weight 1 / 64 over the panel */
+    interface_init(interface, world, 0);
+    hud_forget_radar_picture(&picture);
+    buffer->true_colour = true;
+    interface->map_toggle = true;
+    world->ticks = 0x40;
+    radar_frame(buffer, interface, world, data, &assets, &picture);
+    EXPECT(radar_pixel16(buffer, 5, 0) == 0x0421 && radar_pixel16(buffer, 5, 1) == 0x001f);
+    EXPECT(interface->radar_fade_next == 1);
+    interface->map_toggle = false;
+    radar_frame(buffer, interface, world, data, &assets, &picture);
+    EXPECT(interface->radar_fade_step == 1);
+    /* red (31 * 1 + 1 * 63) / 64 = 1, green and blue (1 * 63) / 64 = 0; blue row (31 * 63) / 64 = 30 */
+    EXPECT(radar_pixel16(buffer, 5, 0) == 0x0400 && radar_pixel16(buffer, 5, 1) == ((0 << 10) | 30));
+    memset(buffer->rgb, 0, sizeof buffer->rgb);
+    hud_draw_radar(buffer, interface, world, data, &assets, &picture);    /* the same frame again: blue stays 30, not 29 */
+    EXPECT(radar_pixel16(buffer, 5, 0) == 0x0400 && radar_pixel16(buffer, 5, 1) == 30);
+    free(buffer);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 /* UpdateIconImage (0x40dba0): the clock's quadrants from 12 o'clock, the
    tangent edges per row, and the rows it never reaches. */
 static void test_production_sweep(void)
@@ -462,6 +569,7 @@ int main(void)
     test_home_view_lowest_type();
     test_production_sweep();
     test_radar_fade_counter();
+    test_radar_area_carries_over();
     test_primary_and_viewing();
     test_move_markers();
     test_message_lines();

@@ -454,23 +454,27 @@ static const char *text_of(const GameData *data, const char *key, const char *fa
     return row >= 0 ? data->text.entries[row].value : fallback;
 }
 
+static void blit_image_opaque(Framebuffer *buffer, const ResourceImage *image, int x, int y);
+
 /* The score panel of the map toggle (0x40d460): the plain radar frame, the
-   headings UI_Name / UI_Score, then one row per listed side 12 pixels apart
+   headings UI_Name at the area's corner (0x4de38c, 0x4de390) and UI_Score
+   right-aligned to the corner plus the width of house 0's emblem
+   (0x6d18d8[0], 0x40d4f5), then one row per listed side 12 pixels apart
    from 20 below the top: the name on the left and the units plus buildings
-   it destroyed right-aligned to the frame's right edge, in the side's text
-   colour (palette 128 + colour * 16 + 9). Outside network games the rows
-   are the local side under the player's name and every active computer
-   opponent as "Computer" (0x40d685 .. 0x40d6eb); other sides get no row. */
+   it destroyed right-aligned to the same edge, in the side's text colour
+   (palette 128 + colour * 16 + 9). Outside network games the rows are the
+   local side under the player's name and every active computer opponent
+   as "Computer" (0x40d685 .. 0x40d6eb); other sides get no row. */
 static void draw_score_panel(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                              const HudAssets *assets)
 {
-    blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[UI_SINGLE_RADAR_PLAIN], RADAR_X, RADAR_Y);
+    blit_image_opaque(buffer, &assets->ui->singles[UI_SINGLE_RADAR_PLAIN], RADAR_X, RADAR_Y);
     const Font *font = assets->font;
     uint8_t heading = palette_nearest_in_range(assets->palette, 0xc8 >> 2, 0xc8 >> 2, 0xdc >> 2, 1, 128);
-    int right = RADAR_X + RADAR_SIZE - 4;
-    hud_draw_text(buffer, assets, RADAR_X + 4, RADAR_Y + 4, text_of(data, "UI_Name", "Name"), heading);
+    int right = RADAR_X + assets->ui->singles[UI_SINGLE_RADAR_FRAME_FIRST].width;
+    hud_draw_text(buffer, assets, RADAR_X, RADAR_Y, text_of(data, "UI_Name", "Name"), heading);
     const char *score_heading = text_of(data, "UI_Score", "Score");
-    hud_draw_text(buffer, assets, right - font_string_width(font, assets->font_map, score_heading), RADAR_Y + 4, score_heading, heading);
+    hud_draw_text(buffer, assets, right - font_string_width(font, assets->font_map, score_heading), RADAR_Y, score_heading, heading);
     int y = RADAR_Y + 20;
     for (int s = 0; s < SIDE_COUNT; s++) {
         const Side *side = &world->sides[s];
@@ -479,7 +483,7 @@ static void draw_score_panel(Framebuffer *buffer, const Interface *interface, co
         uint8_t colour = (uint8_t)(128 + (side->colour & 7) * 16 + 9);
         const char *name = s == interface->local_side && assets->player_name != NULL && assets->player_name[0]
                          ? assets->player_name : text_of(data, "UI_Computer", "Computer");
-        hud_draw_text(buffer, assets, RADAR_X + 4, y, name, colour);
+        hud_draw_text(buffer, assets, RADAR_X, y, name, colour);
         char score[16];
         snprintf(score, sizeof score, "%d", side->enemy_units_destroyed + side->enemy_buildings_destroyed);
         hud_draw_text(buffer, assets, right - font_string_width(font, assets->font_map, score), y, score, colour);
@@ -555,65 +559,122 @@ static uint16_t blend15(uint16_t under, uint16_t emblem, int weight)
     return result;
 }
 
-/* The emblem fading in over the last radar picture (16-bit only; the 8-bit
-   path of 0x40d200 blits it plainly). The original blends into a screen it
-   does not redraw, so the picture under step n is already the blend of
-   steps 1..n-1; replaying those steps over the redrawn map gives the same
-   result. */
-static void draw_radar_fade(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
-                            const ResourceImage *emblem, const ResourceImage *plain)
+/* An interface picture copied whole, index 0 included, as BlitTImage
+   (0x417be0) does with its transparency arguments 0: in 16-bit mode
+   through the picture's own palette (else the shown one), in 8-bit mode
+   byte for byte. The radar area uses it for the plain frame (0x40d82b,
+   0x40d492) and the emblem (0x40d200), whose index 0 rows would otherwise
+   let the previous picture show through. */
+static void blit_image_opaque(Framebuffer *buffer, const ResourceImage *image, int x, int y)
 {
-    static uint16_t under[RADAR_SIZE * RADAR_SIZE * 4];
-    int width = emblem->width, height = emblem->height;
-    if (width * height > (int)(sizeof under / sizeof under[0])) {
-        blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
+    if (image == NULL || image->pixels == NULL || image->depth != 8) {
+        blit_image(buffer, &SCREEN_CLIP, image, x, y);
         return;
     }
-    if (interface->radar_seen) {
-        blit_image(buffer, &SCREEN_CLIP, plain, RADAR_X, RADAR_Y);
-        draw_radar_map(buffer, interface, world, data);
-    } else {
-        ClipRect area = {RADAR_X, RADAR_Y, RADAR_X + width, RADAR_Y + height};
-        framebuffer_fill(buffer, &area, RADAR_X, RADAR_Y, width, height, 0);
+    if (!buffer->true_colour) {
+        framebuffer_blit_opaque(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
+        return;
     }
-    for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) under[y * width + x] = buffer->rgb[(RADAR_Y + y) * SCREEN_WIDTH + RADAR_X + x];
-    }
-    blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
-    for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) {
-            uint16_t *pixel = &buffer->rgb[(RADAR_Y + y) * SCREEN_WIDTH + RADAR_X + x];
-            uint16_t picture = under[y * width + x];
-            for (int step = 1; step <= interface->radar_fade_step; step++) picture = blend15(picture, *pixel, step);
-            *pixel = picture;
+    for (int row = 0; row < image->height; row++) {
+        for (int column = 0; column < image->width; column++) {
+            int screen_x = x + column, screen_y = y + row;
+            if (screen_x < 0 || screen_x >= SCREEN_WIDTH || screen_y < 0 || screen_y >= SCREEN_HEIGHT) continue;
+            uint8_t index = image->pixels[row * image->width + column];
+            buffer->rgb[screen_y * SCREEN_WIDTH + screen_x] =
+                image->palette != NULL ? (uint16_t)(image->palette[index] & 0x7fff) : buffer->lut[index];
         }
     }
 }
 
-static void draw_radar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
-                       const HudAssets *assets)
+/* ColourFadeIn (0x40d200), 16-bit path: every emblem pixel blended into the
+   screen under it with weight step / 64 (the 8-bit path, 0x40d421, blits
+   the emblem plainly). */
+static void fade_in_emblem(Framebuffer *buffer, const ResourceImage *emblem, int step)
+{
+    if (!buffer->true_colour || emblem->palette == NULL) {
+        blit_image_opaque(buffer, emblem, RADAR_X, RADAR_Y);
+        return;
+    }
+    for (int row = 0; row < emblem->height && RADAR_Y + row < SCREEN_HEIGHT; row++) {
+        for (int column = 0; column < emblem->width && RADAR_X + column < SCREEN_WIDTH; column++) {
+            uint16_t *pixel = &buffer->rgb[(RADAR_Y + row) * SCREEN_WIDTH + RADAR_X + column];
+            uint16_t colour = (uint16_t)(emblem->palette[emblem->pixels[row * emblem->width + column]] & 0x7fff);
+            *pixel = blend15(*pixel, colour, step);
+        }
+    }
+}
+
+void hud_forget_radar_picture(HudRadarPicture *picture)
+{
+    picture->kept = false;
+}
+
+/* The radar area as the back buffer held it after the last frame: the
+   original never redraws it unless one of the three routines below draws,
+   so what they leave out stays. Before the first frame (or after a change
+   of colour depth) the area is black. */
+static void restore_radar_picture(Framebuffer *buffer, const HudRadarPicture *picture)
+{
+    for (int row = 0; row < RADAR_SIZE; row++) {
+        int offset = (RADAR_Y + row) * SCREEN_WIDTH + RADAR_X;
+        if (picture->kept && picture->true_colour == buffer->true_colour) {
+            if (buffer->true_colour) memcpy(&buffer->rgb[offset], &picture->rgb[row * RADAR_SIZE], RADAR_SIZE * sizeof(uint16_t));
+            else memcpy(&buffer->pixels[offset], &picture->pixels[row * RADAR_SIZE], RADAR_SIZE);
+        } else if (buffer->true_colour) {
+            memset(&buffer->rgb[offset], 0, RADAR_SIZE * sizeof(uint16_t));
+        } else {
+            memset(&buffer->pixels[offset], COLOUR_BLACK, RADAR_SIZE);
+        }
+    }
+}
+
+static void keep_radar_picture(const Framebuffer *buffer, HudRadarPicture *picture)
+{
+    for (int row = 0; row < RADAR_SIZE; row++) {
+        int offset = (RADAR_Y + row) * SCREEN_WIDTH + RADAR_X;
+        if (buffer->true_colour) memcpy(&picture->rgb[row * RADAR_SIZE], &buffer->rgb[offset], RADAR_SIZE * sizeof(uint16_t));
+        else memcpy(&picture->pixels[row * RADAR_SIZE], &buffer->pixels[offset], RADAR_SIZE);
+    }
+    picture->kept = true;
+    picture->true_colour = buffer->true_colour;
+}
+
+/* The radar area of the frame hub (0x430e8d .. 0x430ed9) over the kept
+   picture: with the map toggle on, the score panel (0x40d460), which draws
+   only on ticks with bit 4 clear, so for up to 16 ticks after a press the
+   old picture stays; else with an outpost and full power the plain frame
+   and the radar map (0x40d800; the frame is blitted when the fade counter
+   was set, and the map covers the same pixels every frame, so blitting it
+   always gives the same picture); else the house emblem (0x40d7a0) of
+   houses 0..2, house 0's for any other (0x40d7bc), faded in over whatever
+   the area held (the map, the score panel or black) while the counter is
+   at most 64, after which it stays as drawn. */
+void hud_draw_radar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                    const HudAssets *assets, HudRadarPicture *picture)
 {
     const Side *side = &world->sides[interface->local_side];
     bool outpost = false;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
         if (data->templates.buildings[side_object_const(side, i)->as.building.template_index].kind == BUILDING_KIND_OUTPOST) outpost = true;
     }
-    if (interface->map_toggle) {
-        draw_score_panel(buffer, interface, world, data, assets);
-        return;
-    }
-    /* the emblem of houses 0..2, house 0's for any other (0x40d7bc); online the
-       plain frame 0x77b2a8 stays behind the map (0x40d82b) */
     const ResourceImage *emblem = &assets->ui->singles[UI_SINGLE_RADAR_FRAME_FIRST + (side->house < 3 ? side->house : 0)];
-    const ResourceImage *plain = &assets->ui->singles[UI_SINGLE_RADAR_PLAIN];
-    if (outpost && side->power_ratio >= 100) {
-        blit_image(buffer, &SCREEN_CLIP, plain, RADAR_X, RADAR_Y);
+    bool kept = picture->kept && picture->true_colour == buffer->true_colour;
+    restore_radar_picture(buffer, picture);
+    if (kept && picture->frame == interface->frame) return;
+    picture->frame = interface->frame;
+    if (interface->map_toggle) {
+        if (!(world->ticks & 0x10)) draw_score_panel(buffer, interface, world, data, assets);
+    } else if (outpost && side->power_ratio >= 100) {
+        blit_image_opaque(buffer, &assets->ui->singles[UI_SINGLE_RADAR_PLAIN], RADAR_X, RADAR_Y);
         draw_radar_map(buffer, interface, world, data);
-    } else if (buffer->true_colour && interface->radar_fade_step >= 0 && emblem->pixels != NULL) {
-        draw_radar_fade(buffer, interface, world, data, emblem, plain);
-    } else {
-        blit_image(buffer, &SCREEN_CLIP, emblem, RADAR_X, RADAR_Y);
+    } else if (interface->radar_fade_step >= 0) {
+        fade_in_emblem(buffer, emblem, interface->radar_fade_step);
+    } else if (!kept) {
+        /* port only: an area never kept in this depth (a change of colour depth, a single dumped
+           frame) gets the finished emblem */
+        blit_image_opaque(buffer, emblem, RADAR_X, RADAR_Y);
     }
+    keep_radar_picture(buffer, picture);
 }
 
 /* The power bar (0x40d070): the background image, then the bar image of the
@@ -657,7 +718,7 @@ static void draw_timer_and_messages(Framebuffer *buffer, const Interface *interf
 }
 
 void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
-                      const HudAssets *assets)
+                      const HudAssets *assets, HudRadarPicture *radar_picture)
 {
     const Side *side = &world->sides[interface->local_side];
     /* the interface frame: sidebar and top bar from the background image */
@@ -669,15 +730,14 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
         framebuffer_copy_rect(buffer, assets->background, VIEW_WIDTH, 0, SCREEN_WIDTH - VIEW_WIDTH, SCREEN_HEIGHT);
         framebuffer_copy_rect(buffer, assets->background, 0, 0, VIEW_WIDTH, VIEW_TOP);
     }
-    draw_radar(buffer, interface, world, data, assets);
+    hud_draw_radar(buffer, interface, world, data, assets, radar_picture);
     draw_power_bar(buffer, world, interface, assets);
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
         if (!interface_button_visible(interface, b)) continue;
         const UiButtonImages *button = &assets->ui->buttons[b];
         bool down = interface->pressed_button == b
                  || (b == UI_BUTTON_REPAIR && interface->cursor_mode == CURSOR_MODE_REPAIR)
-                 || (b == UI_BUTTON_SELL && interface->cursor_mode == CURSOR_MODE_SELL)
-                 || (b == UI_BUTTON_MAP && interface->map_toggle);
+                 || (b == UI_BUTTON_SELL && interface->cursor_mode == CURSOR_MODE_SELL);
         blit_image(buffer, &SCREEN_CLIP, down ? &button->down : &button->up, button->x, button->y);
     }
     switch (interface->sidebar_page) {

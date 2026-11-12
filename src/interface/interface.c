@@ -562,10 +562,6 @@ static void press_button(Interface *interface, World *world, int button)
         interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_SELL ? CURSOR_MODE_NORMAL : CURSOR_MODE_SELL;
         ui_sample(interface, "BUTTON");
         break;
-    case UI_BUTTON_MAP:
-        /* 0x42c26a: the score panel only outside the campaign */
-        if (world->game_type != GAME_CAMPAIGN) interface->map_toggle = !interface->map_toggle;
-        break;
     case UI_BUTTON_OPTIONS: interface->menu_requested = true; break;    /* the top-left Options button: the in-game menu */
     case UI_BUTTON_GUARD:
         if (selection_has_armed_unit(interface, world)) {    /* 0x4a24b0 */
@@ -594,6 +590,20 @@ static void press_button(Interface *interface, World *world, int button)
     case UI_BUTTON_STARPORT_ORDER: queue_parameter_order(interface, world, ORDER_STARPORT_PURCHASE, 0, 0, 0); break;
     default: break;
     }
+}
+
+/* The MapToggle button (0x42c26a .. 0x42c29c), handled with the other
+   sidebar buttons when the left button goes down (0x7941b4): outside the
+   campaign (gGameType 0x790904 != 0; the debug byte 0x4e6cc8 is never
+   cleared) a press on it (0x42af20 with set = 1, which also shows its down
+   picture until a button comes up, 0x42c7f0 / 0x42c180) flips 0x50efac
+   between the radar and the score panel, silently. In the campaign the
+   button is not even tested, so it neither changes nor looks pressed. */
+static void press_map_toggle(Interface *interface, const World *world)
+{
+    if (world->game_type == GAME_CAMPAIGN) return;
+    interface->pressed_button = UI_BUTTON_MAP;
+    interface->map_toggle = !interface->map_toggle;
 }
 
 static void click_icon(Interface *interface, World *world, int column, int row, bool right)
@@ -1624,7 +1634,6 @@ static void update_radar_fade(Interface *interface, const World *world)
     }
     if (radar_online(world, interface->local_side)) {
         interface->radar_fade_next = 0;
-        interface->radar_seen = true;
         return;
     }
     if (interface->radar_fade_next <= 64) interface->radar_fade_step = interface->radar_fade_next++;
@@ -1774,10 +1783,15 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
 
     handle_keys(interface, world, input);
 
-    /* sidebar buttons: pressed on mouse down, acted on release while still hovered */
+    /* sidebar buttons: pressed on mouse down, acted on release while still
+       hovered; the map toggle acts on the press itself (press_map_toggle) */
     int hovered = interface_button_at(interface, ui, x, y);
-    if (input->left_pressed && hovered >= 0) {
+    if (input->left_pressed && hovered == UI_BUTTON_MAP) {
+        press_map_toggle(interface, world);
+    } else if (input->left_pressed && hovered >= 0) {
         interface->pressed_button = hovered;
+    } else if ((input->left_released || input->right_released) && interface->pressed_button == UI_BUTTON_MAP) {
+        interface->pressed_button = -1;    /* 0x42c7f0 / 0x42c180: either button coming up shows it up again */
     } else if (input->left_released && interface->pressed_button >= 0) {
         if (hovered == interface->pressed_button) press_button(interface, world, hovered);
         interface->pressed_button = -1;
@@ -1786,9 +1800,10 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
         if ((input->left_pressed || input->right_pressed) && interface_icon_at(x, y, &column, &row)) {
             click_icon(interface, world, column, row, input->right_pressed);
         } else if (input->left_pressed && in_radar(x, y)) {
+            /* the score panel of the map toggle takes no radar clicks (0x42bf32, 0x42cb6b) */
             int tile_x, tile_y;
             radar_cell(world, x, y, &tile_x, &tile_y);
-            if (radar_online(world, interface->local_side) && map_contains(&world->map, tile_x, tile_y)) {
+            if (!interface->map_toggle && radar_online(world, interface->local_side) && map_contains(&world->map, tile_x, tile_y)) {
                 if (interface->selection.unit_count > 0) {
                     queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
                 } else {
