@@ -133,10 +133,12 @@ or a port-only behaviour; the owner decides whether it stays),
   the worms option (`0x4530b4`). With more worms allowed than the map
   holds, the next player's pass adds the first worms again on the same
   cells. The port does the same.
-- **open — concrete markers.** Map special values 60..62 place side-7
-  concrete slabs of 2 x 2, 3 x 3 and 4 x 4 in campaign missions
-  (`0x452ae0..0x452be4`, `0x43dc40`, template `0x6cec25` CONCRETE). The
-  port skips them; of the shipped maps only `TEST.MAP` uses them.
+- **no difference — concrete markers.** Map special values 60..62 would
+  place side-7 concrete slabs of 2 x 2, 3 x 3 and 4 x 4
+  (`0x4529c2..0x4529f8`), but the mission start first looks the special
+  value up in `TILEDATA.BIN` and skips the cell when the entry is -1
+  (`0x4529ae..0x4529b8`); the shipped `TILEDATA.BIN` has -1 at 60..62, so
+  retail never lays them. The port skips them the same way.
 
 ## Production, palace items and survivors
 
@@ -179,6 +181,44 @@ or a port-only behaviour; the owner decides whether it stays),
   (original defect, not reproduced).** The original leaves the delivery
   marked launched, so it never arrives, and skips the remaining slots of
   that pass (`je 0x4572f2`); the port retries.
+
+## Movement and combat
+
+- **open — GetNextSquare when the re-plan fails (`0x47bc6d..0x47bcb3`).**
+  The original, when already blocked, cancels the route in mode 2 or 3
+  (count and mode 0, destination = current tile; in state 13 only mode 0)
+  and otherwise raises the mode; when not blocked before it waits
+  `0x320 + (rand & 0x3f)` ticks. The port raises the mode and waits
+  `0x50 + (rand & 0xf)`. The long wait needs `+0x78` (and the budget
+  `+0x76`) as 16-bit fields; the port stores both as bytes.
+- **open — GetNextSquare details around the step (`0x47bea3..0x47bedd`,
+  `0x47bc51..0x47bc6b`).** A step taken from the route resets the mode to
+  0 only when the unit was blocked before (the port always does); a
+  longer re-plan while blocked with a budget below 10 empties the route
+  (the port keeps it).
+- **open — GetNextSquare with an empty route (`0x47bee2..0x47bfc3`).**
+  The original counts failed searches in the route mode itself: mode + 1,
+  wait `8 + (rand & 7)`, and the route is cancelled once the mode passes
+  3 (reaches 3 for unarmed templates). The port counts them in the
+  blocked flag `+0x7a`. The original also passes the unit's mode to the
+  post-pass `0x448200`; not yet compared with the port's clean-up.
+- **kept as original (original defect), awaiting decision — unarmed
+  unit blocked by an enemy in route mode 2 or 3.** GetNextSquare moves the
+  destination to the blocked tile and parks the old one before asking
+  for state 10 (`0x47bd0a..0x47bd62`); SetUnitState refuses state 10 for
+  unarmed templates, so the unit keeps travelling towards the enemy's
+  tile instead of its own destination. The port does the same.
+- **kept as original (original defect), awaiting decision — concrete that
+  reaches 255 wear stays.** A hit that brings a cell's wear to 255 or
+  more stores `0xff` and returns before the concrete test
+  (`0x485f60..0x485fb4`), so that slab is never worn away. The port does
+  the same.
+- **awaiting decision — bounds checks the original lacks.** GetUnit
+  (`0x4a12a0`, used by the attack-unit rule of CanUnitUseSquare) reads the
+  pool record without checking the index, and DamageTiles reads the cell
+  of a hit outside the map after its warning (`0x485663`). Both would
+  read outside their tables, so the port treats such an index as no unit
+  and skips the wear of an off-map hit.
 
 ## Platform
 
