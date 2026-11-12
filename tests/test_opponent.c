@@ -95,6 +95,7 @@ static GameData *make_data(void)
     for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
     t->special_ids[16] = HARVESTER;
     t->special_ids[7] = TYPE_REFINERY;
+    t->special_ids[3] = TYPE_FACTORY;    /* 0x6cec1b: 0x42ab00 sends this type id to the light factory */
     for (int w = 0; w < 30; w++) {
         for (int c = 0; c < 12; c++) data->armour.percent[w][c] = 100;
         data->armour.radius[w] = 24;
