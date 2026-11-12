@@ -220,6 +220,85 @@ or a port-only behaviour; the owner decides whether it stays),
   read outside their tables, so the port treats such an index as no unit
   and skips the wear of an off-map hit.
 
+## Opponent (computer side)
+
+- **open — DoDefendChecks (`0x407f80`).** Per defend area at its period a
+  missing or weak purpose-15 group should get a splinter of 20 % of the
+  required strength and go to the area centre, with idle units spread over
+  free cells (the spread skips the pending building's box while record
+  byte `+0xb` is set; `0x404771`, `+0xb` is cleared at `0x405fd6`). The
+  port now loads the mission's areas and appends the base area, but never
+  creates a purpose-15 group, so the DefendArea case of MonitorGroups never
+  runs. The third value of an area record (`+0x10`: −1 for the base area,
+  25000 in A4V1 / H4V1) is stored but its meaning is not known yet.
+- **open — DoRepairUnits (`0x405130`).** Called from DoAI (`0x4021a8`) when
+  `RepairUnits` (`+0x1d14`) is set and the side owns a repair pad; not in
+  the port.
+- **open — GetSelected / ClearUnits / `0x403770`.** The per-unit marker
+  `+0x19` that DoAI resets (`0x403700`, `0x403890`) and that
+  KickUnitsOutofArea (`0x409cbb`) and SendNearestUnit use to build their
+  move orders is not modelled; the port sends the single kicked unit a
+  move order directly.
+- **open — factory exit test of DoBuildUnits.** `0x42ab00(…, 1)`
+  (`0x402b20`) needs a free exit cell; `production_factory_for` only offers
+  that check together with spawning the unit, so the opponent asks for the
+  factory without it. Needs a non-spawning exit test in `production.c`.
+- **open — GetBestBuilding (`0x402690`).** The priority spread is
+  `(k × 0.01 + 1) × priority` with `k = R − rand % 2R` (`0x40271f`), plus
+  distance terms built from `+0xf64` and a per-call table; the port keeps
+  its older approximation (`percent_random`, a zero distance weight).
+- **open — MoraleCheck (`0x404f00`)** compares the stored strength `+0x0c`;
+  the port recomputes it first. The other callers of the splinter routine
+  (DoProtection `0x402b50`, the oversize split of MonitorGroups) still
+  reset the destination group and drop it when nothing moved; only the
+  DoAttackBuildings path follows `0x403540` exactly.
+- **unverified — the side's base box (`side + 0x262e8..0x262eb`).** The
+  port derives it from the current buildings (`base_box`); where the
+  original updates it has not been traced. It feeds
+  FindRandomBuildingPosition, the base defend area and Returning groups.
+- **unverified — x87 precision of the random spreads.** The original
+  multiplies in 80-bit registers (`0x401e2f`, `0x40346e`, `0x403596`); the
+  port uses doubles. Truncation could differ for rare values.
+- **kept as original (original defect), unverified in play — a small
+  building on a fully concreted site.** When every slab quadrant already
+  is concrete (ConcreteAlready `0x408570`) and the last quadrant is cleared
+  in the placement step itself, no slab order is sent, so the finished slab
+  stays in the build slot; the next pass finds the slot holding the slab
+  instead of the building (`0x405f7e`), cancels it (`0x405fc3`) and gives
+  the building up; GetBestBuildingToBuild then starts it again. A 2 × 2 or
+  smaller building on intact concrete is therefore never rebuilt.
+  ConcreteAlready is false within two cells of the right or bottom edge, so
+  a site there cannot use existing concrete either (A3V1: the windtrap at
+  62,14 is never rebuilt).
+- **kept as original (original defect) — the unit choice with no living
+  unit.** With a total live count of 0 every share is 0 / 0, a NaN that
+  wins each comparison (`0x4025fe`), so the last icon-list candidate is
+  built, even one with priority 0 once a NaN has been taken.
+- **awaiting decision — a zero random percentage (original defect, not
+  reproduced).** `rand % 2R` with R = 0 divides by zero in ActivateAI
+  (`0x401e0f`, `0x401e62`), DoAttackBuildings (`0x40344d`),
+  CreateSplinterGroup (`0x403577`) and the unit choice (`0x4025d5`, record
+  byte `+0x0a`), and FindRandomBuildingPosition divides by a zero box span
+  (`0x407a6b`): the game would crash. The port draws no number and uses
+  the value unchanged (a factor of 100 % in the unit choice; no position
+  found). No shipped mission has a zero percentage.
+- **awaiting decision — FreePercentage (original defect, not
+  reproduced).** ActivateAI (`0x4020cf`) splits that percentage of the
+  guard group's strength into "group 255", writing the group fields past
+  the 32-entry table and leaving the moved units ungrouped. A4V1 side 4 and
+  H4V1 sides 3 and 4 use 100 %. The port moves nothing and draws no
+  random number; reproducing only the release of the units (without the
+  stray write) is a possible decision.
+- **awaiting decision — more than 150 starting buildings (original
+  defect, not reproduced).** GetInitialBuildingPositions reports "Too many
+  initial buildings" at 150 and keeps writing past the table (`0x405555`);
+  the port stops at 150.
+- **awaiting decision — MonitorBuildings and reused pool records
+  (port-only restriction).** The original marks an initial building dead
+  when the pool record at its index is in state 17 (`0x40563f`), whatever
+  object now lives there; the port only looks at a building in that
+  record, as a unit's state lies elsewhere in the record.
+
 ## Platform
 
 - **unverified — Windows.** The game and all tests cross-compile with
