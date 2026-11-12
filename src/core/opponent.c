@@ -1426,7 +1426,9 @@ static bool scan_defend_area(World *world, Opponent *opponent, int group, int ar
                 int owner = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
                 if (world->diplomacy[opponent->side][owner] != 1) continue;
                 if (flags & CELL_ANY_OCCUPANT) {
-                    GameObject *intruder = movement_unit_on_tile(world, owner, x, y);
+                    /* 0x404a7a..0x404a8c: UnitOnTile at the cell's top-left pixel, cloaked units included */
+                    int intruder_side = 0;
+                    GameObject *intruder = combat_unit_on_tile(world, x << 5, y << 5, false, &intruder_side);
                     if (intruder == NULL || (intruder->as.unit.flags & UNIT_HIDDEN)) continue;
                     *hostile_seen = true;
                     int kind = templates->units[intruder->as.unit.template_index].special_kind;

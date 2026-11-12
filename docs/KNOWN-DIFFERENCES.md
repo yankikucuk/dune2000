@@ -441,11 +441,6 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Opponent (computer side)
 
-- **awaiting decision — UnitOnTile in the defend-area scan.** `0x4a1e70`
-  (`0x404a8c`) picks the vehicle or infantry occupant of the cell by its
-  slot bits and skips carryalls and frigates; the port's
-  `movement_unit_on_tile` takes the first unit of the cell's side standing
-  on or entering the cell.
 - **awaiting decision — out-of-range reads of the original (not
   reproduced).** The opponent code indexes the diplomacy table with a side
   byte of 0xff (an attacker of none, `0x4062bf`, `0x406d21`), reads the
