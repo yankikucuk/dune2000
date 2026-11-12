@@ -178,6 +178,16 @@ static const char *const PAGE_TWO =
     "SetValueECTo gGameState GameStateMainLoop\n"
     "QuitMenu\n"
     "EnterActions\n"
+    "END_BUTTON\n"
+    "BUTTON pictured\n"
+    "300, 80\n"
+    "90, 15\n"
+    "Ok\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nbtnup\nbtndn\n"
+    "END_BUTTON\n"
+    "BUTTON upOnly\n"
+    "300, 110\n"
+    "90, 15\n"
+    "Ok\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nbtnup\nNONE\n"
     "END_BUTTON\n";
 
 /* The binary line list of a text script (ConvertToBinary 0x46a7f0). */
@@ -508,6 +518,9 @@ int main(void)
     test_make_directory(TEST_ROOT);
     test_make_directory(TEST_ROOT "/UI_DATA");
     write_file(TEST_ROOT "/UI_DATA/One.uil", PAGE_ONE);
+    test_make_directory(TEST_ROOT "/UI_GFX");
+    write_strip_bmp(TEST_ROOT "/UI_GFX/btnup.bmp", 72, 22, 72);
+    write_strip_bmp(TEST_ROOT "/UI_GFX/btndn.bmp", 74, 24, 74);
     FILE *stream = fopen(TEST_ROOT "/UI_DATA/two.uil", "wb");
     EXPECT(stream != NULL);
     binary_size = to_binary(PAGE_TWO, binary);
@@ -573,6 +586,13 @@ int main(void)
     EXPECT(msg != NULL && msg->has_text_override && strcmp(msg->text, "0") == 0);
     MenuWidget *name = menu_find_widget(two, "name");
     EXPECT(name != NULL && name->focused && name->max_characters == 5 && (name->edit_flags & 1));
+    /* a button's box is its picture's size, the down picture's when it has
+       one (CButton 0x46d4d0), whatever `w h` the script gives */
+    MenuWidget *pictured = menu_find_widget(two, "pictured"), *up_only = menu_find_widget(two, "upOnly");
+    EXPECT(pictured != NULL && pictured->width == 74 && pictured->height == 24);
+    EXPECT(up_only != NULL && up_only->width == 72 && up_only->height == 22);
+    MenuWidget *done = menu_find_widget(two, "done");
+    EXPECT(done != NULL && done->width == 80 && done->height == 20);     /* no pictures: the script's box */
 
     /* typing: spaces refused, five characters at most, the string variable follows */
     InputState input;

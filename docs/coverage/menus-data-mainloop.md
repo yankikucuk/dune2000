@@ -59,7 +59,7 @@ Cited functions (any size) and uncited functions of 200 bytes or more in this ar
 | `0x41f730` | 576 | PARTIAL | mouse up (release outside page -> QuitMenu done; input gate only on the globe) | - |
 | `0x41f970` | 688 | PARTIAL | mouse down (edit focus, check / multistate at once done; down look rule differs) | - |
 | `0x41fc90` | 384 | DESCRIBED | AddBackground (UI_gfx image, NONE) | - |
-| `0x41fe10` | 288 | PARTIAL | AddButton (+ picture-size override, port-only) | interface/menu.c |
+| `0x41fe10` | 288 | PARTIAL | AddButton (the box comes from the pictures through the CButton ctor) | interface/menu.c |
 | `0x41ff30` | 304 | DESCRIBED | AddToggleButton | - |
 | `0x420060` | 256 | DESCRIBED | AddGroupBox | - |
 | `0x420160` | 336 | DESCRIBED | AddListBox | - |
@@ -275,7 +275,7 @@ Cited functions (any size) and uncited functions of 200 bytes or more in this ar
 | `0x46d052` | 318 | UNVERIFIED | immediate-command tail | - |
 | `0x46d190` | 400 | PARTIAL | refresh commands | interface/menu_commands.h |
 | `0x46d3e0` | 240 | DESCRIBED | hit test (PtInRect) | - |
-| `0x46d4d0` | 576 | PARTIAL | CButton ctor; port overrides the box with the picture size (port-only) | - |
+| `0x46d4d0` | 576 | PARTIAL | CButton ctor; the up picture's size, then the down picture's, replaces the script's `w h` (`0x46d62e`, `0x46d6cd`) | interface/menu.c |
 | `0x46d7e0` | 272 | DESCRIBED | ChangefUpImage | - |
 | `0x46d8f0` | 272 | DESCRIBED | ChangefDownImage | - |
 | `0x46dae0` | 816 | PARTIAL | CButton::Draw - no 1-pixel text shift / font index, down look rule differs | - |
@@ -415,7 +415,7 @@ Cited functions (any size) and uncited functions of 200 bytes or more in this ar
 
 11. The `LOADMISSION` list path (`LoadMission` command, `src/interface/menu_commands.c:560-565`) starts the mission at once and clears `gUseCampaignSelection`. In the original (`0x45d430`, 3.1) it opens `MVE_<HOUSE><n>` and then the `PRECAP` briefing. Retail reaches this list only with `gUseCampaignSelection = 0`.
 12. **Button look** (`CButton::Draw` `0x46dae0`, mouse move `0x41f650` / `0x46da60`). The down picture shows only while the button is pressed and the pointer is inside; the port keeps it while held anywhere (`src/interface/menu.c:1313`). The original also offsets the pressed text and uses the widget's font index `+0x775`.
-13. **Button box replaced by the picture size** (port-only, `src/interface/menu.c:249-256`). The original keeps the script's `w h` for the hit test and centres the text in it.
+13. **Button box replaced by the picture size** (`src/interface/menu.c:249-256`). *Correction (2026-11-13):* this is the original's behaviour, not port-only: the CButton constructor writes the up picture's width and height over the widget's (`+0x10`, `+0x14`, `0x46d62e..0x46d637`) and then the down picture's (`0x46d6cd..0x46d6d6`); CToggleButton does the same (`0x46df7c`, `0x46e01b`).
 14. **Save slots.** `GetGameSaves` `0x45db60` colours full saves `White` and header-only restart points (written by `UISaveGame` outside state 2, `0x45d386`) in the default colour. `UILoadGame` `0x45d8b0` restores a header-only save and jumps to the globe. The port treats every slot as full (`src/main.c:760-771`).
 15. **Movie playback.** The VQA player waits while the window is inactive (`0x489f4b`); the port keeps playing. The film is drawn through the stretch blit `0x442610` / `0x4483b0`; the port scales in SDL.
 16. `SetLanguageTo` `0x468f50` is parsed, but `MENU_REQUEST_LANGUAGE` is ignored in `src/main.c:978-1046`. Retail never shows the `LANGUAGE` page (`byte 0x4d9cd8` ships as 1), so this matters only for the French / German data.
@@ -434,7 +434,6 @@ Cited functions (any size) and uncited functions of 200 bytes or more in this ar
 - Data / missions / music / movies discovery via environment variables and the bundle (`src/main.c:167-233`). This stands in for `resource.cfg` (`0x413340`): a platform need.
 - Fixed 60 fps loop with `platform_sleep_ms` (`src/main.c:44`, `1148-1151`).
 - 8-bit median-cut menu palette (`src/interface/menu_palette.c`, ADR 0004).
-- Button box set to the picture size (`src/interface/menu.c:249-256`).
 - `QuitAndJumpToMenu` always opens `MAINMENU` first (`src/interface/menu.c:703-709`). The original does that only for the `SCORE` / `LOADMISSION` / `HOUSESELECTION` / `ABORT_MP_GAME` targets.
 - `LoadMission` clears `gUseCampaignSelection` and starts at once (`src/interface/menu_commands.c:560-565`).
 - Widget geometry chosen by the port:
@@ -499,7 +498,7 @@ Open items are also in `docs/KNOWN-DIFFERENCES.md`.
 | 10 | Menu music | **open**, owned by the in-game interface / audio work. |
 | 11 | `LoadMission` list path | **done**. |
 | 12 | Button look | **done** (pressed and inside, `ForceButtonDown` flag, text one pixel down); the `+0x774` condition unverified. |
-| 13 | Button box set to the picture size | **done** (override removed). |
+| 13 | Button box set to the picture size | **corrected 2026-11-13**: removing the override was wrong and shifted every picture button's text (skirmish Start / Cancel / Load about 5 px right and 2 px up); the original's constructor sizes the box from the pictures, the down picture last. Restored as `apply_button_picture_size`. |
 | 14 | Save slots / restart points | **open**. |
 | 15 | Movie playback (inactive window, stretch blit) | **open**. |
 | 16 | `SetLanguageTo` | **open** (retail never shows the page). |
@@ -509,7 +508,7 @@ Open items are also in `docs/KNOWN-DIFFERENCES.md`.
 | – | PARTIAL / DESCRIBED widget engine and data readers (section 2) | **open** beyond the functions above: the remaining rows were not re-ported in this round. |
 
 Port-only behaviour of section 4 resolved: `IntroSeen`, the 8-bit menu
-palette, the button box override, `QuitAndJumpToMenu`'s unconditional
+palette, `QuitAndJumpToMenu`'s unconditional
 `MAINMENU`, `LoadMission`'s immediate start, the edit cursor blink and
 the score's 40 ms tick and click-to-finish, and the port's own
 high-score and credits positions. Still port-only (awaiting decision):

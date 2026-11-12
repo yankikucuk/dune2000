@@ -223,6 +223,25 @@ static void attach_commands(MenuSystem *menu, MenuPage *page, MenuWidget *widget
     }
 }
 
+/* A button or toggle button takes its box from its pictures, not from the
+   script's `w h`: the CButton constructor (0x46d4d0) loads the up picture
+   and writes its width and height over the widget's (+0x10, +0x14,
+   0x46d62e..0x46d637), then does the same with the down picture
+   (0x46d6cd..0x46d6d6), so the down picture's size wins when both exist;
+   CToggleButton (0x46de10) does the same (0x46df7c, 0x46e01b). The box is
+   the hit area and the text is centred in it (CButton::Draw 0x46dae0).
+   Skirmish "Start" is 90 x 15 in the script on 72 x 22 art; in-game
+   "Briefing" 70 x 20 on 140 x 20. Without pictures the script box stays. */
+static void apply_button_picture_size(MenuWidget *button)
+{
+    for (int i = 0; i < 2; i++) {
+        const UiImage *picture = button->image[i];
+        if (picture == NULL) continue;
+        button->width = picture->width;
+        button->height = picture->height;
+    }
+}
+
 /* Build a widget from a script block (the Add* wrappers 0x41fe10..0x420e40). */
 static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block, MenuWidget *widget)
 {
@@ -250,9 +269,7 @@ static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block,
         widget->colour[5] = menu_colour(menu, a[base + 5]);    /* font down */
         widget->image[0] = menu_page_image(menu, page, a[base + 6]);
         widget->image[1] = menu_page_image(menu, page, a[base + 7]);
-        /* the script's box stays the hit area and the text box even where the
-           picture is larger or smaller (CButton 0x46d4d0; in-game "Briefing"
-           is 70 x 20 on 140 x 20 art) */
+        apply_button_picture_size(widget);
         break;
     }
     case UI_KEYWORD_GROUPBOX:

@@ -116,12 +116,14 @@ or a port-only behaviour; the owner decides whether it stays),
   aborted mission plays `mve_fast` before the main menu, and a lost
   skirmish answered with No never shows its score. Reproduced
   (`src/main.c` `leave_game`, `enter_menu_loop`).
-- **kept as original (original defect), awaiting decision — buttons
-  narrower than their pictures.** The in-game "Briefing" and "Resume
-  Mission" buttons are 70 pixels wide on 140-pixel art, so their text is
-  centred in the left half and "Resume Mission" runs out to the left
-  (`InGame.uil`, `CButton::Draw` `0x46dae0`); the hit area is also the
-  70-pixel box. Reproduced.
+- **no difference — a button's box is its picture's size.** The script's
+  `w h` of a picture button is replaced in the CButton constructor by the
+  up picture's size and then the down picture's (`0x46d62e..0x46d637`,
+  `0x46d6cd..0x46d6d6`; CToggleButton `0x46df7c`, `0x46e01b`), so the
+  in-game "Briefing" (70 x 20 in `InGame.uil`) is 140 pixels wide and the
+  skirmish buttons (90 x 15) take the 70 x 22 `rBut4` box; the text is
+  centred in that box and it is the hit area. An earlier entry here said
+  the original kept the script's box; that was wrong (2026-11-13).
 - **kept as original (original defect) — the practice score's rows.**
   The table counts the shown records (the player and every computer
   player) but lists record indexes `0..n-1` (`0x426061..0x426571`),

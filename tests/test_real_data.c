@@ -83,6 +83,16 @@ int main(void)
         EXPECT(menu_top(menu)->widget_count > 0 || strcmp(PAGES[i], "CREDITS") == 0);
         menu_close_top(menu);
     }
+    /* the skirmish buttons take the box of rBut4 (70 x 22 in the 16-bit .tga
+       the menus load) over the script's 90 x 15 (0x46d4d0) */
+    EXPECT(menu_open(menu, "SKIRMISH"));
+    static const char *const SKIRMISH_BUTTONS[] = {"start", "cancel", "loadMission"};
+    for (size_t i = 0; i < sizeof SKIRMISH_BUTTONS / sizeof SKIRMISH_BUTTONS[0]; i++) {
+        MenuWidget *button = menu_find_widget(menu_top(menu), SKIRMISH_BUTTONS[i]);
+        EXPECT(button != NULL && button->image[1] != NULL);
+        EXPECT(button != NULL && button->width == 70 && button->height == 22);
+    }
+    menu_close_top(menu);
     EXPECT(menu_open(menu, "MAINMENU") && menu_top(menu)->has_background);
     MenuWidget *campaign = menu_find_widget(menu_top(menu), "startCampaignGame");
     EXPECT(campaign != NULL && campaign->command_count == 4 && campaign->image[0] != NULL && campaign->image[0]->width == 140);
