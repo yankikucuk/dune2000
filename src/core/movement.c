@@ -10,6 +10,7 @@
 
 #define OCCUPANCY_MASK 0x3f8u          /* bits 3..9: vehicle / building and infantry slots */
 #define INFANTRY_SLOT_MASK 0x3e0u
+#define UNIT_OCCUPANCY_MASK 0x3e8u     /* bit 3 and the infantry slots: units, not buildings */
 #define SLOT_COUNT 5
 #define STATE_TRAVEL 7
 #define STATE_ATTACK_UNIT 4
@@ -113,10 +114,131 @@ static bool blocker_is_moving(World *world, int occupant, int x, int y)
     return unit->steps_left != 0 || unit->waypoint_count != 0 || unit->state == STATE_TRAVEL;
 }
 
-static bool building_covers(World *world, int side, int x, int y)
+/* GetUnit (0x4a12a0): the record `index` of `side` when it holds a unit.
+   The original reads the record without a bounds check; an index outside
+   the pool (never seen for a live target) is treated as no unit here. */
+static const GameObject *live_unit(const World *world, int side, uint16_t index)
 {
-    const MapCell *cell = cell_at(world, x, y);
-    return (cell->flags & CELL_BUILDING) && (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK) == side;
+    if (side < 0 || side >= SIDE_COUNT || index >= SIDE_POOL_SIZE) return NULL;
+    const GameObject *object = side_object_const(&world->sides[side], index);
+    return object->kind == OBJECT_UNIT ? object : NULL;
+}
+
+/* GetBuilding (0x4a1330): the record `index` of an active `side` when it
+   holds a building; NULL for NO_OBJECT. */
+static const GameObject *live_building(const World *world, int side, uint16_t index)
+{
+    if (index == NO_OBJECT || side < 0 || side >= SIDE_COUNT || index >= SIDE_POOL_SIZE) return NULL;
+    const Side *owner = &world->sides[side];
+    if (!owner->active) return NULL;
+    const GameObject *object = side_object_const(owner, index);
+    return object->kind == OBJECT_BUILDING ? object : NULL;
+}
+
+/* UnitCoversTile (0x4a1e00): the unit stands on (x, y) or has reserved it
+   (flag bit 28); never for carryalls, frigates, ornithopters, the Death
+   Hand, sandworms, nor for aircraft, carried or consumed units
+   (flags 0x400140). */
+static bool unit_covers_tile(const World *world, const Unit *unit, int x, int y)
+{
+    bool on_tile = unit->tile_x == x && unit->tile_y == y;
+    bool reserved = (unit->flags & UNIT_BLOCK_TO_MARKED) && unit->next_tile_x == x && unit->next_tile_y == y;
+    if (!on_tile && !reserved) return false;
+    int kind = template_of(world, unit)->special_kind;
+    if (kind == KIND_CARRYALL || kind == KIND_FRIGATE || kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND
+        || kind == KIND_SANDWORM) {
+        return false;
+    }
+    return (unit->flags & (UNIT_AIR | UNIT_CARRIED | UNIT_CONSUMED)) == 0;
+}
+
+/* BuildingCoversTile (0x4a2170): (x, y) lies inside the building's box
+   (+0x16..+0x19) and on a cell of its template's solid mask (+0x54). */
+static bool building_covers_tile(const World *world, const Building *building, int x, int y)
+{
+    if (x < building->origin_x || y < building->origin_y || x > building->far_x || y > building->far_y) {
+        return false;
+    }
+    uint32_t solid = world->data->templates.buildings[building->template_index].solid_mask;
+    int column = x - building->origin_x, row = y - building->origin_y;
+    if (column >= 4 || row >= 4) return false;
+    return (solid >> (row * 4 + column)) & 1u;
+}
+
+/* The state rules of CanUnitUseSquare (0x445fb2..0x44609d, spec 10.4
+   rule 4). Each one only ever grants a cell; when it does not apply the
+   general rules decide, exactly as the original falls through to
+   0x4460a2 instead of refusing. */
+static bool state_grants_square(const World *world, const Unit *unit, int x, int y, uint32_t flags, int side)
+{
+    int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
+    if (unit->state == STATE_REPAIR_PAD) {
+        /* 0x445fba: a free cell of an own building, covered by the very
+           building the unit is heading for (+0x5a) */
+        if ((flags & UNIT_OCCUPANCY_MASK) || !(flags & CELL_BUILDING) || occupant != side) return false;
+        const GameObject *building = live_building(world, side, unit->repair_pad_index);
+        return building != NULL && building_covers_tile(world, &building->as.building, x, y);
+    }
+    if (unit->state == STATE_ATTACK_BUILDING) {
+        /* 0x44600a: a cell covered by the target building */
+        if (!(flags & CELL_BUILDING)) return false;
+        const GameObject *target = live_building(world, unit->target_side, unit->target_index);
+        return target != NULL && building_covers_tile(world, &target->as.building, x, y);
+    }
+    if (unit->state == STATE_ATTACK_UNIT) {
+        /* 0x44603b: a cell farther than one tile that holds the target
+           unit; spec 10.4 has this rule as a refusal, which it is not */
+        if (abs(x - unit->tile_x) <= 1 && abs(y - unit->tile_y) <= 1) return false;
+        if (!(flags & UNIT_OCCUPANCY_MASK)) return false;
+        const GameObject *target = live_unit(world, unit->target_side, unit->target_index);
+        return target != NULL && unit_covers_tile(world, &target->as.unit, x, y);
+    }
+    return false;
+}
+
+/* Route mode 0 (0x4460ae): free cells, or infantry joining own infantry
+   with a slot left, or a crusher rolling over hostile infantry. */
+static bool strict_square(uint32_t flags, bool infantry, bool crusher, bool own, bool hostile)
+{
+    if (flags & (CELL_VEHICLE_OR_BUILDING | CELL_BUILDING)) return false;
+    if (!(flags & INFANTRY_SLOT_MASK)) return true;
+    if (infantry) return own && free_infantry_slot_mask(flags) != 0;
+    return crusher && hostile;
+}
+
+/* Route mode 1 (0x446147): as mode 0, but a friendly occupant that is on
+   the move does not block the plan. Bit 3 is not tested for infantry
+   joining own infantry (0x446176). */
+static bool planning_square(World *world, int x, int y, uint32_t flags, bool infantry, bool crusher, int side)
+{
+    int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
+    bool hostile = is_hostile(world, side, occupant);
+    if (flags & CELL_BUILDING) return false;
+    if (!(flags & OCCUPANCY_MASK)) return true;
+    if (infantry && (flags & INFANTRY_SLOT_MASK) && occupant == side && free_infantry_slot_mask(flags) != 0) {
+        return true;
+    }
+    if (!hostile) return blocker_is_moving(world, occupant, x, y);
+    if (infantry) return false;
+    return !(flags & CELL_VEHICLE_OR_BUILDING) && (flags & INFANTRY_SLOT_MASK) && crusher;
+}
+
+/* Route mode 2 (0x44627b): friendly occupants are ignored. */
+static bool attack_move_square(uint32_t flags, bool infantry, bool crusher, bool hostile)
+{
+    if (flags & CELL_BUILDING) return false;
+    if (!(flags & OCCUPANCY_MASK) || !hostile) return true;
+    if (infantry) return false;
+    return !(flags & CELL_VEHICLE_OR_BUILDING) && (flags & INFANTRY_SLOT_MASK) && crusher;
+}
+
+/* Route mode 3 (0x44630c): units are ignored altogether; a wall or turret
+   origin (bit 10) passes only when its side is hostile, any other building
+   cell is refused. */
+static bool give_up_square(uint32_t flags, bool hostile)
+{
+    if (flags & CELL_WALL_ORIGIN) return hostile;
+    return !(flags & CELL_BUILDING);
 }
 
 bool can_unit_use_square(World *world, int x, int y, const GameObject *object, int side, int route_mode)
@@ -128,14 +250,14 @@ bool can_unit_use_square(World *world, int x, int y, const GameObject *object, i
     const UnitTemplate *template = template_of(world, unit);
     uint32_t flags = cell_at(world, x, y)->flags;
     int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
-    uint32_t busy = flags & OCCUPANCY_MASK;
     bool infantry = template->infantry != 0;
     bool crusher = template->crusher != 0;
 
     if (template->special_kind == KIND_SANDWORM) {
         return (flags & CELL_SAND) && !(flags & CELL_SANDWORM);
     }
-    if (!infantry && busy == CELL_BUILDING && (flags & CELL_BUILDING_DRIVE_ON) && occupant == side) {
+    if (!infantry && !(flags & UNIT_OCCUPANCY_MASK) && (flags & CELL_BUILDING) && (flags & CELL_BUILDING_DRIVE_ON)
+        && occupant == side) {
         /* a vehicle may drive onto the drive-on cells of its own buildings
            (repair pad ring, factory exits). The original skips this rule
            for infantry (0x445f81 `test dl, dl; jne`, dl = template +0x11);
@@ -144,68 +266,22 @@ bool can_unit_use_square(World *world, int x, int y, const GameObject *object, i
            waypoint (2, 1) and blocked the factory for good. */
         return true;
     }
-    if (flags & CELL_BUILDING) {
-        /* a building cell is passable only for the unit that may enter it:
-           a unit going to its repair pad, or the attacker of that building */
-        if (unit->state == STATE_REPAIR_PAD) return building_covers(world, side, x, y);
-        if (unit->state == STATE_ATTACK_BUILDING) {
-            GameObject *target = building_on_cell(world, x, y, NULL);
-            return target != NULL && occupant == unit->target_side && target->index == unit->target_index;
-        }
-        return false;
+    if (state_grants_square(world, unit, x, y, flags, side)) {
+        return true;
     }
-    if (unit->state == STATE_ATTACK_UNIT) {
-        int dx = abs(x - unit->tile_x);
-        int dy = abs(y - unit->tile_y);
-        if ((dx > 1 || dy > 1) && busy != 0) {
-            return false;
-        }
-    }
+    /* the terrain bit by class: walk-on for infantry, drive-on for every
+       other ground unit (0x4460b2 / 0x4460f8 and the same pair per mode) */
     uint32_t terrain = infantry ? CELL_WALK_ON : CELL_DRIVE_ON;
-    if (!(flags & terrain) || (flags & CELL_BUILDING)) {
+    if (!(flags & terrain)) {
         return false;
     }
     bool hostile = is_hostile(world, side, occupant);
     switch (route_mode) {
-    case ROUTE_STRICT:
-        if (flags & CELL_VEHICLE_OR_BUILDING) {
-            return false;
-        }
-        if (infantry) {
-            if (flags & INFANTRY_SLOT_MASK) {
-                return occupant == side && free_infantry_slot_mask(flags) != 0;
-            }
-            return true;
-        }
-        if (flags & INFANTRY_SLOT_MASK) {
-            return crusher && hostile;
-        }
-        return true;
-    case ROUTE_PLANNING:
-        if (busy == 0) {
-            return true;
-        }
-        if (infantry) {
-            if (!(flags & CELL_VEHICLE_OR_BUILDING) && occupant == side && free_infantry_slot_mask(flags) != 0) {
-                return true;
-            }
-            return !hostile && blocker_is_moving(world, occupant, x, y);
-        }
-        if (!hostile) {
-            return blocker_is_moving(world, occupant, x, y);
-        }
-        return !(flags & CELL_VEHICLE_OR_BUILDING) && crusher;
-    default:
-        if (busy == 0) {
-            return true;
-        }
-        if (infantry) {
-            return !hostile;
-        }
-        if (!hostile) {
-            return true;
-        }
-        return !(flags & CELL_VEHICLE_OR_BUILDING) && crusher;
+    case ROUTE_STRICT: return strict_square(flags, infantry, crusher, occupant == side, hostile);
+    case ROUTE_PLANNING: return planning_square(world, x, y, flags, infantry, crusher, side);
+    case ROUTE_ATTACK_MOVE: return attack_move_square(flags, infantry, crusher, hostile);
+    case ROUTE_GIVE_UP: return give_up_square(flags, hostile);
+    default: return false;    /* "Invalid routeMode %d" (0x446351) */
     }
 }
 
@@ -236,12 +312,13 @@ void next_square_on_line(int x, int y, int tx, int ty, int *out_x, int *out_y)
     next_square_in_direction(x, y, facing_between_tiles(x, y, tx, ty), out_x, out_y);
 }
 
-bool find_free_neighbour(World *world, const GameObject *object, int side, int *out_x, int *out_y)
+bool find_free_neighbour_in_mode(World *world, const GameObject *object, int side, int route_mode, int *out_x,
+                                 int *out_y)
 {
     const Unit *unit = &object->as.unit;
     int base = unit->facing & 0x1c;
     next_square_in_direction(unit->tile_x, unit->tile_y, base, out_x, out_y);
-    if (can_unit_use_square(world, *out_x, *out_y, object, side, ROUTE_STRICT)) {
+    if (can_unit_use_square(world, *out_x, *out_y, object, side, route_mode)) {
         return true;
     }
     int clockwise = base;
@@ -249,7 +326,7 @@ bool find_free_neighbour(World *world, const GameObject *object, int side, int *
     for (int attempt = 0; attempt < 4; attempt++) {
         clockwise = (clockwise + 4) % 32;
         next_square_in_direction(unit->tile_x, unit->tile_y, clockwise, out_x, out_y);
-        if (can_unit_use_square(world, *out_x, *out_y, object, side, ROUTE_STRICT)) {
+        if (can_unit_use_square(world, *out_x, *out_y, object, side, route_mode)) {
             return true;
         }
         counter -= 4;
@@ -257,11 +334,16 @@ bool find_free_neighbour(World *world, const GameObject *object, int side, int *
             counter = 28;
         }
         next_square_in_direction(unit->tile_x, unit->tile_y, counter, out_x, out_y);
-        if (can_unit_use_square(world, *out_x, *out_y, object, side, ROUTE_STRICT)) {
+        if (can_unit_use_square(world, *out_x, *out_y, object, side, route_mode)) {
             return true;
         }
     }
     return false;
+}
+
+bool find_free_neighbour(World *world, const GameObject *object, int side, int *out_x, int *out_y)
+{
+    return find_free_neighbour_in_mode(world, object, side, ROUTE_STRICT, out_x, out_y);
 }
 
 /* ---- FindPath (0x447030): line walk with left / right edge following ---- */
@@ -625,6 +707,24 @@ static void drop_route(Unit *unit)
     unit->waypoint_count = 0;
 }
 
+/* GetNextSquare 0x47bd0a..0x47bd62 (spec 10.5): a hostile occupant blocks
+   the next waypoint in route mode 2 or 3, so the unit turns on it. The
+   destination is parked in +0x50 / +0x51, the blocked tile becomes the
+   destination, the old state goes to +0x14 and the unit enters state 10
+   (esAttackTileOnRoute), which fires at the tile and later restores both.
+   Unarmed templates only log a warning in the original; SetUnitState
+   then refuses state 10 for them. */
+static void attack_blocker_on_route(World *world, GameObject *object, int x, int y)
+{
+    Unit *unit = &object->as.unit;
+    unit->saved_destination_x = unit->destination_x;
+    unit->saved_destination_y = unit->destination_y;
+    unit->destination_x = (uint8_t)x;
+    unit->destination_y = (uint8_t)y;
+    unit->previous_state = unit->state;
+    unit_set_state(world, object, STATE_ATTACK_TILE_ON_ROUTE);
+}
+
 void get_next_square(World *world, Side *side, GameObject *object, int random_word)
 {
     Unit *unit = &object->as.unit;
@@ -685,7 +785,7 @@ void get_next_square(World *world, Side *side, GameObject *object, int random_wo
             if (unit->route_mode >= ROUTE_ATTACK_MOVE && (cell->flags & OCCUPANCY_MASK)) {
                 int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
                 if (world->diplomacy[side->index][occupant] == 1) {
-                    /* esAttackTileOnRoute: handled by the combat milestone; the unit waits */
+                    attack_blocker_on_route(world, object, nx, ny);
                 } else {
                     unit_scatter_on_tile(world, side, object, nx, ny);
                 }

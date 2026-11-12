@@ -36,7 +36,13 @@ int facing_between_tiles(int x, int y, int tx, int ty);
 void next_square_on_line(int x, int y, int tx, int ty, int *out_x, int *out_y);
 
 /* FindFreeNeighbour (0x446420): the facing direction first, then
-   alternately clockwise and counter-clockwise; false when none is free. */
+   alternately clockwise and counter-clockwise; false when none is free.
+   Every caller in the original passes route mode 0 except the scatter
+   order (0x43f090), which falls back to mode 2. */
+bool find_free_neighbour_in_mode(struct World *world, const GameObject *object, int side, int route_mode, int *out_x,
+                                 int *out_y);
+
+/* FindFreeNeighbour with route mode 0, as every other caller uses it. */
 bool find_free_neighbour(struct World *world, const GameObject *object, int side, int *out_x, int *out_y);
 
 /* 0x4a2ce0: walk a square spiral outwards from (*x, *y), the centre
