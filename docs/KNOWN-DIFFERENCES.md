@@ -441,20 +441,14 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Opponent (computer side)
 
-- **awaiting decision — the side's base box (`side + 0x262e8..0x262eb`).**
-  No instruction of the binary writes these four bytes after the side is
-  created: `0x454c1e` zeroes them and every other reference reads them
-  (searched over the whole `.text` for the displacements, including
-  absolute addresses of all eight sides; only the upgrade list could spill
-  into them, with more than eight upgradable types). If that holds, the
-  original's box is always (0, 0)-(0, 0): Returning groups release their
-  units only on cell (0, 0) (`0x404393`), the base defend area sits at the
-  top left corner and its group walks there (`0x401fd1`, `0x404850`),
-  RecalculateSideToAttack never divides by a distance (`0x403a02`) and
-  FindRandomBuildingPosition draws cells in 0..1 only (`0x4079a8`), so a
-  practice (skirmish) side would never place a building. The port keeps
-  the bounding box of the side's buildings (`base_box`) for all of these
-  until the owner decides.
+- **open — the side's base box (`side + 0x262e8..0x262eb`).** BuildableSet
+  (`0x454d70`, `0x454fb5..0x454ff4`) computes it; the opponent's readers
+  (Returning release `0x404393`, the base defend area `0x401fd1` /
+  `0x404850`, RecalculateSideToAttack `0x403a02`,
+  FindRandomBuildingPosition `0x4079a8`) all go through `base_box` in
+  `opponent.c`, which still derives the box from the side's buildings. Once
+  the buildings-economy branch (Side.base_left/right/top/bottom) is in,
+  `base_box` should return those fields.
 - **awaiting decision — the retreat point without buildings.**
   GetBestBasePosition asks `0x457310`, which falls back to the side's first
   ground unit or the base box centre; the port's `building_retreat_point`

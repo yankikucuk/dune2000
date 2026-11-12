@@ -531,10 +531,10 @@ static void base_position(World *world, Opponent *opponent, int *x, int *y)
     *y = py;
 }
 
-/* The side's base box (side + 0x262e8..0x262eb). No routine of the binary
-   writes it after the side is created (0x454c1e zeroes it); the port
-   keeps the bounding box of the side's buildings until the owner decides
-   (docs/KNOWN-DIFFERENCES.md). */
+/* The side's base box (side + 0x262e8..0x262eb), which BuildableSet
+   (0x454d70) computes; until the port's side carries that box this is the
+   bounding box of the side's buildings (docs/KNOWN-DIFFERENCES.md, open).
+   Every opponent reader of the box goes through here. */
 static void base_box(World *world, const Opponent *opponent, int *x1, int *y1, int *x2, int *y2)
 {
     Side *side = own_side(world, opponent);
