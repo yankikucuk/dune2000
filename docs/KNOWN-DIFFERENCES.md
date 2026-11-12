@@ -86,22 +86,15 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Production, palace items and survivors
 
-- **awaiting decision — factory lookup by kind instead of type id (port
-  only).** `0x42ab00` maps the unit's factory type id (`+0x28`) through
-  the special ids `0x6cec19..0x6cec24` to a primary slot
+- **kept as original (original defect), awaiting decision — FR NON
+  STEALTH has no factory.** `0x42ab00` maps the unit's factory type id
+  (`+0x28`) through the special ids `0x6cec19..0x6cec24` to primary slots
   (`0x42ab29..0x42ac56`); any other type id only warns ("Unit expects to
-  arrive from unknown building type") and finds no factory. FR NON
-  STEALTH (template 22) has factory type 5, the Fremen barracks, which no
-  special id names, so in the original it has no factory: its queue
-  record is dropped and the opponent never queues it. The port maps the
-  type id to a building kind (`src/core/production.c`,
-  `production_find_factory`), so the side's primary barracks (kind 11,
-  which the Fremen barracks is) builds it. The palace fallback order also
-  differs (original 19 → 17 → 18, 17 → 19 → 18, 18 → 17 → 19; port the
-  ordered kind, then 18, 17, 19) but the owner-mask test and the list
-  search make that unobservable. Making the port exact makes the unit
-  unbuildable, which looks like an original defect, so it waits for the
-  owner.
+  arrive from unknown building type", `0x42ac44`) and finds no factory.
+  FR NON STEALTH (template 22) has factory type 5, the Fremen barracks,
+  which no special id names, so it can never be built: a queued record
+  is dropped without refund and the opponent never queues it. The port
+  does the same (`src/core/production.c`, `primary_factory_for`).
 - **awaiting decision — second survivors after a sale (original defect,
   not reproduced).** The death countdown spawns survivors at 25 unless
   the building is removed silently (`0x483f96`: only flag `0x10000` is

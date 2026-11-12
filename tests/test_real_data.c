@@ -36,6 +36,12 @@ int main(void)
     EXPECT(t->special_ids[19] == 24 && t->units[24].special_kind == KIND_DEATH_HAND);
     EXPECT(t->special_ids[20] == 23 && t->units[23].special_kind == KIND_SABOTEUR);
     EXPECT(t->special_ids[21] == 21 && t->units[21].special_kind == KIND_FREMEN && t->units[21].infantry);
+    /* 0x42ab00's factory type ids: barracks, light, heavy, high tech, WOR
+       (none), the three palaces; FR NON STEALTH's type 5 is not among them */
+    EXPECT(t->special_ids[1] == 4 && t->special_ids[3] == 13 && t->special_ids[4] == 15);
+    EXPECT(t->special_ids[5] == 12 && t->special_ids[6] == 11 && t->special_ids[2] == 0xff);
+    EXPECT(t->special_ids[10] == 19 && t->special_ids[11] == 20 && t->special_ids[12] == 21);
+    EXPECT(t->units[22].factory_type == 5);
     EXPECT(data->sprites.count == 6267 && data->sprite_index.consumed == (int)data->sprites.count);
     EXPECT(data->cursors.count == 265);
     EXPECT(data->text.count == 1255 && data->samples.count == 327 && data->menus.count == 274);

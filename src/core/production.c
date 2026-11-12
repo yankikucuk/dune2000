@@ -433,20 +433,52 @@ void production_cancel_upgrade(World *world, Side *side, int type_id)
     world_announce(world, side->index, MESSAGE_CANCELLED);
 }
 
-/* Primary factory for a unit template, with the fallbacks of 0x42ab00. */
-static int factory_kind_of(const World *world, const UnitTemplate *template)
-{
-    const Templates *templates = templates_of(world);
-    for (int i = 0; i < templates->building_count; i++) {
-        if (templates->buildings[i].type_id == template->factory_type) return templates->buildings[i].kind;
-    }
-    return -1;
-}
+/* The primary factories 0x42ab00 tries for a unit's factory type id
+   (+0x28), in its order of tests (0x42ab33 .. 0x42ac42): the type id is
+   compared with special ids (0x6cec18 + id) and each match names primary
+   slots (+0x26098 + 2 * slot) to try in turn. */
+typedef struct FactoryRoute {
+    int special_id;
+    int kinds[3];      /* building kinds in the order tried, 0 = none */
+} FactoryRoute;
+
+static const FactoryRoute FACTORY_ROUTES[] = {
+    {3, {BUILDING_KIND_LIGHT_FACTORY, 0, 0}},                                   /* 0x6cec1b -> 0x2609a */
+    {4, {BUILDING_KIND_HEAVY_FACTORY, 0, 0}},                                   /* 0x6cec1c -> 0x2609c */
+    {5, {BUILDING_KIND_HIGH_TECH, BUILDING_KIND_ATREIDES_HIGH_TECH, 0}},        /* 0x6cec1d -> 0x2609e, 0x260a0 */
+    {6, {BUILDING_KIND_HIGH_TECH, BUILDING_KIND_ATREIDES_HIGH_TECH, 0}},        /* 0x6cec1e */
+    {2, {BUILDING_KIND_WOR, 0, 0}},                                             /* 0x6cec1a -> 0x260a4 */
+    {1, {BUILDING_KIND_BARRACKS, 0, 0}},                                        /* 0x6cec19 -> 0x260a2 */
+    {10, {BUILDING_KIND_PALACE_C, BUILDING_KIND_PALACE_A, BUILDING_KIND_PALACE_B}}, /* 0x6cec22 -> 0x260a8, 0x260aa, 0x260ac */
+    {11, {BUILDING_KIND_PALACE_A, BUILDING_KIND_PALACE_C, BUILDING_KIND_PALACE_B}}, /* 0x6cec23 -> 0x260aa, 0x260a8, 0x260ac */
+    {12, {BUILDING_KIND_PALACE_B, BUILDING_KIND_PALACE_A, BUILDING_KIND_PALACE_C}}, /* 0x6cec24 -> 0x260ac, 0x260aa, 0x260a8 */
+};
 
 static uint16_t primary_of_kind(const Side *side, int kind)
 {
     int slot = building_primary_slot(kind);
     return slot >= 0 ? side->primary[slot] : NO_OBJECT;
+}
+
+/* The primary factory 0x42ab00 starts from: the first route whose special
+   id equals the type id, its first primary that exists. Any other type id
+   only warns ("Unit expects to arrive from unknown building type") and has
+   no factory at all, not even through the list search; FR NON STEALTH
+   (factory type 5, the Fremen barracks) is such a unit (recorded in
+   docs/KNOWN-DIFFERENCES.md as kept as original). */
+static uint16_t primary_factory_for(const World *world, const Side *side, const UnitTemplate *template)
+{
+    const Templates *templates = templates_of(world);
+    for (size_t r = 0; r < sizeof FACTORY_ROUTES / sizeof FACTORY_ROUTES[0]; r++) {
+        const FactoryRoute *route = &FACTORY_ROUTES[r];
+        if (template->factory_type != templates->special_ids[route->special_id]) continue;
+        for (int k = 0; k < 3 && route->kinds[k] != 0; k++) {
+            uint16_t factory = primary_of_kind(side, route->kinds[k]);
+            if (factory != NO_OBJECT) return factory;
+        }
+        return NO_OBJECT;
+    }
+    return NO_OBJECT;
 }
 
 /* One candidate factory of 0x42ab00: owner mask against the unit's factory
@@ -469,26 +501,7 @@ uint16_t production_find_factory(World *world, Side *side, int template_index, b
 {
     const Templates *templates = templates_of(world);
     const UnitTemplate *template = &templates->units[template_index];
-    int kind = factory_kind_of(world, template);
-    uint16_t factory = NO_OBJECT;
-    switch (kind) {
-    case BUILDING_KIND_HIGH_TECH:
-    case BUILDING_KIND_ATREIDES_HIGH_TECH:
-        factory = primary_of_kind(side, BUILDING_KIND_HIGH_TECH);
-        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_ATREIDES_HIGH_TECH);
-        break;
-    case BUILDING_KIND_PALACE_A:
-    case BUILDING_KIND_PALACE_B:
-    case BUILDING_KIND_PALACE_C:
-        factory = primary_of_kind(side, kind);
-        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_PALACE_B);
-        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_PALACE_A);
-        if (factory == NO_OBJECT) factory = primary_of_kind(side, BUILDING_KIND_PALACE_C);
-        break;
-    default:
-        factory = kind >= 0 ? primary_of_kind(side, kind) : NO_OBJECT;
-        break;
-    }
+    uint16_t factory = primary_factory_for(world, side, template);
     if (factory == NO_OBJECT) return NO_OBJECT;
     /* 0x42ac9e: the primary serves when its owner mask meets the unit's
        factory house mask (+0x2c) and, when spawning, its exit tile is free

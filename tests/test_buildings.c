@@ -85,6 +85,7 @@ static GameData *make_data(void)
     t->special_ids[16] = HARVESTER;
     t->special_ids[17] = CARRYALL;
     t->special_ids[14] = FRIGATE;
+    t->special_ids[3] = TYPE_LIGHT_FACTORY;    /* 0x6cec1b: 0x42ab00 sends this type id to the light factory */
     for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
     data->vars.harvest_load_spice_delay = 2;
     data->vars.harvest_unload_delay = 1;

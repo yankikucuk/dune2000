@@ -5,6 +5,7 @@
 #include "core/combat.h"
 #include "core/credits.h"
 #include "core/orders.h"
+#include "core/production.h"
 #include "core/shroud.h"
 #include "core/transport.h"
 #include "core/unit.h"
@@ -97,6 +98,7 @@ static GameData *make_data(void)
     t->special_ids[51] = DEV_BULLET;
     t->special_ids[19] = MISSILE;    /* 0x6cec2b: order 48 launches this template (0x486aeb) */
     t->special_ids[21] = FREMEN;     /* 0x6cec2d: the Fremen call adds this template (0x440680) */
+    t->special_ids[11] = PALACE;     /* 0x6cec23: 0x42ab00 sends this type id to the kind-17 palace first */
     for (int w = 0; w < 30; w++) {
         for (int c = 0; c < 12; c++) data->armour.percent[w][c] = 100;
         data->armour.radius[w] = 48;
@@ -431,6 +433,41 @@ static void test_fremen_call_slots_and_blocked_exit(void)
     free(data);
 }
 
+/* 0x42ab00 keys the factory on the unit's factory type id through the
+   special ids: a palace type tries the palace primaries in its own order
+   (0x42abb4 .. 0x42ac42), and a type no special id names has no factory,
+   even when the side owns a building of that type (0x42ac44). */
+static void test_factory_lookup_by_type_id(void)
+{
+    enum { PALACE_KIND_19 = 3, PALACE_KIND_18 = 4, OTHER = 5 };
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->building_count = 6;
+    for (int i = PALACE_KIND_19; i <= OTHER; i++) {
+        t->buildings[i] = t->buildings[PALACE];
+        t->buildings[i].type_id = (uint8_t)i;
+    }
+    t->buildings[PALACE_KIND_19].kind = BUILDING_KIND_PALACE_C;
+    t->buildings[PALACE_KIND_18].kind = BUILDING_KIND_PALACE_B;
+    t->buildings[OTHER].kind = BUILDING_KIND_BARRACKS;
+    t->special_ids[10] = PALACE_KIND_19;    /* 0x6cec22: kinds 19, 17, 18 */
+    t->special_ids[12] = PALACE_KIND_18;    /* 0x6cec24: kinds 18, 17, 19 */
+    World *world = make_world(data, 40);
+    Side *side = &world->sides[0];
+    uint16_t palace_17 = building_spawn(world, 0, PALACE, 2, 2, true, false, true);
+    uint16_t palace_18 = building_spawn(world, 0, PALACE_KIND_18, 10, 2, true, false, true);
+    uint16_t barracks = building_spawn(world, 0, OTHER, 18, 2, true, false, true);
+    EXPECT(palace_17 != NO_OBJECT && palace_18 != NO_OBJECT && barracks != NO_OBJECT);
+    t->units[FREMEN].factory_type = PALACE_KIND_19;    /* no kind-19 palace: the kind-17 one serves before 18 */
+    EXPECT(production_find_factory(world, side, FREMEN, false, NULL) == palace_17);
+    t->units[FREMEN].factory_type = PALACE_KIND_18;
+    EXPECT(production_find_factory(world, side, FREMEN, false, NULL) == palace_18);
+    t->units[FREMEN].factory_type = OTHER;              /* like FR NON STEALTH's Fremen barracks */
+    EXPECT(production_find_factory(world, side, FREMEN, false, NULL) == NO_OBJECT);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_carryall_lift();
@@ -443,5 +480,6 @@ int main(void)
     test_fremen_call(5);
     test_fremen_call(0);
     test_fremen_call_slots_and_blocked_exit();
+    test_factory_lookup_by_type_id();
     return 0;
 }
