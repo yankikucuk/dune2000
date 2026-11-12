@@ -6,6 +6,7 @@
 #include "core/orders.h"
 #include "core/production.h"
 #include "core/transport.h"
+#include "core/trig.h"
 #include "core/unit.h"
 #include "core/world.h"
 
@@ -15,7 +16,7 @@
 
 /* Parameter offsets of the record (spec 3.5 / 9.5). */
 enum {
-    P_SQUISH_RANGE = 0x14, P_SQUISH_INFANTRY = 0x1c, P_DEFEND_AREA_FLAG = 0x1d, P_BESERK = 0x1e,
+    P_UNIT_SPREAD = 0x0a, P_SQUISH_RANGE = 0x14, P_SQUISH_INFANTRY = 0x1c, P_DEFEND_AREA_FLAG = 0x1d, P_BESERK = 0x1e,
     P_ENABLE_PRACTICE = 0x03, P_BUY_UNITS = 0x04, P_UPGRADE_BUILDINGS = 0x05, P_DONT_SELL = 0x07,
     P_FREE_PERCENTAGE = 0xf0d, P_FIRST_ATTACK_DELAY = 0xf10, P_TIME_BETWEEN_ATTACKS = 0xf14,
     P_EMERGENCY_BUILD_RATE = 0xf28, P_ATTACK_BUILDING_STRENGTH = 0xf3d, P_PROTECT_STRENGTH = 0xf3e,
@@ -31,9 +32,10 @@ enum {
     P_UNIT_REPAIR_VALUE = 0x1ae8, P_PROTECT_UNIT = 0x1cc8, P_HARVESTERS_PER_REFINERY = 0x1d04,
     P_CARRYALLS_PER_REFINERY = 0x1d05, P_BUILDING_REPAIR_TICKS = 0x1d0c, P_UNIT_REPAIR_TICKS = 0x1d10,
     P_REPAIR_UNITS = 0x1d14, P_REPAIR_GUARDING_UNITS = 0x1d15, P_SPECIAL_WEAPON_DELAY = 0x1d18,
-    P_MORALE_MODIFIER = 0x1d1c, P_MIN_MORALE = 0x1d1e, P_AIRLIFT_PERCENTAGE = 0x1d1f, P_UNIT_BUILD_RATE = 0x1d2c,
+    P_MORALE_MODIFIER = 0x1d1c, P_MIN_MORALE = 0x1d1e, P_USE_MAX_BASE_STRENGTH = 0x1d20, P_AIRLIFT_PERCENTAGE = 0x1d1f, P_UNIT_BUILD_RATE = 0x1d2c,
     P_PROTECT_TICKS = 0x1d34, P_DEFEND_TICKS = 0x1d38, P_AIRLIFT_AND_ATTACK = 0x1d44, P_REBUILD_BUILDINGS = 0x1d45,
-    P_DEFEND_AREA_COUNT = 0x1d51, P_DEFEND_AREAS = 0x1d54
+    P_DEFEND_AREA_COUNT = 0x1d51, P_DEFEND_AREAS = 0x1d54, P_UNUSED_DELAY = 0xf1c,
+    P_PRACTICE_CLEARED = 0x19ec
 };
 
 /* Maximum units per group purpose (0x4bb310). */
@@ -155,6 +157,8 @@ static Side *own_side(World *world, const Opponent *opponent)
     return &world->sides[opponent->side];
 }
 
+/* The spread GetBestBuilding (0x402690) applies to the attack priorities;
+   that routine is not yet matched with the original (docs/KNOWN-DIFFERENCES.md). */
 static int percent_random(World *world, int value, int percent)
 {
     if (percent <= 0) return value;
@@ -162,32 +166,69 @@ static int percent_random(World *world, int value, int percent)
     return value - spread + (spread > 0 ? rng_next(&world->rng) % (2 * spread + 1) : 0);
 }
 
+/* 0.01 as the float constant 0x4bb37c, which the spreads below multiply by. */
+#define ONE_PERCENT ((double)0.01f)
+
+/* The random offset k = R - rand % 2R of a spread percentage R (spec 9.1).
+   R = 0 divides by zero in the original (docs/KNOWN-DIFFERENCES.md); here
+   no number is drawn and the offset is 0. */
+static int32_t spread_offset(World *world, int spread)
+{
+    if (spread == 0) return 0;
+    return (int32_t)((uint32_t)spread - rng_next(&world->rng) % ((uint32_t)spread * 2u));
+}
+
+/* value x (k x 0.01 + 1), truncated: the attack timer reload (0x40342f)
+   and the strength of a splinter group (0x403559). */
+static int32_t spread_around(World *world, int32_t value, int spread)
+{
+    if (spread == 0) return value;
+    double factor = (double)spread_offset(world, spread) * ONE_PERCENT + 1.0;
+    return (int32_t)(factor * (double)value);
+}
+
+/* (100 + k) x 0.01 x value, truncated: the delays of ActivateAI (0x401dfe, 0x401e58). */
+static int32_t spread_activation(World *world, int32_t value, int spread)
+{
+    if (spread == 0) return value;
+    double factor = (double)(100 + spread_offset(world, spread)) * ONE_PERCENT;
+    return (int32_t)(factor * (double)value);
+}
+
 static bool hostile_to(const World *world, const Opponent *opponent, int side)
 {
     return side != opponent->side && world->diplomacy[opponent->side][side] == 1 && world->sides[side].active;
 }
 
+/* GetUnitStrength (0x403650): the template's hit points and its speed
+   (whole part) weighted for the purpose, each product truncated on its
+   own; a dying unit counts 0. Damage does not lower it. */
 static int32_t unit_strength(const World *world, const Opponent *opponent, const Unit *unit, int purpose)
 {
+    if (unit->state == UNIT_STATE_DYING) return 0;
     const UnitTemplate *template = &world->data->templates.units[unit->template_index];
     float hp_weight = opponent_param_f32(opponent, P_HP_WEIGHT + purpose * 4);
     float speed_weight = opponent_param_f32(opponent, P_SPEED_WEIGHT + purpose * 4);
-    return (int32_t)(template->hit_points * hp_weight + (template->speed >> 16) * speed_weight);
+    int32_t hit_points = (int32_t)((double)template->hit_points * hp_weight);
+    int32_t speed = (int32_t)((double)((uint32_t)template->speed >> 16) * speed_weight);
+    return hit_points + speed;
+}
+
+/* GetGroupStrength (0x402e20): the strength of the group's units for `purpose`. */
+static int32_t group_strength_for(World *world, const Opponent *opponent, int group, int purpose)
+{
+    Side *side = own_side(world, opponent);
+    int32_t total = 0;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->group == group) total += unit_strength(world, opponent, unit, purpose);
+    }
+    return total;
 }
 
 static int32_t group_strength(World *world, const Opponent *opponent, int group)
 {
-    Side *side = own_side(world, opponent);
-    int32_t total = 0;
-    int purpose = opponent->groups[group].purpose;
-    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
-        const Unit *unit = &side_object(side, i)->as.unit;
-        if (unit->group != group || unit->state == UNIT_STATE_DYING) continue;
-        const UnitTemplate *template = &world->data->templates.units[unit->template_index];
-        total += (int32_t)(unit->hit_points * opponent_param_f32(opponent, P_HP_WEIGHT + purpose * 4)
-                           + (template->speed >> 16) * opponent_param_f32(opponent, P_SPEED_WEIGHT + purpose * 4));
-    }
-    return total;
+    return group_strength_for(world, opponent, group, opponent->groups[group].purpose);
 }
 
 static int group_unit_count(World *world, const Opponent *opponent, int group)
@@ -413,30 +454,48 @@ static int best_side_to_attack(World *world, Opponent *opponent)
     return best_side;
 }
 
-/* CreateSplinterGroup (0x403540): move units worth `strength` into a new group. */
+/* CreateSplinterGroup (0x403540): base-group units move into
+   `destination` until their strength - weighted for the destination's
+   current purpose - reaches `strength` spread by GroupSizeRandomPercentage.
+   Units moving to a tile (state 8), harvesters and carryalls stay. The
+   destination becomes active and forming with that strength even when
+   nothing moved; the strength moved is returned. */
+static int32_t splinter_into(World *world, Opponent *opponent, int source, int destination, int32_t strength)
+{
+    uint32_t wanted = (uint32_t)spread_around(world, strength, opponent_param_u8(opponent, P_GROUP_SIZE_RANDOM));
+    OpponentGroup *record = &opponent->groups[destination];
+    int purpose = record->purpose < OPPONENT_PURPOSES ? record->purpose : 0;
+    Side *side = own_side(world, opponent);
+    uint32_t moved = 0;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && moved < wanted; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->group != source || unit->state == UNIT_STATE_MOVE_TO_TILE) continue;
+        int kind = world->data->templates.units[unit->template_index].special_kind;
+        if (kind == KIND_HARVESTER || kind == KIND_CARRYALL) continue;
+        unit->group = (uint8_t)destination;
+        moved += (uint32_t)unit_strength(world, opponent, unit, purpose);
+    }
+    record->strength = (int32_t)moved;
+    record->initial_strength = (int32_t)moved;
+    record->passes = 0;
+    record->active = true;
+    record->stage = STAGE_FORMING;
+    return (int32_t)moved;
+}
+
+/* A splinter group with a fresh record of `purpose` in the first free
+   group, as DoProtection and the oversize split of MonitorGroups use it
+   here (those callers are not yet matched with the original); -1 when no
+   group is free or nothing moved. */
 static int create_splinter_group(World *world, Opponent *opponent, int source, int purpose, int32_t strength)
 {
     int destination = free_group(opponent);
     if (destination < 0 || strength <= 0) return -1;
-    strength = percent_random(world, strength, opponent_param_u8(opponent, P_GROUP_SIZE_RANDOM));
     group_reset(&opponent->groups[destination], purpose);
-    Side *side = own_side(world, opponent);
-    int32_t moved = 0;
-    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && moved < strength; i = side_object(side, i)->next) {
-        Unit *unit = &side_object(side, i)->as.unit;
-        if (unit->group != source || unit->state == UNIT_STATE_DYING || unit->state == UNIT_STATE_MOVE_TO_TILE) continue;
-        int kind = world->data->templates.units[unit->template_index].special_kind;
-        if (kind == KIND_HARVESTER || kind == KIND_CARRYALL || (unit->flags & UNIT_AIR)) continue;
-        unit->group = (uint8_t)destination;
-        moved += unit_strength(world, opponent, unit, purpose);
-    }
-    if (moved == 0) {
+    if (splinter_into(world, opponent, source, destination, strength) == 0) {
         opponent->groups[destination].active = false;
         return -1;
     }
-    opponent->groups[destination].strength = moved;
-    opponent->groups[destination].initial_strength = moved;
-    opponent->groups[destination].stage = STAGE_FORMING;
     return destination;
 }
 
@@ -633,73 +692,156 @@ static bool stop_start_stuff(World *world, Opponent *opponent, int group, int di
 
 /* ---- activation ---- */
 
+static void group_new_units(World *world, Opponent *opponent, int group, bool force);
+
+#define DEFEND_AREA_RECORD 20                       /* +0x1d54 + area * 20 */
+#define BASE_AREA_REQUIRED_STRENGTH 1000            /* 0x40203c */
+#define BASE_AREA_PERIOD 100                        /* 0x402059 */
+
+/* GetInitialBuildingPositions (0x405400), skipped in practice games: every
+   non-wall building of the starting base is recorded (top-left tile from
+   its image position, 0x405481..0x4054e9) and MaxBuildings becomes the
+   number of starting buildings of each type, so the opponent rebuilds up
+   to its starting base and no further. */
 static void gather_initial_buildings(World *world, Opponent *opponent)
 {
+    if (opponent_param_u8(opponent, P_ENABLE_PRACTICE)) return;
     Side *side = own_side(world, opponent);
+    const Templates *templates = &world->data->templates;
+    for (int type = 0; type < TYPE_COUNT; type++) put_i32(opponent, P_MAX_BUILDINGS + type * 4, 0);
     opponent->initial_count = 0;
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && opponent->initial_count < OPPONENT_INITIAL_BUILDINGS;
-         i = side_object(side, i)->next) {
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
+        const BuildingTemplate *template = &templates->buildings[building->template_index];
+        if (template->kind == BUILDING_KIND_WALL) continue;
+        /* the original reports "Too many initial buildings" at 150 and writes on */
+        if (opponent->initial_count >= OPPONENT_INITIAL_BUILDINGS) break;
         InitialBuilding *record = &opponent->initial[opponent->initial_count++];
-        record->x = building->origin_x;
-        record->y = building->origin_y;
-        record->index = i;
         record->template_index = building->template_index;
+        record->x = (uint8_t)((building->x / 65536) / TILE_PIXELS);
+        record->y = (uint8_t)((building->y / 65536) / TILE_PIXELS - (template->height_px >> 5));
+        record->index = i;
         record->alive = true;
         record->rebuild_delay = 0;
+        int type = template->type_id;
+        put_i32(opponent, P_MAX_BUILDINGS + type * 4, opponent_param_i32(opponent, P_MAX_BUILDINGS + type * 4) + 1);
     }
 }
 
+/* Clear the 32 group records as 0x401eda does; target sides, budgets,
+   points and initial strengths keep their values. */
+static void clear_groups(Opponent *opponent)
+{
+    for (int g = 0; g < OPPONENT_GROUPS; g++) {
+        OpponentGroup *record = &opponent->groups[g];
+        record->active = false;
+        record->purpose = PURPOSE_NONE;
+        record->strength = 0;
+        record->idle_passes = 0;
+        record->stage = STAGE_FORMING;
+        record->flags = 0;
+        record->passes = 0;
+        record->target_index = NO_OBJECT;
+    }
+    opponent->groups[0].active = true;
+}
+
+/* DoUnitFacings (0x407760): with a construction yard, every unit of the
+   side turns body and turret along the line between it and the retreat
+   point (0x457310), the angle of 0x4863e0 in 32 steps. */
+static void do_unit_facings(World *world, Opponent *opponent)
+{
+    Side *side = own_side(world, opponent);
+    int point_x = 0, point_y = 0;
+    building_retreat_point(world, side, &point_x, &point_y);
+    if (side->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)] == NO_OBJECT) return;
+    int32_t pixel_x = (int32_t)((uint32_t)(uint8_t)point_x << 21), pixel_y = (int32_t)((uint32_t)(uint8_t)point_y << 21);
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        int angle = trig_angle((pixel_x - unit->x) / 65536, (unit->y - pixel_y) / 65536);
+        uint8_t facing = (uint8_t)(angle / 128);
+        unit->facing = facing;
+        unit->turret_facing = facing;
+        unit->wanted_turret_facing = facing;
+    }
+}
+
+/* The defend areas of the mission record (+0x1d51 count, +0x1d54 records),
+   and with DefendArea (+0x1d) the side's base box appended as one more
+   area with strength 1000 and period 100 (0x401fd1..0x402082). */
+static void load_defend_areas(World *world, Opponent *opponent)
+{
+    int count = opponent_param_u8(opponent, P_DEFEND_AREA_COUNT);
+    opponent->area_count = 0;
+    for (int n = 0; n < count && n < OPPONENT_DEFEND_AREAS; n++) {
+        int offset = P_DEFEND_AREAS + n * DEFEND_AREA_RECORD;
+        DefendArea *area = &opponent->areas[n];
+        area->x1 = opponent->params[offset];
+        area->x2 = opponent->params[offset + 1];
+        area->y1 = opponent->params[offset + 2];
+        area->y2 = opponent->params[offset + 3];
+        area->required_strength = opponent_param_i32(opponent, offset + 8);
+        area->period = opponent_param_i32(opponent, offset + 12);
+        area->third_value = opponent_param_i32(opponent, offset + 16);
+        area->group = NO_GROUP;
+        opponent->area_count = n + 1;
+    }
+    opponent->base_area = NO_GROUP;
+    if (!opponent_param_u8(opponent, P_DEFEND_AREA_FLAG) || opponent->area_count >= OPPONENT_DEFEND_AREAS) return;
+    int x1, y1, x2, y2;
+    base_box(world, opponent, &x1, &y1, &x2, &y2);
+    DefendArea *area = &opponent->areas[opponent->area_count];
+    area->x1 = (uint8_t)x1; area->x2 = (uint8_t)x2; area->y1 = (uint8_t)y1; area->y2 = (uint8_t)y2;
+    area->required_strength = BASE_AREA_REQUIRED_STRENGTH;
+    area->period = BASE_AREA_PERIOD;
+    area->third_value = -1;
+    area->group = NO_GROUP;
+    opponent->base_area = (uint8_t)opponent->area_count;
+    opponent->area_count++;
+}
+
+/* ActivateAI (0x401d30), in the original's order: the starport price
+   factor, the repair pad type, the first attack delay and the unused
+   +0xf24 delay (each a random draw), the hard-difficulty build rate, the
+   starting base, the Guarding group that takes the starting units in
+   single-player games (with a guard order) and their facings, the empty
+   Base group, the base centre and the defend areas. */
 void opponent_activate(World *world, Opponent *opponent)
 {
     Side *side = own_side(world, opponent);
     opponent->active = true;
-    opponent->starport_factor = (float)(60 + rng_next(&world->rng) % 30) / 100.0f;
-    opponent->attack_timer = percent_random(world, opponent_param_i32(opponent, P_FIRST_ATTACK_DELAY), opponent_param_u8(opponent, P_TIMING_RANDOM));
-    if (world->difficulty == 2) put_i32(opponent, P_UNIT_BUILD_RATE, opponent_param_i32(opponent, P_UNIT_BUILD_RATE) * 3 / 4);
+    opponent->starport_factor = (float)((double)(60 + rng_next(&world->rng) % 30) * ONE_PERCENT);
     for (int i = 0; i < world->data->templates.building_count; i++) {
         if (world->data->templates.buildings[i].kind == BUILDING_KIND_REPAIR_PAD) opponent->repair_pad_type = world->data->templates.buildings[i].type_id;
     }
+    int timing_random = opponent_param_u8(opponent, P_TIMING_RANDOM);
+    opponent->attack_timer = spread_activation(world, opponent_param_i32(opponent, P_FIRST_ATTACK_DELAY), timing_random);
+    (void)spread_activation(world, opponent_param_i32(opponent, P_UNUSED_DELAY), timing_random);   /* +0xf24, never read */
+    if (world->difficulty == 2) put_i32(opponent, P_UNIT_BUILD_RATE, opponent_param_i32(opponent, P_UNIT_BUILD_RATE) * 3 / 4);
     gather_initial_buildings(world, opponent);
-    for (int g = 0; g < OPPONENT_GROUPS; g++) {
-        memset(&opponent->groups[g], 0, sizeof opponent->groups[g]);
-        opponent->groups[g].target_index = NO_OBJECT;
-        opponent->groups[g].defend_area = NO_GROUP;
-    }
-    opponent->groups[0].active = true;
-    int guard = 1, base = 2;
-    group_reset(&opponent->groups[guard], PURPOSE_GUARDING);
-    group_reset(&opponent->groups[base], PURPOSE_BASE);
+    clear_groups(opponent);
+    int guard = free_group(opponent);
     opponent->guard_group = (uint8_t)guard;
-    opponent->base_group = (uint8_t)base;
-    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
-        Unit *unit = &side_object(side, i)->as.unit;
-        int kind = world->data->templates.units[unit->template_index].special_kind;
-        if (kind == KIND_HARVESTER || kind == KIND_CARRYALL || (unit->flags & UNIT_AIR)) continue;
-        unit->group = (uint8_t)guard;
-    }
-    opponent->groups[guard].strength = group_strength(world, opponent, guard);
+    opponent->groups[guard].purpose = PURPOSE_GUARDING;
+    if (world->game_type == GAME_CAMPAIGN) group_new_units(world, opponent, guard, true);
+    do_unit_facings(world, opponent);
+    opponent->groups[guard].strength = group_strength_for(world, opponent, guard, PURPOSE_BASE);
     opponent->groups[guard].initial_strength = opponent->groups[guard].strength;
-    base_position(world, opponent, &opponent->base_x, &opponent->base_y);
+    opponent->groups[guard].active = true;
+    int base = free_group(opponent);
+    opponent->base_group = (uint8_t)base;
+    opponent->groups[base].purpose = PURPOSE_BASE;
+    opponent->groups[base].strength = 0;
+    opponent->groups[base].initial_strength = 0;
+    opponent->groups[base].active = true;
+    if (opponent_param_u8(opponent, P_ENABLE_PRACTICE)) opponent->params[P_PRACTICE_CLEARED] = 0;
+    building_retreat_point(world, side, &opponent->base_x, &opponent->base_y);
     opponent->params[P_GUARD_BUILDINGS] = 0;
-    int area_count = opponent_param_u8(opponent, P_DEFEND_AREA_FLAG) ? 1 : 0;
-    if (opponent_param_i32(opponent, P_GUARD_GROUP_SIZE) == 0) area_count = 0;
-    opponent->area_count = 0;
-    if (area_count) {
-        int x1, y1, x2, y2;
-        base_box(world, opponent, &x1, &y1, &x2, &y2);
-        DefendArea *area = &opponent->areas[0];
-        area->x1 = (uint8_t)x1; area->y1 = (uint8_t)y1; area->x2 = (uint8_t)x2; area->y2 = (uint8_t)y2;
-        area->required_strength = 1000;
-        area->period = 100;
-        area->group = NO_GROUP;
-        opponent->area_count = 1;
-        opponent->base_area = 0;
-    }
-    int free_percent = opponent_param_u8(opponent, P_FREE_PERCENTAGE);
-    if (free_percent > 0) {
-        /* the original writes group 255 (a bug); here the units stay in the guard group */
-    }
+    if (opponent_param_i32(opponent, P_GUARD_GROUP_SIZE) == 0) opponent->params[P_DEFEND_AREA_FLAG] = 0;
+    load_defend_areas(world, opponent);
+    /* FreePercentage (+0xf0d) would now split the guard group into group
+       255, a write past the group table; not reproduced
+       (docs/KNOWN-DIFFERENCES.md, awaiting decision) */
     opponent->has_sidebar = side->buildings_of_type[0] > 0;
 }
 
@@ -1320,27 +1462,41 @@ static void do_overrides(World *world, Opponent *opponent)
     building->flags |= BUILDING_OPPONENT_SOLD;
 }
 
-/* DoAttackBuildings (0x403400): periodic attack groups from the base group. */
+/* GetPercentage (0x4050b0): `percent` of the group's stored strength, or
+   of MaxBaseStrength when record byte +0x1d20 is set. */
+static int32_t strength_share(const Opponent *opponent, int group, int percent)
+{
+    if (opponent_param_u8(opponent, P_USE_MAX_BASE_STRENGTH)) {
+        return (int32_t)((uint32_t)opponent_param_i32(opponent, P_MAX_BASE_STRENGTH) * (uint32_t)percent / 100u);
+    }
+    return opponent->groups[group].strength * percent / 100;
+}
+
+static int group_target_side(const OpponentGroup *record)
+{
+    return record->target_side < SIDE_COUNT ? record->target_side : -1;
+}
+
+/* DoAttackBuildings (0x403400): when the timer runs out it is reloaded
+   with TimeBetweenBuildingAttacks spread by TimingRandomPercentage, and
+   the first free group takes AttackBuildingStrength percent of the base
+   group, becomes an AttackBuilding group (purpose 5) and goes for the best
+   building of the side to attack; AttackBestBuilding then runs a second
+   time for the group's own target side (0x403518). There is no limit on
+   the number of attack groups and no minimum strength. */
 static void do_attack_buildings(World *world, Opponent *opponent)
 {
-    if (opponent->attack_timer > 0) {
-        opponent->attack_timer--;
-        return;
-    }
-    opponent->attack_timer = percent_random(world, opponent_param_i32(opponent, P_TIME_BETWEEN_ATTACKS), opponent_param_u8(opponent, P_TIMING_RANDOM));
-    int attack_groups = 0;
-    for (int g = 1; g < OPPONENT_GROUPS; g++) {
-        if (opponent->groups[g].active && opponent->groups[g].purpose == PURPOSE_ATTACK_BUILDING) attack_groups++;
-    }
-    if (attack_groups >= opponent_param_u8(opponent, P_MAX_ATTACK_BUILDING_GROUPS)) return;
-    int32_t base_strength = group_strength(world, opponent, opponent->base_group);
-    if (base_strength < opponent_param_i32(opponent, P_MIN_BASE_STRENGTH)) return;
-    int32_t strength = base_strength * opponent_param_u8(opponent, P_ATTACK_BUILDING_STRENGTH) / 100;
-    int target_side = best_side_to_attack(world, opponent);
-    if (target_side < 0) return;
-    int group = create_splinter_group(world, opponent, opponent->base_group, PURPOSE_ATTACK_BUILDING, strength);
+    if (opponent->attack_timer-- > 0) return;
+    opponent->attack_timer = spread_around(world, opponent_param_i32(opponent, P_TIME_BETWEEN_ATTACKS),
+                                           opponent_param_u8(opponent, P_TIMING_RANDOM));
+    int group = free_group(opponent);
     if (group < 0) return;
-    attack_best_building(world, opponent, group, target_side);
+    int base = opponent->base_group;
+    splinter_into(world, opponent, base, group,
+                  strength_share(opponent, base, opponent_param_u8(opponent, P_ATTACK_BUILDING_STRENGTH)));
+    opponent->groups[group].purpose = PURPOSE_ATTACK_BUILDING;
+    attack_best_building(world, opponent, group, best_side_to_attack(world, opponent));
+    attack_best_building(world, opponent, group, group_target_side(&opponent->groups[group]));
 }
 
 /* DoDefence (0x402d50): a building hit recently sends the nearest base unit at a ground attacker. */
@@ -1575,178 +1731,537 @@ static void monitor_groups(World *world, Opponent *opponent, int tick_offset)
     }
 }
 
-/* MonitorBuildings (0x405590, every 8 ticks): dead initial buildings start their rebuild delay. */
-static void monitor_buildings(World *world, Opponent *opponent)
+/* ---- base rebuilding (spec 9.6) ---- */
+
+#define CELL_OCCUPIED_BITS 0x3f8u           /* vehicle, building and infantry slots */
+#define CELL_BLOCKED_BITS 0x13f8u           /* occupied or a crate / bloom entry */
+#define OWN_BUILDING_NEAR 1u                /* marks of MarkOwnCell (0x410410) */
+#define OWN_CONCRETE_NEAR 2u
+#define CONCRETE_QUADRANTS 4
+#define ALTERNATIVE_RANDOM_ATTEMPTS 8
+#define FAILED_PLACEMENTS_BEFORE_MOVE 50    /* 0x405ff4 */
+#define KICK_SEARCH_RADIUS 8                /* GetPlaceToMoveTo leg limit 2 * 8 + 2 (0x409d3e) */
+
+/* Quadrant bits of +0x1d50 and their tile offsets: TL, TR, BL, BR (0x405ac8..0x405e4f). */
+static const uint8_t QUADRANT_BIT[CONCRETE_QUADRANTS] = {1, 2, 4, 8};
+static const int QUADRANT_DX[CONCRETE_QUADRANTS] = {0, 2, 0, 2};
+static const int QUADRANT_DY[CONCRETE_QUADRANTS] = {0, 0, 2, 2};
+
+static uint32_t cell_flags_at(const World *world, int x, int y)
 {
-    if ((world->ticks & 7) != 0) return;
-    Side *side = own_side(world, opponent);
-    for (int i = 0; i < opponent->initial_count; i++) {
-        InitialBuilding *record = &opponent->initial[i];
-        if (!record->alive) continue;
-        const GameObject *object = side_object(side, record->index);
-        if (object->kind != OBJECT_BUILDING || object->as.building.state == BUILDING_STATE_DYING
-            || object->as.building.template_index != record->template_index) {
-            record->alive = false;
-            record->rebuild_delay = opponent_param_i32(opponent, P_TIME_BEFORE_REBUILDING + record->template_index * 4);
-        }
-    }
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-        Building *building = &side_object(side, i)->as.building;
-        if (building->flags & BUILDING_CAPTURED) {
-            building->flags &= ~(uint32_t)BUILDING_CAPTURED;
-            building_sell(world, side, side_object(side, i));
-        }
-    }
+    return world->map.cells[y * world->map.width + x].flags;
 }
 
-/* CanAIPlaceBuilding (0x407ae0): 0 impossible, else 1 + free window cells. */
-static int placement_score(World *world, const Opponent *opponent, int template_index, int x, int y)
+static int clamp_low(int value)
 {
-    const BuildingTemplate *template = &world->data->templates.buildings[template_index];
-    int score = 1;
-    bool adjacent = false;
-    for (int row = 0; row < 4; row++) {
-        for (int column = 0; column < 4; column++) {
-            if (!((template->footprint >> (row * 4 + column)) & 1u)) continue;
-            int cx = x + column, cy = y + row;
-            if (!map_contains(&world->map, cx, cy) || cy < 1) return 0;
-            const MapCell *cell = map_cell(&world->map, cx, cy);
-            if ((cell->flags & 0x13f8u) || !(cell->flags & CELL_BUILD_ON)) return 0;
-            for (int dy = -2; dy <= 2; dy++) {
-                for (int dx = -2; dx <= 2; dx++) {
-                    int nx = cx + dx, ny = cy + dy;
-                    if (!map_contains(&world->map, nx, ny)) continue;
-                    const MapCell *near = map_cell(&world->map, nx, ny);
-                    if ((near->flags & CELL_BUILDING) && (int)(near->flags & CELL_OCCUPANT_SIDE_MASK) == opponent->side) adjacent = true;
-                    if (!(near->flags & CELL_BUILDING)) score++;
-                }
+    return value > 0 ? value : 0;
+}
+
+/* 0x410410: note whether (x, y) holds one of `side`'s buildings (bit 1)
+   or its concrete (bit 2). Row 0 and cells off the map count for nothing. */
+static void mark_own_cell(const World *world, int x, int y, int side, uint8_t *marks)
+{
+    if (x < 0 || x >= world->map.width || y < 1 || y >= world->map.height) return;
+    uint32_t flags = cell_flags_at(world, x, y);
+    if ((flags & CELL_BUILDING) && (int)(flags & CELL_OCCUPANT_SIDE_MASK) == side) *marks |= OWN_BUILDING_NEAR;
+    if ((flags & CELL_CONCRETE) && (int)((flags >> CELL_CONCRETE_SIDE_SHIFT) & 7u) == side) *marks |= OWN_CONCRETE_NEAR;
+}
+
+/* The 5 x 5 window around a cell, clipped to the map (0x407bb3..0x407bef). */
+static void window_around(const World *world, int x, int y, int *x1, int *y1, int *x2, int *y2)
+{
+    *x1 = clamp_low(x - 2);
+    *y1 = clamp_low(y - 2);
+    *x2 = x + 3 < world->map.width ? x + 3 : world->map.width;
+    *y2 = y + 3 < world->map.height ? y + 3 : world->map.height;
+}
+
+/* CanAIPlaceBuilding (0x407ae0): 0 when `template_index` cannot stand at
+   (x, y) - a footprint cell off the map or in row / column 0, no building
+   of the side within two cells, or a cell that is blocked or not build-on.
+   Otherwise 1 + the number of cells without a building in the 5 x 5
+   windows of the footprint cells: the opponent prefers open ground. */
+static int can_place_building(const World *world, const Opponent *opponent, int template_index, int x, int y)
+{
+    uint32_t footprint = world->data->templates.buildings[template_index].footprint;
+    uint8_t marks = 0;
+    bool outside = false;
+    int score = 0;
+    for (int bit = 0; bit < 16; bit++) {
+        if (!((footprint >> bit) & 1u)) continue;
+        int cx = x + bit % 4, cy = y + bit / 4;
+        if (cx >= world->map.width || cx <= 0 || cy >= world->map.height || cy <= 0) {
+            outside = true;
+            continue;
+        }
+        int x1, y1, x2, y2;
+        window_around(world, cx, cy, &x1, &y1, &x2, &y2);
+        for (int wy = y1; wy < y2; wy++) {
+            for (int wx = x1; wx < x2; wx++) {
+                mark_own_cell(world, wx, wy, opponent->side, &marks);
+                if (!(cell_flags_at(world, wx, wy) & CELL_BUILDING)) score++;
             }
         }
     }
-    return adjacent ? score : 0;
+    if (!(marks & OWN_BUILDING_NEAR) || outside) return 0;
+    score++;
+    for (int bit = 0; bit < 16; bit++) {
+        if (!((footprint >> bit) & 1u)) continue;
+        int cx = x + bit % 4, cy = y + bit / 4;
+        if (cx >= world->map.width || cy >= world->map.height) continue;
+        uint32_t flags = cell_flags_at(world, cx, cy);
+        if ((flags & CELL_BLOCKED_BITS) || !(flags & CELL_BUILD_ON) || cy < 1) return 0;
+    }
+    return score;
 }
 
-/* FindRandomBuildingPosition (0x407970): eight random cells of the grown base box. */
-static bool random_building_position(World *world, const Opponent *opponent, int template_index, int *out_x, int *out_y)
+/* CanAIPlaceConcrete (0x407d80): some cell of the slab's solid mask is
+   build-on, not yet concrete and not in row 0, and a building or concrete
+   of the side lies within two cells of the slab. */
+static bool can_place_concrete(const World *world, const Opponent *opponent, int template_index, int x, int y)
 {
+    uint32_t solid = world->data->templates.buildings[template_index].solid_mask;
+    uint8_t marks = 0;
+    for (int bit = 0; bit < 16; bit++) {
+        if (!((solid >> bit) & 1u)) continue;
+        int cx = x + bit % 4, cy = y + bit / 4;
+        if (cx >= world->map.width || cy >= world->map.height) continue;
+        int x1, y1, x2, y2;
+        window_around(world, cx, cy, &x1, &y1, &x2, &y2);
+        for (int wy = y1; wy < y2; wy++) {
+            for (int wx = x1; wx < x2; wx++) mark_own_cell(world, wx, wy, opponent->side, &marks);
+        }
+    }
+    if (marks == 0) return false;
+    bool placeable = false;
+    for (int bit = 0; bit < 16; bit++) {
+        if (!((solid >> bit) & 1u)) continue;
+        int cx = x + bit % 4, cy = y + bit / 4;
+        if (cx >= world->map.width || cy >= world->map.height) continue;
+        uint32_t flags = cell_flags_at(world, cx, cy);
+        if (!(flags & CELL_CONCRETE) && (flags & CELL_BUILD_ON) && cy >= 1) placeable = true;
+    }
+    return placeable;
+}
+
+/* ConcreteAlready (0x408570): the 2 x 2 cells at (x, y) are all concrete;
+   false within two cells of the right or bottom edge. */
+static bool concrete_already(const World *world, int x, int y)
+{
+    if (x >= world->map.width - 2 || y >= world->map.height - 2) return false;
+    for (int row = y; row < y + 2; row++) {
+        for (int column = x; column < x + 2; column++) {
+            if (!(cell_flags_at(world, column, row) & CELL_CONCRETE)) return false;
+        }
+    }
+    return true;
+}
+
+/* NoFriendlyUnits (0x409fe0): no build-on cell of the slab is occupied by
+   something of the side itself. */
+static bool no_friendly_units(const World *world, const Opponent *opponent, int template_index, int x, int y)
+{
+    uint32_t solid = world->data->templates.buildings[template_index].solid_mask;
+    for (int bit = 0; bit < 16; bit++) {
+        if (!((solid >> bit) & 1u)) continue;
+        int cx = x + bit % 4, cy = y + bit / 4;
+        if (cx >= world->map.width || cy >= world->map.height) continue;
+        uint32_t flags = cell_flags_at(world, cx, cy);
+        if ((flags & CELL_BUILD_ON) && (flags & CELL_OCCUPIED_BITS)
+            && (int)(flags & CELL_OCCUPANT_SIDE_MASK) == opponent->side) return false;
+    }
+    return true;
+}
+
+/* FindRandomBuildingPosition (0x407970), used in practice games only:
+   `attempts` random cells of the base box grown by 4 to the top-left and
+   2 to the bottom-right (exclusive), the best CanAIPlaceBuilding score
+   wins. A box of zero width or height divides by zero in the original
+   (recorded in docs/KNOWN-DIFFERENCES.md); here nothing is found. */
+static bool random_building_position(World *world, const Opponent *opponent, int template_index, int attempts,
+                                     int *out_x, int *out_y)
+{
+    Side *side = own_side(world, opponent);
+    if (side_first(side, OBJECT_BUILDING) == NO_OBJECT) return false;
     int x1, y1, x2, y2;
     base_box(world, opponent, &x1, &y1, &x2, &y2);
-    x1 -= 4; y1 -= 4; x2 += 4; y2 += 4;
+    int low_x = clamp_low(x1 - 4), low_y = clamp_low(y1 - 4);
+    int high_x = x2 + 2 < world->map.width - 1 ? x2 + 2 : world->map.width - 1;
+    int high_y = y2 + 2 < world->map.height - 1 ? y2 + 2 : world->map.height - 1;
+    uint32_t span_x = (uint32_t)(uint8_t)high_x - (uint32_t)(uint8_t)low_x;
+    uint32_t span_y = (uint32_t)(uint8_t)high_y - (uint32_t)(uint8_t)low_y;
+    if (span_x == 0 || span_y == 0) return false;
     int best = 0;
-    for (int attempt = 0; attempt < 8; attempt++) {
-        int x = x1 + rng_next(&world->rng) % (x2 - x1 + 1);
-        int y = y1 + rng_next(&world->rng) % (y2 - y1 + 1);
-        int score = placement_score(world, opponent, template_index, x, y);
+    for (int attempt = 0; attempt < attempts; attempt++) {
+        int x = (uint8_t)(rng_next(&world->rng) % span_x + (uint32_t)low_x);
+        int y = (uint8_t)(rng_next(&world->rng) % span_y + (uint32_t)low_y);
+        int score = can_place_building(world, opponent, template_index, x, y);
         if (score > best) {
             best = score;
             *out_x = x;
             *out_y = y;
         }
     }
-    return best > 0;
+    return best != 0;
 }
 
-/* GetBestBuildingToBuild (0x407830): the type with the lowest (owned + 1) / BuildRatio. */
+/* FindAlternativePlace (0x408640): the last cell, in reading order, of the
+   3 x 3 cells from (x - 1, y - 1) that is unoccupied and drivable. The
+   position moves even when the building will not fit there. */
+static void find_alternative_place(const World *world, int *x, int *y)
+{
+    int low_y = clamp_low(*y - 1), low_x = clamp_low(*x - 1);
+    int high_y = *y + 2 < world->map.height - 1 ? *y + 2 : world->map.height - 1;
+    int high_x = *x + 2 < world->map.width - 1 ? *x + 2 : world->map.width - 1;
+    for (int row = low_y; row < high_y; row++) {
+        for (int column = low_x; column < high_x; column++) {
+            uint32_t flags = cell_flags_at(world, column, row);
+            if (!(flags & CELL_OCCUPIED_BITS) && (flags & CELL_DRIVE_ON)) {
+                *x = column;
+                *y = row;
+            }
+        }
+    }
+}
+
+/* FindNewPositonForBuilding (0x408430): the spot of the last dead initial
+   building of this very template where it fits again; else, walking the
+   same records, a FindAlternativePlace step from the previous position
+   (the walk starts at the last such record and carries on from wherever
+   the previous step ended), the last one that fits. */
+static bool find_new_position(World *world, const Opponent *opponent, int template_index, int *out_x, int *out_y)
+{
+    if (side_first(own_side(world, opponent), OBJECT_BUILDING) == NO_OBJECT) return false;
+    bool found = false;
+    int x = 0, y = 0;
+    for (int i = 0; i < opponent->initial_count; i++) {
+        const InitialBuilding *record = &opponent->initial[i];
+        if (record->alive || record->template_index != template_index) continue;
+        x = record->x;
+        y = record->y;
+        if (can_place_building(world, opponent, template_index, x, y) != 0) {
+            *out_x = x;
+            *out_y = y;
+            found = true;
+        }
+    }
+    if (found) return true;
+    for (int i = 0; i < opponent->initial_count; i++) {
+        const InitialBuilding *record = &opponent->initial[i];
+        if (record->alive || record->template_index != template_index) continue;
+        find_alternative_place(world, &x, &y);
+        if (can_place_building(world, opponent, template_index, x, y) != 0) {
+            *out_x = x;
+            *out_y = y;
+            found = true;
+        }
+    }
+    return found;
+}
+
+/* GetPlaceToMoveTo (0x409d00): a square spiral from (x, y) - west, south,
+   east, north with legs 1, 1, 2, 2, 3, ... - for a drivable, walkable and
+   unoccupied cell outside the box (x1, y1)-(x2, y2); legs stop at 2 *
+   radius + 2. */
+static bool place_to_move_to(const World *world, int x1, int y1, int x2, int y2, int radius, int *x, int *y)
+{
+    static const int STEP_X[4] = {-1, 0, 1, 0};      /* 0x4e710c */
+    static const int STEP_Y[4] = {0, 1, 0, -1};      /* 0x4e7110 */
+    static const int LEG_GROWTH[4] = {0, 1, 0, 1};   /* 0x4e7114 */
+    int limit = 2 * radius + 2;
+    int cx = *x, cy = *y, direction = 0, leg = 1, steps_left = 1;
+    while (leg < limit) {
+        cx += STEP_X[direction];
+        cy += STEP_Y[direction];
+        bool on_map = cx >= 0 && cy >= 0 && cx < world->map.width && cy < world->map.height;
+        bool outside_box = cx < x1 || cy < y1 || cx > x2 || cy > y2;
+        if (on_map && outside_box
+            && (cell_flags_at(world, cx, cy) & (CELL_OCCUPIED_BITS | CELL_DRIVE_ON | CELL_WALK_ON)) == (CELL_DRIVE_ON | CELL_WALK_ON)) {
+            *x = cx;
+            *y = cy;
+            return true;
+        }
+        if (--steps_left == 0) {
+            leg = (uint8_t)(leg + LEG_GROWTH[direction]);
+            direction = (direction + 1) & 3;
+            steps_left = leg;
+        }
+    }
+    return false;
+}
+
+/* KickUnitsOutofArea (0x409be0): the first unit of the side standing in
+   the pending building's box that may be displaced and is idle or hunting
+   (states 2 and 3) is sent to the nearest free cell outside the box, so
+   that the slabs and the building can go down. One unit per pass. */
+static void kick_units_out_of_area(World *world, const Opponent *opponent)
+{
+    Side *side = own_side(world, opponent);
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        GameObject *object = side_object(side, i);
+        const Unit *unit = &object->as.unit;
+        int tile_x = (uint8_t)((unit->x / 32) / 65536), tile_y = (uint8_t)((unit->y / 32) / 65536);
+        if (tile_x < opponent->box_x1 || tile_x > opponent->box_x2 || tile_y < opponent->box_y1 || tile_y > opponent->box_y2) continue;
+        if (!unit_can_be_displaced(world, object, false)) continue;
+        if (unit->state != UNIT_STATE_IDLE && unit->state != UNIT_STATE_HUNT) continue;
+        int x = tile_x, y = tile_y;
+        /* the result is ignored: without a free cell the unit is sent to its own tile */
+        place_to_move_to(world, (uint8_t)(opponent->box_x1 - 1), (uint8_t)(opponent->box_y1 - 1),
+                         (uint8_t)(opponent->box_x2 + 1), (uint8_t)(opponent->box_y2 + 1), KICK_SEARCH_RADIUS, &x, &y);
+        unit_order(world, opponent, i, ORDER_MOVE, x, y, 0, NO_OBJECT);
+        return;
+    }
+}
+
+/* MonitorBuildings (0x405590), on the side's own eighth of the ticks: a
+   captured building is sold at once and marked as sold by the opponent;
+   an initial building whose pool record is dying is recorded as dead. */
+static void monitor_buildings(World *world, Opponent *opponent)
+{
+    if ((world->ticks & 7) != opponent->side) return;
+    Side *side = own_side(world, opponent);
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Building *building = &side_object(side, i)->as.building;
+        if (!(building->flags & BUILDING_CAPTURED) || (building->flags & BUILDING_OPPONENT_SOLD)) continue;
+        building->flags &= ~(uint32_t)BUILDING_CAPTURED;
+        building_sell(world, side, side_object(side, i));
+        building->flags |= BUILDING_OPPONENT_SOLD;
+    }
+    for (int i = 0; i < opponent->initial_count; i++) {
+        InitialBuilding *record = &opponent->initial[i];
+        const GameObject *object = side_object(side, record->index);
+        if (object->kind != OBJECT_BUILDING || object->as.building.state != BUILDING_STATE_DYING || !record->alive) continue;
+        record->alive = false;
+        /* +8 receives TimeBeforeRebuilding, which nothing reads (0x405672) */
+        record->rebuild_delay = opponent_param_i32(opponent, P_TIME_BEFORE_REBUILDING + record->template_index * 4);
+    }
+}
+
+/* The template of the first entry of the side's building icon list
+   (+0x260bc), the concrete slab in every shipped game; -1 when the list
+   is empty. The original lists the house versions in template order; the
+   templates are sorted by type, so the lowest buildable type comes first. */
+static int first_building_icon(const Side *side)
+{
+    for (int type = 0; type < TYPE_COUNT; type++) {
+        if (side->buildable_building[type] >= 0) return side->buildable_building[type];
+    }
+    return -1;
+}
+
+static int building_type_of(const World *world, int template_index)
+{
+    return world->data->templates.buildings[template_index].type_id;
+}
+
+/* NeedBuilding (0x4083c0): a dead initial building of this type. */
+static bool needs_building(const World *world, const Opponent *opponent, int type)
+{
+    for (int i = 0; i < opponent->initial_count; i++) {
+        const InitialBuilding *record = &opponent->initial[i];
+        if (!record->alive && building_type_of(world, record->template_index) == type) return true;
+    }
+    return false;
+}
+
+/* GetBestBuildingToBuild (0x407830): over the icon list, the type with the
+   lowest (owned + 1) / BuildRatio, below MaxBuildings, not concrete and -
+   outside practice games - with a dead initial building (NeedBuilding
+   0x4083c0). Money only gates: credits above CashStash[BuildBuildings]
+   (unsigned, 0x4078c9) or pressure; the price is not part of the test. */
 static int best_building_to_build(World *world, Opponent *opponent)
 {
     Side *side = own_side(world, opponent);
-    int32_t credits = credits_total(side);
-    int32_t stash = opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_BUILDINGS * 4);
+    uint32_t credits = (uint32_t)credits_total(side);
+    uint32_t stash = (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_BUILDINGS * 4);
     bool practice = opponent_param_u8(opponent, P_ENABLE_PRACTICE) != 0;
     int best_type = -1;
-    float best_score = 1e30f;
+    float best_score = 100000.0f;   /* 0x407858 */
     for (int type = 0; type < TYPE_COUNT; type++) {
-        int template_index = side->buildable_building[type];
-        if (template_index < 0) continue;
-        const BuildingTemplate *template = &world->data->templates.buildings[template_index];
-        if (template->kind == BUILDING_KIND_CONCRETE) continue;
-        if (side->buildings_of_type[type] >= opponent_param_i32(opponent, P_MAX_BUILDINGS + type * 4)) continue;
-        int32_t cost = production_building_cost(world, side, template_index, 0);
-        if (!opponent->pressure && credits < cost + stash) continue;
-        bool needed = practice;
-        for (int i = 0; i < opponent->initial_count && !needed; i++) {
-            const InitialBuilding *record = &opponent->initial[i];
-            if (!record->alive && record->rebuild_delay <= 0 && world->data->templates.buildings[record->template_index].type_id == type) needed = true;
-        }
-        if (!needed) continue;
-        float ratio = opponent_param_f32(opponent, P_BUILD_RATIO + type * 4);
-        float score = (float)(side->buildings_of_type[type] + 1) / (ratio > 0 ? ratio : 1.0f);
-        if (score < best_score) {
-            best_score = score;
-            best_type = type;
-        }
+        if (side->buildable_building[type] < 0) continue;
+        int owned = side->buildings_of_type[type];
+        float score = (float)(owned + 1) / opponent_param_f32(opponent, P_BUILD_RATIO + type * 4);
+        if (!(credits > stash) && !opponent->pressure) continue;
+        if (!(score < best_score)) continue;
+        if ((uint32_t)owned >= (uint32_t)opponent_param_i32(opponent, P_MAX_BUILDINGS + type * 4)) continue;
+        int version = building_house_version(world, side, type);
+        if (version >= 0 && world->data->templates.buildings[version].kind == BUILDING_KIND_CONCRETE) continue;
+        if (!practice && !needs_building(world, opponent, type)) continue;
+        best_score = score;
+        best_type = type;
     }
     return best_type;
 }
 
-/* RebuildBuildings (0x4056a0, every 16 ticks): the building queue. */
-static void rebuild_buildings(World *world, Opponent *opponent)
+/* 0x4060a0: while the build slot stays empty, count the passes; after 10 x
+   the order latency (at least 10) the pending building is given up. */
+static bool give_up_pending_building(World *world, Opponent *opponent)
 {
-    if ((world->ticks & 15) != 0 || !opponent_param_u8(opponent, P_REBUILD_BUILDINGS)) return;
     Side *side = own_side(world, opponent);
-    for (int i = 0; i < opponent->initial_count; i++) {
-        if (!opponent->initial[i].alive && opponent->initial[i].rebuild_delay > 0) opponent->initial[i].rebuild_delay -= 16;
+    if (side->building_build.type != -1) {
+        opponent->empty_slot_passes = 0;
+        return false;
     }
-    if (side->buildings_of_type[0] == 0) return;    /* no construction yard, no sidebar */
+    uint32_t latency = world->order_latency > 1 ? (uint32_t)world->order_latency : 1u;
+    if ((uint32_t)++opponent->empty_slot_passes <= latency * 10) return false;
+    opponent->placement_pending = false;
+    parameter_order(world, opponent, ORDER_BUILD_CANCEL, 0xff, 0, 0);   /* the empty slot's -1 as a byte */
+    opponent->concrete_mask = 0;
+    opponent->empty_slot_passes = 0;
+    return true;
+}
+
+static void quadrant_position(const Opponent *opponent, int quadrant, int *x, int *y)
+{
+    *x = (uint8_t)(opponent->pending_x + QUADRANT_DX[quadrant]);
+    *y = (uint8_t)(opponent->pending_y + QUADRANT_DY[quadrant]);
+}
+
+/* The slab steps of 0x405a10: the first quadrant still wanted where a slab
+   may go (or already lies) and no own unit stands gets the finished slab
+   (order 38) unless it is concrete already; its bit is cleared and the
+   next item is to be picked. Without a placement under way, the first
+   wanted quadrant where concrete cannot go is dropped; with none left the
+   slab is cancelled (order 37). */
+static void place_concrete_step(World *world, Opponent *opponent, int concrete_template)
+{
+    Side *side = own_side(world, opponent);
+    int concrete_type = building_type_of(world, concrete_template);
+    for (int q = 0; q < CONCRETE_QUADRANTS; q++) {
+        if (!(opponent->concrete_mask & QUADRANT_BIT[q])) continue;
+        int x, y;
+        quadrant_position(opponent, q, &x, &y);
+        bool spot = can_place_concrete(world, opponent, concrete_template, x, y) || concrete_already(world, x, y);
+        if (!spot || !no_friendly_units(world, opponent, concrete_template, x, y)) continue;
+        if (!concrete_already(world, x, y) && !side->building_build.placement_pending) {
+            parameter_order(world, opponent, ORDER_PLACE_BUILDING, concrete_type, x, y);
+            side->building_build.placement_pending = 1;
+        }
+        opponent->concrete_mask &= (uint8_t)~QUADRANT_BIT[q];
+        opponent->pick_next = true;
+        break;
+    }
+    if (side->building_build.placement_pending) return;
+    for (int q = 0; q < CONCRETE_QUADRANTS; q++) {
+        if (!(opponent->concrete_mask & QUADRANT_BIT[q])) continue;
+        int x, y;
+        quadrant_position(opponent, q, &x, &y);
+        if (can_place_concrete(world, opponent, concrete_template, x, y)) continue;
+        opponent->concrete_mask &= (uint8_t)~QUADRANT_BIT[q];
+        if (opponent->concrete_mask == 0) parameter_order(world, opponent, ORDER_BUILD_CANCEL, concrete_type, 0, 0);
+        return;
+    }
+}
+
+/* The building step of 0x405a10: where the building fits it is placed
+   (order 38) and the slot cancelled behind it (order 37, refunding a
+   building that could not go down after all); after 50 failed passes a
+   random spot near the base replaces the pending one. */
+static void place_building_step(World *world, Opponent *opponent)
+{
+    Side *side = own_side(world, opponent);
     ProductionRecord *build = &side->building_build;
-    if (opponent->placement_pending) {
-        if (build->type == -1) {
-            if (world->ticks <= opponent->pick_tick + (uint32_t)world->order_latency + 1) return;   /* the pick is still queued */
-            opponent->placement_pending = false;
-            return;
-        }
-        if (build->progress < PROGRESS_COMPLETE || build->placement_pending) {
-            opponent->empty_slot_passes = 0;
-            return;
-        }
-        int template_index = building_house_version(world, side, build->type);
-        if (template_index < 0) return;
-        int x = opponent->pending_x, y = opponent->pending_y;
-        if (placement_score(world, opponent, template_index, x, y) > 0) {
-            parameter_order(world, opponent, ORDER_PLACE_BUILDING, build->type, x, y);
-            build->placement_pending = 1;
-            opponent->placement_pending = false;
-            opponent->failed_attempts = 0;
-            for (int i = 0; i < opponent->initial_count; i++) {
-                if (!opponent->initial[i].alive && opponent->initial[i].x == x && opponent->initial[i].y == y) {
-                    opponent->initial[i].alive = true;
-                    opponent->initial[i].index = NO_OBJECT;
-                }
-            }
-            return;
-        }
-        if (++opponent->failed_attempts > 50) {
-            opponent->failed_attempts = 0;
-            if (!random_building_position(world, opponent, template_index, &opponent->pending_x, &opponent->pending_y)) {
-                parameter_order(world, opponent, ORDER_BUILD_CANCEL, 0, 0, 0);
-                parameter_order(world, opponent, ORDER_BUILD_CANCEL, 0, 0, 0);
-                opponent->placement_pending = false;
+    int template_index = opponent->pending_template;
+    if (can_place_building(world, opponent, template_index, opponent->pending_x, opponent->pending_y) == 0) {
+        if (++opponent->failed_attempts > FAILED_PLACEMENTS_BEFORE_MOVE) {
+            int x, y;
+            if (random_building_position(world, opponent, template_index, ALTERNATIVE_RANDOM_ATTEMPTS, &x, &y)) {
+                opponent->pending_x = x;
+                opponent->pending_y = y;
             }
         }
         return;
     }
-    if (build->type != -1) return;
-    int type = best_building_to_build(world, opponent);
-    if (type < 0) return;
-    int template_index = side->buildable_building[type];
-    int x = -1, y = -1;
-    for (int i = 0; i < opponent->initial_count; i++) {
-        const InitialBuilding *record = &opponent->initial[i];
-        if (!record->alive && record->rebuild_delay <= 0 && world->data->templates.buildings[record->template_index].type_id == type) {
-            x = record->x;
-            y = record->y;
-            break;
-        }
+    if (build->type == building_type_of(world, template_index) && !build->placement_pending) {
+        parameter_order(world, opponent, ORDER_PLACE_BUILDING, build->type, opponent->pending_x, opponent->pending_y);
+        build->placement_pending = 1;
     }
-    if (x < 0 || placement_score(world, opponent, template_index, x, y) == 0) {
-        if (!random_building_position(world, opponent, template_index, &x, &y)) return;
-    }
+    opponent->placement_pending = false;
+    parameter_order(world, opponent, ORDER_BUILD_CANCEL, build->type, 0, 0);
+    opponent->concrete_mask = 0;
+    opponent->pick_next = false;
+}
+
+/* 0x406040: the next item for the pending building - another slab while
+   quadrants are wanted, else the building itself (order 36). */
+static void pick_next_item(World *world, Opponent *opponent, int concrete_template)
+{
+    int template_index = opponent->concrete_mask != 0 ? concrete_template : opponent->pending_template;
+    parameter_order(world, opponent, ORDER_BUILD_PICK, building_type_of(world, template_index), 0, 0);
+    opponent->pick_next = false;
+}
+
+/* Start a pending building at (x, y): the slab is picked first (order 36)
+   and the quadrants it needs are noted, TL always, TR / BL / BR for a
+   template wider and / or taller than 64 pixels (0x40588a..0x4059f9). */
+static void start_pending_building(World *world, Opponent *opponent, int template_index, int x, int y,
+                                   int concrete_template)
+{
+    const BuildingTemplate *template = &world->data->templates.buildings[template_index];
     opponent->pending_x = x;
     opponent->pending_y = y;
     opponent->pending_template = template_index;
     opponent->placement_pending = true;
-    opponent->pick_tick = world->ticks;
-    parameter_order(world, opponent, ORDER_BUILD_PICK, type, 0, 0);
+    opponent->failed_attempts = 0;
+    parameter_order(world, opponent, ORDER_BUILD_PICK, building_type_of(world, concrete_template), 0, 0);
+    opponent->concrete_mask = QUADRANT_BIT[0];
+    opponent->box_x1 = x;
+    opponent->box_x2 = x + 2;
+    opponent->box_y1 = y;
+    opponent->box_y2 = y + 2;
+    if (template->width_px > 64) {
+        opponent->concrete_mask |= QUADRANT_BIT[1];
+        opponent->box_x2 += 2;
+    }
+    if (template->height_px > 64) {
+        opponent->concrete_mask |= QUADRANT_BIT[2];
+        opponent->box_y2 += 2;
+        if (template->width_px > 64) opponent->concrete_mask |= QUADRANT_BIT[3];
+    }
+}
+
+/* RebuildBuildings (0x4056a0), on the side's own sixteenth of the ticks
+   while the side has building icons: with credits above the stash the
+   pressure flag drops. A pending building keeps its box clear of own
+   units, is given up when the slot stays empty too long, has its slabs
+   and then itself placed as they finish, and picks the next item once
+   the previous one went down. Otherwise GetBestBuildingToBuild chooses a
+   type, FindNewPositonForBuilding (FindRandomBuildingPosition in practice
+   games) a spot, and the slab is picked. */
+static void rebuild_buildings(World *world, Opponent *opponent)
+{
+    if (((world->ticks + opponent->side) & 15) != 0) return;
+    Side *side = own_side(world, opponent);
+    int concrete_template = first_building_icon(side);
+    if (concrete_template < 0) return;
+    ProductionRecord *build = &side->building_build;
+    if ((uint32_t)credits_total(side) > (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_BUILDINGS * 4)) {
+        opponent->pressure = false;
+    }
+    if (opponent->placement_pending) {
+        kick_units_out_of_area(world, opponent);
+        if (give_up_pending_building(world, opponent)) return;
+        if (build->type != -1 && build->progress == PROGRESS_COMPLETE && !build->placement_pending) {
+            if (opponent->concrete_mask != 0) {
+                place_concrete_step(world, opponent, concrete_template);
+            } else {
+                place_building_step(world, opponent);
+            }
+        }
+        if (opponent->pick_next && build->type == -1) pick_next_item(world, opponent, concrete_template);
+        return;
+    }
+    opponent->pick_next = false;
+    int type = best_building_to_build(world, opponent);
+    if (type < 0) return;
+    int template_index = building_house_version(world, side, type);
+    if (template_index < 0) return;
+    int x = 0, y = 0;
+    bool found = opponent_param_u8(opponent, P_ENABLE_PRACTICE)
+               ? random_building_position(world, opponent, template_index, ALTERNATIVE_RANDOM_ATTEMPTS, &x, &y)
+               : find_new_position(world, opponent, template_index, &x, &y);
+    if (!found || build->type != -1) return;
+    start_pending_building(world, opponent, template_index, x, y, concrete_template);
 }
 
 /* UpgradeBuildings (0x408720, every 64 ticks). */
@@ -1768,80 +2283,147 @@ static void upgrade_buildings(World *world, Opponent *opponent)
     }
 }
 
-/* ShouldIBuildNow + FindBestUnitToBuild + ShouldIBuildUnit + CanBuildUnit (DoBuildUnits 0x402ac0). */
-static void do_build_units(World *world, Opponent *opponent)
+#define UNIT_TEMPLATE_SLOTS 60     /* the unit priority table (+0x19f8, 60 floats) */
+#define UNIT_CHOICE_SENTINEL 100000.0f  /* 0x4bb38c */
+
+/* ShouldIBuildNow (0x402980): the counter climbs once per tick and fires
+   at the build rate (EmergencyBuildRate in an emergency), compared
+   unsigned, so a negative rate never fires. */
+static bool should_build_now(Opponent *opponent)
+{
+    int32_t rate = opponent->emergency ? opponent_param_i32(opponent, P_EMERGENCY_BUILD_RATE)
+                                       : opponent_param_i32(opponent, P_UNIT_BUILD_RATE);
+    opponent->unit_build_counter++;
+    if ((uint32_t)opponent->unit_build_counter < (uint32_t)rate) return false;
+    opponent->unit_build_counter = 0;
+    return true;
+}
+
+/* InIconList (0x409940): the template sits in the side's unit icon list,
+   which holds the side's version of each buildable unit type. */
+static bool unit_in_icon_list(const World *world, const Side *side, int template_index)
+{
+    if (template_index < 0 || template_index >= world->data->templates.unit_count) return false;
+    int type = world->data->templates.units[template_index].type_id;
+    return type < TYPE_COUNT && side->buildable_unit[type] == template_index;
+}
+
+/* CanBuildUnit (0x402330): the factory takes it (0x42afb0), the price is
+   at most the credits and the template is in the unit icon list. */
+static bool can_build_unit(World *world, const Opponent *opponent, int template_index)
 {
     Side *side = own_side(world, opponent);
-    int32_t rate = opponent->emergency ? opponent_param_i32(opponent, P_EMERGENCY_BUILD_RATE) : opponent_param_i32(opponent, P_UNIT_BUILD_RATE);
-    if (++opponent->unit_build_counter < rate) return;
-    opponent->unit_build_counter = 0;
+    if (!unit_in_icon_list(world, side, template_index)) return false;
+    if (!production_can_build_unit(world, side, template_index)) return false;
+    return (uint32_t)production_unit_cost(world, side, template_index) <= (uint32_t)credits_total(side);
+}
+
+/* ShouldIBuildUnit (0x406e30): credits above CashStash[BuildUnits] plus
+   the price, or storage full, or an emergency. */
+static bool should_build_unit(World *world, const Opponent *opponent, int template_index)
+{
+    Side *side = own_side(world, opponent);
+    uint32_t threshold = (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_UNITS * 4)
+                       + (uint32_t)production_unit_cost(world, side, template_index);
+    return (uint32_t)credits_total(side) > threshold || opponent->storage_full || opponent->emergency;
+}
+
+/* The general unit choice of FindBestUnitToBuild (0x4024de..0x402628):
+   over the icon-list templates in template order, the lowest
+   live share / priority share x (100 + rand % spread) x 0.01, where a zero
+   priority share scores 100000 and the comparison is a strict "below"
+   starting at 100000. With no live unit at all the live share is 0 / 0, a
+   NaN that wins every comparison, so the last candidate is chosen
+   (kept as the original). A zero spread byte (+0x0a) divides by zero in the
+   original; here the factor is then 100. -1 when nothing scores. */
+static int best_general_unit(World *world, const Opponent *opponent)
+{
+    Side *side = own_side(world, opponent);
+    bool listed[UNIT_TEMPLATE_SLOTS];
+    float total_priority = 0.0f;
+    int32_t total_live = 0;
+    for (int t = 0; t < UNIT_TEMPLATE_SLOTS; t++) {
+        listed[t] = unit_in_icon_list(world, side, t);
+        if (!listed[t]) continue;
+        total_priority += opponent_param_f32(opponent, P_UNIT_BUILD_PRIORITY + t * 4);
+        total_live += side->live_units_per_template[t];
+    }
+    uint32_t spread = opponent_param_u8(opponent, P_UNIT_SPREAD);
+    int best = -1;
+    float best_score = UNIT_CHOICE_SENTINEL;
+    for (int t = 0; t < UNIT_TEMPLATE_SLOTS; t++) {
+        if (!listed[t]) continue;
+        float priority_share = opponent_param_f32(opponent, P_UNIT_BUILD_PRIORITY + t * 4) / total_priority;
+        float live_share = (float)((double)side->live_units_per_template[t] / (double)total_live);
+        double score;
+        if (priority_share == 0.0f || isnan(priority_share)) {
+            score = UNIT_CHOICE_SENTINEL;
+        } else {
+            uint32_t roll = rng_next(&world->rng);
+            int bonus = spread != 0 ? (uint8_t)(roll % spread) : 0;
+            score = (double)live_share / (double)priority_share * (double)(100 + bonus) * ONE_PERCENT;
+        }
+        if (!((double)best_score <= score)) {     /* x87 fcom: an unordered compare counts as below */
+            best_score = (float)score;
+            best = t;
+        }
+    }
+    return best;
+}
+
+/* FindBestUnitToBuild (0x4023f0): a harvester first while there are fewer
+   than refineries x HarvestersPerRefinery and it can be built (the cash
+   stash does not apply); in practice games without a construction yard
+   and without an MCV, an MCV one time in eight; otherwise the general
+   choice, which needs ShouldIBuildUnit and, while harvesters are short,
+   CanBuildUnit as well. -1 for nothing. */
+static int find_best_unit_to_build(World *world, Opponent *opponent)
+{
+    Side *side = own_side(world, opponent);
     const Templates *templates = &world->data->templates;
-    int harvester_template = templates->special_ids[SPECIAL_ID_HARVESTER_TEMPLATE];
-    int wanted = -1;
-    int refineries = refinery_count(world, opponent);
-    if (harvester_template != 0xff && side->live_harvesters < refineries * opponent_param_u8(opponent, P_HARVESTERS_PER_REFINERY)) {
-        int version = unit_house_version(world, side, templates->units[harvester_template].type_id);
-        if (version >= 0 && side->buildable_unit[templates->units[version].type_id] == version) wanted = version;
+    int harvester = templates->special_ids[SPECIAL_ID_HARVESTER_TEMPLATE];
+    bool harvesters_short = side->live_harvesters < refinery_count(world, opponent) * opponent_param_u8(opponent, P_HARVESTERS_PER_REFINERY);
+    if (harvesters_short && can_build_unit(world, opponent, harvester)) return harvester;
+    int mcv = templates->special_ids[SPECIAL_ID_MCV_TYPE];
+    if (opponent_param_u8(opponent, P_ENABLE_PRACTICE)
+        && side->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)] == NO_OBJECT
+        && mcv != 0xff && side->live_units_per_template[mcv] == 0
+        && (rng_next(&world->rng) & 7) == 1) {
+        return mcv;
     }
-    if (wanted < 0) {
-        int32_t total_live = 0;
-        float total_priority = 0.0f;
-        int candidates[TYPE_COUNT];
-        int count = 0;
-        for (int type = 0; type < TYPE_COUNT; type++) {
-            int template_index = side->buildable_unit[type];
-            if (template_index < 0) continue;
-            int kind = templates->units[template_index].special_kind;
-            if (kind == KIND_HARVESTER || kind == KIND_CARRYALL || kind == KIND_MCV) continue;
-            candidates[count++] = template_index;
-            total_live += side->live_units_per_template[template_index];
-            total_priority += opponent_param_f32(opponent, P_UNIT_BUILD_PRIORITY + template_index * 4);
-        }
-        float best_score = 1e30f;
-        for (int i = 0; i < count; i++) {
-            int template_index = candidates[i];
-            float priority = opponent_param_f32(opponent, P_UNIT_BUILD_PRIORITY + template_index * 4);
-            float score;
-            if (priority <= 0.0f) {
-                score = 1e20f;
-            } else {
-                float live_share = total_live > 0 ? (float)side->live_units_per_template[template_index] / (float)total_live : 0.0f;
-                float priority_share = total_priority > 0 ? priority / total_priority : 1.0f;
-                score = live_share / priority_share * (float)(100 + rng_next(&world->rng) % 20) / 100.0f;
-            }
-            if (score < best_score) {
-                best_score = score;
-                wanted = template_index;
-            }
-        }
-    }
-    if (wanted < 0) return;
-    int32_t cost = production_unit_cost(world, side, wanted);
-    int32_t stash = opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_UNITS * 4);
-    bool should = credits_total(side) > stash + cost || opponent->storage_full || opponent->emergency;
-    if (!should || credits_total(side) < cost) return;
-    /* CanBuildUnit (0x402330 -> CanUnitBeBuilt 0x42afb0): one unit per factory at a time */
-    if (!production_can_build_unit(world, side, wanted)) return;
+    int best = best_general_unit(world, opponent);
+    if (best < 0 || !should_build_unit(world, opponent, best)) return -1;
+    if (harvesters_short && !can_build_unit(world, opponent, best)) return -1;
+    return best;
+}
+
+/* DoBuildUnits (0x402ac0): at the build rate, the chosen unit is picked
+   (order 39) when CanBuildUnit and a factory (0x42ab00) take it. */
+static void do_build_units(World *world, Opponent *opponent)
+{
+    if (!should_build_now(opponent)) return;
+    int wanted = find_best_unit_to_build(world, opponent);
+    if (wanted < 0 || !can_build_unit(world, opponent, wanted)) return;
+    Side *side = own_side(world, opponent);
     if (production_factory_for(world, side, wanted, false, NULL) == NO_OBJECT) return;
     parameter_order(world, opponent, ORDER_UNIT_PICK, wanted, 0, 0);
 }
 
-/* DoBuildCarryalls (0x406eb0). */
+/* DoBuildCarryalls (0x406eb0), every tick: with credits at or above
+   CashStash[BuildCarryalls] (the price is not added) and fewer carryalls
+   than refineries x CarryallsPerRefinery, the side's carryall is picked
+   when CanBuildUnit takes it and a harvester exists (ShouldIBuildCarryall
+   0x406e00). */
 static void do_build_carryalls(World *world, Opponent *opponent)
 {
-    if ((world->ticks & 63) != 0) return;
     Side *side = own_side(world, opponent);
-    int carryall_type = world->data->templates.special_ids[SPECIAL_ID_CARRYALL_TYPE];
-    if (carryall_type == 0xff) return;
-    int template_index = unit_house_version(world, side, carryall_type);
-    if (template_index < 0 || side->buildable_unit[carryall_type] != template_index) return;
+    if ((uint32_t)credits_total(side) < (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_CARRYALLS * 4)) return;
     int wanted = refinery_count(world, opponent) * opponent_param_u8(opponent, P_CARRYALLS_PER_REFINERY);
-    if (side->live_carryalls >= wanted || side->live_harvesters == 0) return;
-    int32_t cost = production_unit_cost(world, side, template_index);
-    if (credits_total(side) <= opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_CARRYALLS * 4) + cost) return;
-    for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
-        if (side->unit_queue[q].type == template_index) return;
-    }
+    if ((uint8_t)side->live_carryalls >= wanted) return;
+    int carryall_type = world->data->templates.special_ids[SPECIAL_ID_CARRYALL_TYPE];
+    int template_index = unit_house_version(world, side, carryall_type);
+    if (!can_build_unit(world, opponent, template_index)) return;
+    if (side->live_harvesters == 0) return;
     parameter_order(world, opponent, ORDER_UNIT_PICK, template_index, 0, 0);
 }
 
@@ -1889,9 +2471,10 @@ void opponent_tick(World *world, Opponent *opponent)
     monitor_groups(world, opponent, 0);
     monitor_groups(world, opponent, 16);
     monitor_buildings(world, opponent);
-    rebuild_buildings(world, opponent);
-    upgrade_buildings(world, opponent);
+    /* DoDefendChecks (0x407f80) runs here in the original (docs/KNOWN-DIFFERENCES.md) */
     do_build_carryalls(world, opponent);
+    if (opponent_param_u8(opponent, P_REBUILD_BUILDINGS)) rebuild_buildings(world, opponent);
+    upgrade_buildings(world, opponent);
     buy_units_from_starport(world, opponent);
     berserk_check(world, opponent);
     berserk_tick(world, opponent);

@@ -4,17 +4,20 @@
 #include "core/credits.h"
 #include "core/opponent.h"
 #include "core/production.h"
+#include "core/save_game.h"
 #include "core/shroud.h"
+#include "core/trig.h"
 #include "core/unit.h"
 #include "core/world.h"
 #include "test_support.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { TANK = 0, HARVESTER = 1, INFANTRY = 2, SABOTEUR = 3, FREMEN = 4 };
-enum { YARD = 0, WINDTRAP = 1, REFINERY = 2, FACTORY = 3 };
-enum { TYPE_YARD = 0, TYPE_WINDTRAP = 3, TYPE_REFINERY = 7, TYPE_FACTORY = 13 };
+enum { YARD = 0, WINDTRAP = 1, REFINERY = 2, FACTORY = 3, CONCRETE = 4, WALL = 5 };
+enum { TYPE_YARD = 0, TYPE_CONCRETE = 1, TYPE_WALL = 6, TYPE_WINDTRAP = 3, TYPE_REFINERY = 7, TYPE_FACTORY = 13 };
 
 static void define_building(Templates *t, int i, int kind, int type, int cost, int power, uint32_t footprint, int prerequisite)
 {
@@ -79,8 +82,13 @@ static GameData *make_data(void)
     t->bullets[0].range = 4 * 32;
     t->bullets[0].hit_explosion = -1;
     t->bullet_facing_frames[0] = 1;
-    t->building_count = 4;
+    t->building_count = 6;
     define_building(t, YARD, BUILDING_KIND_CONSTRUCTION_YARD, TYPE_YARD, 2000, 30, 0x0333, -1);
+    t->buildings[YARD].tech_level[0] = 99;     /* as in the game: no yard on the sidebar */
+    define_building(t, CONCRETE, BUILDING_KIND_CONCRETE, TYPE_CONCRETE, 20, 0, 0x0033, -1);
+    t->buildings[CONCRETE].height_px = 32;
+    t->buildings[CONCRETE].width_px = 32;
+    define_building(t, WALL, BUILDING_KIND_WALL, TYPE_WALL, 50, 0, 0x0001, -1);
     define_building(t, WINDTRAP, 101, TYPE_WINDTRAP, 300, -100, 0x0033, -1);
     define_building(t, REFINERY, BUILDING_KIND_REFINERY, TYPE_REFINERY, 1500, 30, 0x0333, TYPE_WINDTRAP);
     define_building(t, FACTORY, BUILDING_KIND_LIGHT_FACTORY, TYPE_FACTORY, 500, 20, 0x0033, TYPE_WINDTRAP);
@@ -106,7 +114,7 @@ static GameData *make_data(void)
     return data;
 }
 
-static World *make_world(GameData *data, int32_t cash)
+static World *make_world_of(GameData *data, int32_t cash, GameType type)
 {
     World *world = calloc(1, sizeof *world);
     world_init(world, data, 17);
@@ -117,9 +125,14 @@ static World *make_world(GameData *data, int32_t cash)
         world->map.cells[i].shroud = SHROUD_INITIAL;
     }
     for (int s = 0; s < SIDE_COUNT; s++) world->sides[s].starting_cash = cash;
-    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    world_start(world, NULL, 0, type, 1);
     world->sides[1].tech_level = 9;
     return world;
+}
+
+static World *make_world(GameData *data, int32_t cash)
+{
+    return make_world_of(data, cash, GAME_SKIRMISH);
 }
 
 static void run(World *world, int ticks)
@@ -127,21 +140,65 @@ static void run(World *world, int ticks)
     for (int i = 0; i < ticks; i++) world_tick(world);
 }
 
+static int queued_orders(const World *world, int type)
+{
+    int count = 0;
+    for (int i = 0; i < world->orders.count; i++) count += world->orders.orders[i].type == type;
+    return count;
+}
+
+static void put_param_i32(Opponent *opponent, int offset, int32_t value)
+{
+    for (int i = 0; i < 4; i++) opponent->params[offset + i] = (uint8_t)((uint32_t)value >> (8 * i));
+}
+
+/* ActivateAI (0x401d30) in a campaign: the starting units join the
+   Guarding group with a guard order (GroupNewUnits 0x402ec0) and face the
+   line to the retreat point (0x407760); GetInitialBuildingPositions
+   (0x405400) skips walls and sets MaxBuildings to the starting counts. */
 static void test_defaults_and_activation(void)
 {
     GameData *data = make_data();
-    World *world = make_world(data, 5000);
+    World *world = make_world_of(data, 5000, GAME_CAMPAIGN);
     Opponent *opponent = &world->opponents[1];
     EXPECT(opponent_param_i32(opponent, 0x1d2c) == 1000 && opponent_param_u8(opponent, 0x1d04) == 2);
     EXPECT(opponent_param_f32(opponent, 0xfbc) == 1.0f && opponent_param_i32(opponent, 0x1054 + 6 * 4) == 1800);
     building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    building_spawn(world, 1, WINDTRAP, 24, 20, true, false, true);
+    building_spawn(world, 1, WINDTRAP, 24, 24, true, false, true);
+    building_spawn(world, 1, WALL, 18, 18, true, false, true);
     uint16_t tank = unit_spawn(world, 1, TANK, 18, 24, 18, 24, 0, 0);
+    world->orders.count = 0;
     world_activate_opponent(world, 1);
-    EXPECT(opponent->active && opponent->initial_count == 1 && opponent->initial[0].template_index == YARD);
+    EXPECT(opponent->active && opponent->initial_count == 3 && opponent->initial[0].template_index == YARD);
+    EXPECT(opponent->initial[0].x == 20 && opponent->initial[0].y == 20 && opponent->initial[1].x == 24);
+    EXPECT(opponent_param_i32(opponent, 0x185c + TYPE_WINDTRAP * 4) == 2);
+    EXPECT(opponent_param_i32(opponent, 0x185c + TYPE_YARD * 4) == 1);
+    EXPECT(opponent_param_i32(opponent, 0x185c + TYPE_WALL * 4) == 0);
+    EXPECT(opponent_param_i32(opponent, 0x185c + TYPE_REFINERY * 4) == 0);
     EXPECT(opponent->groups[opponent->guard_group].active && opponent->groups[opponent->base_group].active);
-    EXPECT(side_object(&world->sides[1], tank)->as.unit.group == opponent->guard_group);
+    EXPECT(opponent->guard_group == 1 && opponent->base_group == 2);
+    const Unit *unit = &side_object(&world->sides[1], tank)->as.unit;
+    EXPECT(unit->group == opponent->guard_group && queued_orders(world, ORDER_GUARD) == 1);
     EXPECT(opponent->groups[opponent->guard_group].strength == 200 + 4);
-    EXPECT(opponent->base_x == 21 && opponent->base_y == 21);
+    int x = 0, y = 0;
+    EXPECT(building_retreat_point(world, &world->sides[1], &x, &y));
+    EXPECT(opponent->base_x == x && opponent->base_y == y);
+    int facing = trig_angle(((x << 21) - unit->x) / 65536, (unit->y - (y << 21)) / 65536) / 128;
+    EXPECT(unit->facing == facing && unit->turret_facing == facing);
+    free(world);
+    free(data);
+
+    /* skirmish: the units wait for the Base group; practice keeps MaxBuildings */
+    data = make_data();
+    world = make_world(data, 5000);
+    opponent = &world->opponents[1];
+    opponent->params[0x03] = 1;
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    tank = unit_spawn(world, 1, TANK, 18, 24, 18, 24, 0, 0);
+    world_activate_opponent(world, 1);
+    EXPECT(side_object(&world->sides[1], tank)->as.unit.group == NO_GROUP);
+    EXPECT(opponent->initial_count == 0 && opponent_param_i32(opponent, 0x185c + TYPE_WINDTRAP * 4) == 1);
     free(world);
     free(data);
 }
@@ -238,18 +295,24 @@ static void test_special_weapons_and_protection(void)
     side->buildable_unit[24] = 3;
     side->unit_queue[0].type = 3;
     side->unit_queue[0].progress = PROGRESS_COMPLETE;
-    /* phase ((tick + side) >> 5) & 7 == 4 at tick 128 for side 1 */
-    world->ticks = 127;
-    world->orders.count = 0;
-    world_tick(world);
+    /* phase ((tick + side) >> 5) & 7 == 4 at tick 128 for side 1, every 256
+       ticks; GetBestTarget picks at random, so a pass may find no target */
+    uint32_t pass = 127;
     int launches = 0;
-    for (int i = 0; i < world->orders.count; i++) {
-        if (world->orders.orders[i].type == ORDER_SPECIAL_WEAPON && world->orders.orders[i].list[0] == KIND_DEATH_HAND) launches++;
+    for (int attempt = 0; attempt < 32 && launches == 0; attempt++, pass += 256) {
+        side->unit_queue[0].type = 3;        /* re-armed: without a palace the slot is dropped */
+        side->unit_queue[0].progress = PROGRESS_COMPLETE;
+        world->ticks = pass;
+        world->orders.count = 0;
+        world_tick(world);
+        for (int i = 0; i < world->orders.count; i++) {
+            if (world->orders.orders[i].type == ORDER_SPECIAL_WEAPON && world->orders.orders[i].list[0] == KIND_DEATH_HAND) launches++;
+        }
     }
     EXPECT(launches == 1 && side->unit_queue[0].launched == 1);
     /* the next pass of the same phase comes 256 ticks later: by then the order
        has run (latency 2) and consumed the slot, so nothing is queued again */
-    world->ticks = 127 + 256;
+    world->ticks = pass;
     world_tick(world);
     launches = 0;
     for (int i = 0; i < world->orders.count; i++) launches += world->orders.orders[i].type == ORDER_SPECIAL_WEAPON;
@@ -310,6 +373,163 @@ static void test_fremen_and_saboteur_raids(void)
     free(data);
 }
 
+/* A campaign base of a yard and two windtraps for the rebuild tests; the
+   side has spice storage so that DoOverrides does not raise the pressure
+   flag (storage exactly full). */
+static World *make_rebuild_world(GameData *data, int32_t cash)
+{
+    World *world = make_world_of(data, cash, GAME_CAMPAIGN);
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    building_spawn(world, 1, WINDTRAP, 23, 20, true, false, true);
+    building_spawn(world, 1, WINDTRAP, 24, 24, true, false, true);
+    world_activate_opponent(world, 1);
+    world->opponents[1].params[0x05] = 0;           /* UpgradeBuildings off: keep the money for the rebuild */
+    world->sides[1].spice_capacity = 1000;
+    /* bare ground: on a site still fully concreted a 2 x 2 building is
+       never placed (the finished slab is cancelled, 0x405fc3) */
+    for (int y = 0; y < 40; y++) {
+        for (int x = 0; x < 40; x++) world->map.cells[y * 40 + x].flags &= ~(uint32_t)CELL_CONCRETE;
+    }
+    return world;
+}
+
+static uint16_t building_at(World *world, int side, int x, int y)
+{
+    Side *owner = &world->sides[side];
+    for (uint16_t i = side_first(owner, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(owner, i)->next) {
+        const Building *building = &side_object(owner, i)->as.building;
+        if (building->origin_x == x && building->origin_y == y && building->state != BUILDING_STATE_DYING) return i;
+    }
+    return NO_OBJECT;
+}
+
+static void keep_capacity(World *world, int ticks)
+{
+    for (int i = 0; i < ticks; i++) {
+        world->sides[1].spice_capacity = 1000;
+        world_tick(world);
+    }
+}
+
+/* F1 / F2 / F3 / F4: a destroyed starting windtrap is rebuilt on its own
+   spot with credits just above CashStash[BuildBuildings] (0x4078c9, the
+   price is not part of the test), without the TimeBeforeRebuilding wait
+   (0x405672 is never read), its record stays dead (no pool[0xffff]), and
+   MaxBuildings (the starting count, 0x405534) stops a third windtrap. */
+static void test_rebuild_limit_reserve_and_timing(void)
+{
+    GameData *data = make_data();
+    World *world = make_rebuild_world(data, 1801);
+    Opponent *opponent = &world->opponents[1];
+    Side *side = &world->sides[1];
+    uint16_t victim = building_at(world, 1, 23, 20);
+    EXPECT(victim != NO_OBJECT);
+    keep_capacity(world, 8);
+    building_destroy(world, 1, victim, true);
+    int ticks = 0;
+    while (ticks < 400 && !opponent->placement_pending) { keep_capacity(world, 1); ticks++; }
+    /* the site frees when the wreck goes (30 ticks); the next 16-tick pass
+       picks the slab - no 850-tick TimeBeforeRebuilding wait */
+    EXPECT(opponent->placement_pending && ticks <= 30 + 8 + 16);
+    EXPECT(opponent->pending_x == 23 && opponent->pending_y == 20 && opponent->pending_template == WINDTRAP);
+    ticks = 0;
+    while (ticks < 4000 && building_at(world, 1, 23, 20) == NO_OBJECT) { keep_capacity(world, 1); ticks++; }
+    EXPECT(building_at(world, 1, 23, 20) != NO_OBJECT && side->buildings_of_type[TYPE_WINDTRAP] == 2);
+    EXPECT(!opponent->initial[1].alive && opponent->initial[1].index == victim);   /* never revived */
+    side->cash += 20000;
+    keep_capacity(world, 3000);
+    EXPECT(side->buildings_of_type[TYPE_WINDTRAP] == 2);       /* MaxBuildings: the starting two */
+    free(world);
+    free(data);
+
+    /* credits equal to the stash: no rebuild without pressure */
+    data = make_data();
+    world = make_rebuild_world(data, 1800);
+    opponent = &world->opponents[1];
+    keep_capacity(world, 8);
+    building_destroy(world, 1, building_at(world, 1, 23, 20), true);
+    keep_capacity(world, 600);
+    EXPECT(!opponent->placement_pending && world->sides[1].buildings_of_type[TYPE_WINDTRAP] == 1);
+    free(world);
+    free(data);
+}
+
+/* F5: FindBestUnitToBuild (0x4023f0) takes a missing harvester whenever
+   CanBuildUnit does (price within the credits); the cash stash is not asked. */
+static void test_harvester_replacement(void)
+{
+    GameData *data = make_data();
+    World *world = make_world_of(data, 400, GAME_CAMPAIGN);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    building_spawn(world, 1, WINDTRAP, 24, 20, true, false, true);
+    building_spawn(world, 1, REFINERY, 20, 26, true, true, true);
+    building_spawn(world, 1, FACTORY, 26, 26, true, false, true);
+    world_activate_opponent(world, 1);
+    put_param_i32(opponent, 0x1d2c, 1);                 /* UnitBuildRate: every tick */
+    Side *side = &world->sides[1];
+    EXPECT(side->live_harvesters == 0 && side->buildable_unit[HARVESTER] == HARVESTER);
+    world->orders.count = 0;
+    world_tick(world);
+    bool picked = false;
+    for (int i = 0; i < world->orders.count; i++) {
+        const Order *order = &world->orders.orders[i];
+        if (order->type == ORDER_UNIT_PICK && order->list[0] == HARVESTER) picked = true;
+    }
+    EXPECT(picked);
+    free(world);
+    free(data);
+}
+
+/* F6: DoAttackBuildings (0x403400) forms a group whenever the timer runs
+   out and a group is free - however many attack groups exist and however
+   weak the base group is (the group is activated even when empty). */
+static void test_attack_without_port_gates(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 2000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 4, 4, true, false, true);
+    world_activate_opponent(world, 1);
+    opponent->params[0xf42] = 0;                        /* MaxAttackBuildingGroups */
+    put_param_i32(opponent, 0xf48, 100000);             /* MinBaseStrength */
+    int before = 0;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) before += opponent->groups[g].active;
+    opponent->attack_timer = 0;
+    world_tick(world);
+    int after = 0, attack = -1;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        after += opponent->groups[g].active;
+        if (opponent->groups[g].active && opponent->groups[g].purpose == PURPOSE_ATTACK_BUILDING) attack = g;
+    }
+    EXPECT(after == before + 1 && attack >= 0);
+    EXPECT(opponent->groups[attack].target_side == 0 && opponent->attack_timer > 0);
+    free(world);
+    free(data);
+}
+
+/* F13: the saved difficulty comes back with the game (0x429abf); main.c
+   then writes it into gDifficultyLevel for the next missions. */
+static void test_saved_difficulty(void)
+{
+    GameData *data = make_data();
+    World *world = make_world_of(data, 2000, GAME_CAMPAIGN);
+    world->difficulty = 2;
+    const char *path = "/tmp/dune2000-opponent-test.sav";
+    SaveHeader header;
+    memset(&header, 0, sizeof header);
+    EXPECT(save_game_write(path, world, &header));
+    World *copy = calloc(1, sizeof *copy);
+    EXPECT(save_game_read(path, copy, &header) && copy->difficulty == 2);
+    remove(path);
+    free(copy);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -317,5 +537,9 @@ int main(void)
     test_attack_group();
     test_special_weapons_and_protection();
     test_fremen_and_saboteur_raids();
+    test_rebuild_limit_reserve_and_timing();
+    test_harvester_replacement();
+    test_attack_without_port_gates();
+    test_saved_difficulty();
     return 0;
 }

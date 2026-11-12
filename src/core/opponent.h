@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #define OPPONENT_GROUPS 32
-#define OPPONENT_INITIAL_BUILDINGS 64
+#define OPPONENT_INITIAL_BUILDINGS 150    /* +0x5ac, 16-byte records up to the count byte +0xf0c (0x405555) */
 #define OPPONENT_DEFEND_AREAS 8
 #define OPPONENT_PURPOSES 19
 
@@ -58,18 +58,22 @@ typedef struct OpponentGroup {
     uint8_t defend_area;        /* +0x28 */
 } OpponentGroup;
 
+/* A building of the starting base (GetInitialBuildingPositions 0x405400,
+   16-byte records at +0x5ac). Once dead a record stays dead: rebuilding
+   never revives it (spec 9.6). */
 typedef struct InitialBuilding {
-    uint8_t x, y;
-    uint16_t index;
-    int32_t rebuild_delay;
-    uint8_t template_index;
-    bool alive;
+    uint8_t x, y;               /* +0, +1 top-left tile */
+    uint16_t index;             /* +2 pool index */
+    int32_t rebuild_delay;      /* +8 TimeBeforeRebuilding, written at death (0x405672) and never read */
+    uint8_t template_index;     /* +0xc */
+    bool alive;                 /* +0xd */
 } InitialBuilding;
 
 typedef struct DefendArea {
     uint8_t x1, x2, y1, y2;
     int32_t required_strength;
     int32_t period;
+    int32_t third_value;        /* +0x10: -1 for the base area, 25000 in the missions; not read by the port yet */
     uint8_t group;              /* NO_GROUP none */
 } DefendArea;
 
@@ -91,7 +95,7 @@ typedef struct Opponent {
     int remembered_x, remembered_y;     /* +0x24 / +0x28 */
     int pending_x, pending_y;           /* +0x1d47 / +0x1d48 */
     bool placement_pending;             /* +0x1d49 */
-    uint32_t pick_tick;                 /* when the build pick was queued (it executes after the latency) */
+    bool pick_next;                     /* +0x1f: a slab or the building was placed, pick the next item */
     int pending_template;               /* +0x1d4a */
     int failed_attempts;                /* +0x1d4c */
     uint8_t concrete_mask;              /* +0x1d50 */
@@ -102,8 +106,7 @@ typedef struct Opponent {
     int area_count;
     uint8_t base_area;                  /* +0x1d52 */
     int repair_pad_type;                /* +0x1d46 */
-    int box_x1, box_y1, box_x2, box_y2; /* +0xf2c.. pending placement box */
-    bool box_valid;
+    int box_x1, box_y1, box_x2, box_y2; /* +0xf2c.. the pending building's box, kept free of own units */
 } Opponent;
 
 struct World;
