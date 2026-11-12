@@ -731,6 +731,40 @@ static void test_capture(void)
     free(data);
 }
 
+/* 0x4568c0: the primary passes to the first other building of the same
+   type id, a dying one too; losing the last starport refunds the stored
+   order total (0x4579e0) and cancels every frigate delivery (0x456bae). */
+static void test_primary_and_last_starport(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t port = building_spawn(world, 0, STARPORT, 12, 2, true, false, true);
+    uint16_t spare = building_spawn(world, 0, STARPORT, 12, 8, true, false, true);
+    EXPECT(side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == port);
+    side_object(side, spare)->as.building.state = BUILDING_STATE_DYING;
+    building_reelect_primary(world, side, port, STARPORT);
+    EXPECT(side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == spare);
+    side->starport_order_total = 600;
+    side->starport_order_pending = true;
+    side->deliveries[2].active = 1;
+    side->deliveries[2].kind = DELIVERY_FRIGATE;
+    side->deliveries[3].active = 1;
+    side->deliveries[3].kind = DELIVERY_CARRYALL;
+    int32_t drip = side->cash_drip;
+    building_reelect_primary(world, side, spare, STARPORT);
+    EXPECT(side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == port);   /* the other one */
+    building_reelect_primary(world, side, port, STARPORT);
+    EXPECT(side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == spare);
+    side_release(side, port);
+    building_reelect_primary(world, side, spare, STARPORT);
+    EXPECT(side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == NO_OBJECT);
+    EXPECT(side->cash_drip == drip + 600 && side->starport_order_total == 0 && !side->starport_order_pending);
+    EXPECT(!side->deliveries[2].active && side->deliveries[3].active);
+    free(world);
+    free(data);
+}
+
 /* The end of a sale (0x483cc7, 0x432fb0): state 17 and 0x20000, and the
    tick ends; the building goes in the next tick, or, when it was
    destroyed during the sale, when its death countdown runs out. State 4
@@ -783,6 +817,7 @@ int main(void)
     test_sale_end_and_attack_states();
     test_take_over_units();
     test_capture();
+    test_primary_and_last_starport();
     test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();

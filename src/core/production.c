@@ -436,25 +436,28 @@ void production_cancel_building(World *world, Side *side, int type_id)
 
 bool production_place_building(World *world, Side *side, int type_id, int x, int y)
 {
+    /* order 38 (0x44018c): the order's building is placed whatever the
+       record holds; the record's pending mark goes first, its type before
+       ModelAddBuilding (a building refused by the unit limit is lost) */
     ProductionRecord *record = &side->building_build;
     int template_index = building_house_version(world, side, type_id);
     if (template_index < 0) return false;
     const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
-    if (record->type != type_id || record->progress < PROGRESS_COMPLETE) return false;
+    record->placement_pending = 0;
     if (template->kind == BUILDING_KIND_CONCRETE) {
+        record->type = -1;
         building_lay_concrete(world, side->index, template_index, template->solid_mask, x, y);
-        world_sound_at(world, SOUND_BUILD_CONCRETE, x, y);    /* S_BUILDCONC, 0x44020a */
-    } else {
-        /* order 38 (0x440220): a footprint that filled up in the meantime
-           leaves the finished building waiting, silently; "can't build" is
-           the interface's answer to an invalid click (0x42cce2) */
-        if (!building_footprint_free(world, template_index, x, y)) return false;
-        if (building_spawn(world, side->index, template_index, x, y, false, false, false) == NO_OBJECT) return false;
-        /* the place order plays S_BUILDUP for the local side (0x440260) */
-        if (side->index == world->local_side) world_sound_at(world, SOUND_BUILD_UP, x, y);
+        if (side->index == world->local_side) world_sound_at(world, SOUND_BUILD_CONCRETE, x, y);    /* S_BUILDCONC, 0x44020a */
+        return true;
     }
-    clear_record(record);
-    return true;
+    /* a footprint that filled up in the meantime leaves the finished
+       building waiting, silently; "can't build" is the interface's answer
+       to an invalid click (0x42cce2) */
+    if (!building_footprint_free(world, template_index, x, y)) return false;
+    record->type = -1;
+    bool placed = building_spawn(world, side->index, template_index, x, y, false, false, false) != NO_OBJECT;
+    if (side->index == world->local_side) world_sound_at(world, SOUND_BUILD_UP, x, y);    /* S_BUILDUP, 0x440260, placed or not */
+    return placed;
 }
 
 /* Palace items are produced side by side with everything else (0x42aff7). */
@@ -1005,18 +1008,33 @@ void production_starport_unpick(World *world, Side *side, int template_index)
 
 void production_starport_refund(World *world, Side *side)
 {
-    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) {
-        while (side->starport_ordered[i] > 0) production_starport_unpick(world, side, i);
-    }
+    /* 0x4579e0: the stored order total goes back as cash and is cleared;
+       counts and stock stay. As the purchase never clears the total
+       (0x43eb70), money of delivered purchases comes back too. */
+    (void)world;
+    if (side->starport_order_total == 0) return;
+    credits_add_cash(side, side->starport_order_total);
+    side->starport_order_total = 0;
 }
 
 void production_starport_cancel(World *world, Side *side)
 {
-    production_starport_refund(world, side);
+    /* order 44 (0x43ed10): every pick back to stock, its price as cash */
+    (void)world;
+    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) {
+        side->starport_stock[i] += side->starport_ordered[i];
+        credits_add_cash(side, side->starport_price[i] * side->starport_ordered[i]);
+        side->starport_ordered[i] = 0;
+    }
+    side->starport_order_total = 0;
 }
 
 bool production_starport_purchase(World *world, Side *side)
 {
+    /* order 43 (0x43eb70): without a primary starport only the total is
+       refunded; otherwise the picks in template order go into a frigate
+       delivery due after StarportFrigateDelay, its cell chosen on
+       arrival. The order total is not cleared (original defect). */
     if (side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == NO_OBJECT) {
         production_starport_refund(world, side);
         return false;
@@ -1031,9 +1049,7 @@ bool production_starport_purchase(World *world, Side *side)
     }
     if (count == 0) return false;
     units[count] = 0xff;
-    const Building *starport = &side_object(side, side->primary[building_primary_slot(BUILDING_KIND_STARPORT)])->as.building;
-    delivery_add(world, side, building_tile_x(starport) + 1, building_tile_y(world, starport) - 2, DELIVERY_FRIGATE, 0,
-                 units, (int32_t)world->ticks + world->data->vars.starport_frigate_delay);
+    delivery_add(world, side, 0, 0, DELIVERY_FRIGATE, 0, units, (int32_t)world->ticks + world->data->vars.starport_frigate_delay);
     side->starport_order_pending = true;
     world_announce(world, side->index, MESSAGE_PORT_ORDER);
     return true;

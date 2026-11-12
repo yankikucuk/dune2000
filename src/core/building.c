@@ -28,7 +28,8 @@ static const uint16_t CONCRETE_TILES[CONCRETE_TILE_COUNT] = {0x28b, 0x29f, 0x2b3
 static const uint16_t WALL_FRAME[16] = {0, 3, 4, 5, 2, 12, 13, 9, 1, 11, 15, 8, 6, 7, 10, 14};
 
 /* Primary slots 0x26098.. hold the kinds in this order (spec 7.3.3). */
-static const int PRIMARY_KINDS[11] = {2, 7, 8, 9, 10, 11, 12, 13, 19, 17, 18};
+#define PRIMARY_SLOT_COUNT 11
+static const int PRIMARY_KINDS[PRIMARY_SLOT_COUNT] = {2, 7, 8, 9, 10, 11, 12, 13, 19, 17, 18};
 
 static const BuildingTemplate *template_of(const World *world, const Building *building)
 {
@@ -37,7 +38,7 @@ static const BuildingTemplate *template_of(const World *world, const Building *b
 
 int building_primary_slot(int kind)
 {
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < PRIMARY_SLOT_COUNT; i++) {
         if (PRIMARY_KINDS[i] == kind) return i;
     }
     return -1;
@@ -189,18 +190,22 @@ void building_lay_concrete(World *world, int side, int template_index, uint32_t 
     }
 }
 
-/* 0x435770: solid cells and those with concrete. */
-static void count_concrete(const World *world, const BuildingTemplate *template, int x, int y, int *solid, int *concrete)
+/* GetBuildingOnConcreteCount (0x435770): the solid cells and those of
+   them with concrete; on the way every footprint cell loses its wear
+   (byte +9). */
+static void count_concrete(World *world, const BuildingTemplate *template, int x, int y, int *solid, int *concrete)
 {
     *solid = 0;
     *concrete = 0;
     for (int row = 0; row < FOOTPRINT_SIZE; row++) {
         for (int column = 0; column < FOOTPRINT_SIZE; column++) {
-            if (!footprint_bit(template->solid_mask, column, row)) continue;
             int cx = x + column, cy = y + row;
             if (!map_contains(&world->map, cx, cy)) continue;
+            MapCell *cell = map_cell(&world->map, cx, cy);
+            if (footprint_bit(template->footprint, column, row)) cell->concrete_damage = 0;
+            if (!footprint_bit(template->solid_mask, column, row)) continue;
             (*solid)++;
-            if (map_cell((Map *)&world->map, cx, cy)->flags & CELL_CONCRETE) (*concrete)++;
+            if (cell->flags & CELL_CONCRETE) (*concrete)++;
         }
     }
 }
@@ -357,7 +362,9 @@ static void release_cells(World *world, GameObject *object)
             MapCell *cell = map_cell(&world->map, cx, cy);
             cell->flags &= ~(uint32_t)(CELL_BUILDING | CELL_BUILDING_DRIVE_ON);
             if (restores_ground) cell->flags |= CELL_DRIVE_ON | CELL_WALK_ON | CELL_BUILD_ON;
-            radar_set_pixel(&world->radar, &world->map, cx, cy);
+            /* 0x435c10 paints every released solid cell in the drive-on
+               colour, whatever the ground underneath */
+            radar_set_pixel_colour(&world->radar, &world->map, cx, cy, world->radar.colours.drive_on);
         }
     }
     tidy_neighbourhood(world, ox, oy);
@@ -465,18 +472,34 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
     return index;
 }
 
-void building_reelect_primary(World *world, Side *side, int kind)
+/* 0x456ba0: the last starport is gone: no order pending, the stored
+   starport total refunded (0x4579e0) and every queued frigate delivery
+   cancelled, paid purchases and REINFORCE events alike. */
+static void lose_last_starport(World *world, Side *side)
 {
-    int slot = building_primary_slot(kind);
-    if (slot < 0) return;
-    side->primary[slot] = NO_OBJECT;
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-        Building *building = &side_object(side, i)->as.building;
-        if (template_of(world, building)->kind == kind && building->state != BUILDING_STATE_DYING) {
+    side->starport_order_pending = false;
+    production_starport_refund(world, side);
+    for (int i = 0; i < DELIVERY_SLOTS; i++) {
+        if (side->deliveries[i].kind == DELIVERY_FRIGATE) side->deliveries[i].active = 0;
+    }
+}
+
+void building_reelect_primary(World *world, Side *side, uint16_t index, int template_index)
+{
+    int type_id = world->data->templates.buildings[template_index].type_id;
+    for (int slot = 0; slot < PRIMARY_SLOT_COUNT; slot++) {
+        if (side->primary[slot] != index) continue;
+        /* 0x457660: the first building of the same type id other than
+           the one going, a dying one too */
+        side->primary[slot] = NO_OBJECT;
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+            Building *building = &side_object(side, i)->as.building;
+            if (i == index || template_of(world, building)->type_id != type_id) continue;
             side->primary[slot] = i;
             building->flags |= BUILDING_PRIMARY;
-            return;
+            break;
         }
+        if (side->primary[slot] == NO_OBJECT && PRIMARY_KINDS[slot] == BUILDING_KIND_STARPORT) lose_last_starport(world, side);
     }
 }
 
@@ -629,13 +652,8 @@ static void remove_building(World *world, Side *side, GameObject *object)
     const BuildingTemplate *template = template_of(world, building);
     /* 0x435b90 (count and cells) ran already for a captured building */
     if (!(building->flags & BUILDING_SILENT_REMOVAL)) side->buildings_of_type[template->type_id]--;
-    if (building->flags & BUILDING_PRIMARY) {
-        building->flags &= ~(uint32_t)BUILDING_PRIMARY;
-        building_reelect_primary(world, side, template->kind);
-        if (template->kind == BUILDING_KIND_STARPORT && side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == NO_OBJECT) {
-            production_starport_refund(world, side);
-        }
-    }
+    building->flags &= ~(uint32_t)BUILDING_PRIMARY;
+    building_reelect_primary(world, side, object->index, building->template_index);    /* 0x48402b, always */
     if (!(building->flags & BUILDING_SILENT_REMOVAL)) {
         release_cells(world, object);
     }
@@ -950,22 +968,26 @@ bool building_update(World *world, Side *side, GameObject *object)
 
 void building_sell(World *world, Side *side, GameObject *object)
 {
+    /* 0x43e910: not while entered or dying; a sale already running starts
+       over. The counter is the frame count of 0x70d5d8 (read with the
+       template index) times 3 in a byte, minus 1; without frames (walls,
+       concrete, the sietch) flag 8 removes the building at once, and
+       only the animated sale deselects it. The local side hears SELL for
+       anything but a wall. */
     Building *building = &object->as.building;
-    /* 0x43e910: not while entered or dying; the frame count of 0x70d5d8 read
-       with the template index (walls, concrete and the sietch go at once),
-       the counter starts at frames * 3 - 1 */
-    if (building->flags & (BUILDING_BEING_ENTERED | BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW)) return;
-    if (building->state == BUILDING_STATE_DYING) return;
-    building->selected = 0;
-    int frames = world->data->templates.building_buildup_frames[building->template_index];
-    if (frames > 0) {
-        building->build_up_counter = (uint8_t)(frames * 3 - 1);
+    if ((building->flags & BUILDING_BEING_ENTERED) || building->state == BUILDING_STATE_DYING) return;
+    uint8_t counter = (uint8_t)(world->data->templates.building_buildup_frames[building->template_index] * 3);
+    if (counter != 0) {
         building->flags |= BUILDING_SELL_ANIMATION;
+        building->build_up_counter = (uint8_t)(counter - 1);
+        building->owner_side = side->index;
         building->animation_start_tick = (int32_t)world->ticks;
+        building->own_index = object->index;
+        building->selected = 0;
     } else {
         building->flags |= BUILDING_REMOVE_NOW;
     }
-    (void)side;
+    if (template_of(world, building)->kind != BUILDING_KIND_WALL) world_announce(world, side->index, MESSAGE_SELL);
 }
 
 bool building_capture(World *world, int victim_side, int new_side, uint16_t index)

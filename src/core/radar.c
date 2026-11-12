@@ -35,14 +35,18 @@ uint8_t radar_cell_colour(const Radar *radar, const MapCell *cell)
     return radar->colours.rock;
 }
 
-void radar_set_pixel(Radar *radar, const Map *map, int x, int y)
+void radar_set_pixel_colour(Radar *radar, const Map *map, int x, int y, uint8_t colour)
 {
     const MapCell *cell = &map->cells[y * map->width + x];
-    uint8_t colour = radar_cell_colour(radar, cell);
     radar->full[y * radar->width + x] = colour;
     if (shroud_is_revealed(cell)) {
         radar->visible[y * radar->width + x] = colour;
     }
+}
+
+void radar_set_pixel(Radar *radar, const Map *map, int x, int y)
+{
+    radar_set_pixel_colour(radar, map, x, y, radar_cell_colour(radar, &map->cells[y * map->width + x]));
 }
 
 void radar_rebuild(Radar *radar, const Map *map)

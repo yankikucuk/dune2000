@@ -432,7 +432,10 @@ void order_execute(World *world, const Order *order)
         int slot = building_primary_slot(kind);
         if (slot < 0) break;
         if (side->primary[slot] != NO_OBJECT) {
-            side_object(side, side->primary[slot])->as.building.flags &= ~(uint32_t)BUILDING_PRIMARY;
+            /* 0x432fd0: the old yard, factories and barracks (slots 0..5)
+               also lose the busy flag (and bl, 0x6f); the others only 0x80 */
+            uint32_t lost = slot <= 5 ? (uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY) : (uint32_t)BUILDING_PRIMARY;
+            side_object(side, side->primary[slot])->as.building.flags &= ~lost;
         }
         side->primary[slot] = order->target_index;
         object->as.building.flags |= BUILDING_PRIMARY;
@@ -445,12 +448,7 @@ void order_execute(World *world, const Order *order)
     }
     case ORDER_SELL: {
         GameObject *object = building_of(world, order->side, order->target_index);
-        if (object != NULL) {
-            building_sell(world, side, object);
-            if (world->data->templates.buildings[object->as.building.template_index].kind != BUILDING_KIND_WALL) {
-                world_announce(world, order->side, MESSAGE_SELL);
-            }
-        }
+        if (object != NULL) building_sell(world, side, object);    /* the SELL voice is part of 0x43e910 */
         break;
     }
     case ORDER_BUILD_PICK: production_pick_building(world, side, order->list[0]); break;

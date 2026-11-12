@@ -105,8 +105,10 @@ bool building_capture(struct World *world, int victim_side, int new_side, uint16
    sale and the death countdown. */
 void building_spawn_survivors(struct World *world, struct Side *side, Building *building);
 
-/* 0x4568c0: re-elect the primary building of a kind after a loss. */
-void building_reelect_primary(struct World *world, struct Side *side, int kind);
+/* 0x4568c0: every primary slot holding `index` (going away) gets the
+   first other building of the same type id, a dying one too; without
+   one, losing the starport cancels its orders and frigate deliveries. */
+void building_reelect_primary(struct World *world, struct Side *side, uint16_t index, int template_index);
 
 /* Primary slot index of a building kind, -1 when the kind has none. */
 int building_primary_slot(int kind);

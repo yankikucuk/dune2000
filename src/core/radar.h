@@ -39,6 +39,9 @@ void radar_rebuild(Radar *radar, const Map *map);
    when the cell is revealed. */
 void radar_set_pixel(Radar *radar, const Map *map, int x, int y);
 
+/* SetPixelOnRadar8 with a given colour (0x44b0f0's colour argument). */
+void radar_set_pixel_colour(Radar *radar, const Map *map, int x, int y, uint8_t colour);
+
 /* Copy a cell of the full image to the visible image (a cell became visible). */
 void radar_copy_visible(Radar *radar, int x, int y);
 
