@@ -348,13 +348,20 @@ static void test_harvesting(void)
     GameObject *object = side_object(side, index);
     Unit *unit = &object->as.unit;
     EXPECT(unit->state == UNIT_STATE_HARVEST && unit->refinery_index == refinery && side->live_harvesters == 1);
+    /* the radar pixel is painted only when the cell runs out of spice, with
+       the sand colour (0x4817b6 .. 0x4817ec); 2 -> 1 leaves it alone */
+    uint8_t *radar_pixel = &world->radar.full[8 * world->radar.width + 8];
+    *radar_pixel = 0xaa;
     int ticks = 0;
+    bool kept_while_thin = true;
     while (map_spice_level(spice) > 0 && ticks < 3000) {
         world_tick(world);
         ticks++;
+        if (map_spice_level(spice) == 1 && *radar_pixel != 0xaa) kept_while_thin = false;
     }
     EXPECT(map_spice_level(spice) == 0 && unit->cargo == 2 && unit->tile_x == 8 && unit->tile_y == 8);
     EXPECT(spice->tile >= 48 && spice->tile <= 71);
+    EXPECT(kept_while_thin && *radar_pixel == world->radar.colours.sand);
     while (unit->state != UNIT_STATE_UNLOAD && ticks < 6000) {
         world_tick(world);
         ticks++;

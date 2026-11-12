@@ -133,7 +133,11 @@ bool unit_on_building_cell(struct World *world, const Unit *unit);
 /* 0x434cc0: reveal the shroud around one eighth of the friendly units. */
 void units_reveal_shroud(struct World *world);
 
-/* 0x4368e0: recompute the spice tile graphics of a rectangle. */
+/* 0x4368e0: fit the tile of every spice cell in the inclusive rectangle
+   (x0, y0) .. (x1, y1), clipped to the map, to the spice round it: level 3
+   and up takes a thick tile by the 8 x 8 spice pattern, levels 1 and 2 a
+   thin edge tile by the mask of spice neighbours (off the map counts as
+   spice). Cells without spice keep their tile; the radar is not touched. */
 void spice_redraw_tiles(struct World *world, int x0, int y0, int x1, int y1);
 
 /* 0x435410: the nearest spice cell for a harvester; false when none. */

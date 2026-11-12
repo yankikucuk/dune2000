@@ -4,6 +4,7 @@
 #include "core/credits.h"
 #include "core/explosion.h"
 #include "core/shroud.h"
+#include "core/unit.h"
 #include "core/world.h"
 #include "test_support.h"
 
@@ -169,7 +170,10 @@ static void test_specials_and_bullets(void)
     map_cell(&world->map, 8, 8)->special = 42;      /* bloom with 10 bursts */
     map_cell(&world->map, 2, 2)->special = 2;       /* thick spice */
     world_start(world, NULL, 0, GAME_SKIRMISH, 1);
-    EXPECT(map_spice_level(map_cell(&world->map, 2, 2)) == 4 && map_cell(&world->map, 2, 2)->tile == 0x2ed);
+    /* the thick cell's 0x2ed is replaced by the fitting at the end of Setup (0x452a95) */
+    static const uint16_t thick_tiles[4] = {300, 301, 320, 321};
+    EXPECT(map_spice_level(map_cell(&world->map, 2, 2)) == 4 &&
+           map_cell(&world->map, 2, 2)->tile == thick_tiles[world->spice_pattern[2 * 8 + 2]]);
     const SpecialEntry *bloom = &world->specials.entries[0];
     EXPECT(bloom->active && bloom->stage == 7 && bloom->bursts_left == 10 && bloom->x == 8);
     EXPECT(map_cell(&world->map, 8, 8)->flags & CELL_SPECIAL);
@@ -201,6 +205,37 @@ static void test_specials_and_bullets(void)
     EXPECT(spice_cells > 1);
     EXPECT(world->sides[0].lists[OBJECT_BULLET].count == 0);
     EXPECT(world->ticks == (uint32_t)ticks + 400);
+    free(world);
+    free(data);
+}
+
+/* Setup fits every spice cell to the spice round it (0x452a95 calls
+   0x4368e0 on the whole map): a thin cell takes word 0x4dadd0[mask] of its
+   spice neighbours, a neighbour off the map counting as spice, and a bloom
+   cell (level 2) is fitted like thin spice. The fitting leaves the radar
+   alone. */
+static void test_spice_fitted_at_start(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    map_cell(&world->map, 0, 0)->special = 1;       /* alone in the corner: mask 0x2f */
+    map_cell(&world->map, 5, 5)->special = 1;       /* alone: mask 0 */
+    for (int y = 10; y <= 12; y++) {
+        for (int x = 10; x <= 12; x++) map_cell(&world->map, x, y)->special = 1;
+    }
+    map_cell(&world->map, 13, 11)->special = 2;     /* thick, counts as a spice neighbour of (12, 11) */
+    map_cell(&world->map, 8, 2)->special = 41;      /* bloom */
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    EXPECT(map_cell(&world->map, 0, 0)->tile == 763);
+    EXPECT(map_cell(&world->map, 5, 5)->tile == 794);
+    EXPECT(map_cell(&world->map, 11, 11)->tile == 793);    /* surrounded: mask 0xff */
+    EXPECT(map_cell(&world->map, 10, 10)->tile == 760);    /* right, below and below right: mask 0xd0 */
+    EXPECT(map_cell(&world->map, 12, 11)->tile == 784);    /* mask 0x7b, the thick cell on the right included */
+    EXPECT(map_cell(&world->map, 8, 2)->tile == 794 && (map_cell(&world->map, 8, 2)->flags & CELL_SPECIAL));
+    EXPECT(map_cell(&world->map, 6, 6)->tile == 0);        /* sand keeps its tile */
+    world->radar.full[5 * 16 + 5] = 0xaa;
+    spice_redraw_tiles(world, 0, 0, 15, 15);
+    EXPECT(world->radar.full[5 * 16 + 5] == 0xaa);
     free(world);
     free(data);
 }
@@ -267,6 +302,7 @@ int main(void)
     test_credits();
     test_shroud();
     test_specials_and_bullets();
+    test_spice_fitted_at_start();
     test_explosion();
     test_spread_spice_draws();
     return 0;

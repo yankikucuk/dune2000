@@ -108,7 +108,8 @@ static void seed_spice(World *world, int tile_x, int tile_y)
         cell->flags = (cell->flags & ~0x300000u) | SPICE_THICK_FLAGS;
     } else {
         cell->flags = (cell->flags & ~0x500000u) | SPICE_THIN_FLAGS;
-        radar_set_pixel(&world->radar, map, tile_x, tile_y);
+        /* SetPixelOnRadar8 / 16 with the spice colour 0x5102e8 / 0x510400 */
+        radar_set_pixel_colour(&world->radar, map, tile_x, tile_y, world->radar.colours.spice);
     }
     spice_redraw_tiles(world, tile_x - 1, tile_y - 1, tile_x + 1, tile_y + 1);
 }

@@ -238,6 +238,9 @@ void world_resolve_specials(World *world)
             cell->special = 0;
         }
     }
+    /* 0x452a73 .. 0x452a95: then every spice cell of the map gets the tile
+       that fits the spice round it (0x4368e0 on 0, 0 .. width, height) */
+    spice_redraw_tiles(world, 0, 0, map->width - 1, map->height - 1);
 }
 
 void world_start(World *world, const MissionFile *mission, uint8_t local_side, GameType type, int difficulty)

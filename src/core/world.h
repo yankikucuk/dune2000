@@ -133,7 +133,8 @@ void world_init(World *world, const GameData *data, uint32_t random_seed);
 void world_start(World *world, const MissionFile *mission, uint8_t local_side, GameType type, int difficulty);
 
 /* 0x4526b0: resolve the second word of every cell (spice, blooms, flags,
-   pre-placed objects). Called by world_start. */
+   pre-placed objects), then fit the tile of every spice cell to the spice
+   round it (0x452a95). Called by world_start. */
 void world_resolve_specials(World *world);
 
 /* The mission prologue steps after the objects are placed (GameLoop

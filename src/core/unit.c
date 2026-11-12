@@ -38,7 +38,7 @@ static const int ANIMATION_RANGE[16][2] = {
 /* Random sand tiles that replace an exhausted spice cell (0x4e3a80). */
 static const uint16_t SAND_TILES[8] = {48, 49, 50, 51, 68, 69, 70, 71};
 
-/* Thick spice tiles chosen by the 8 x 8 pattern (spec 10.6). */
+/* Thick spice tiles chosen by the 8 x 8 pattern (table 0x4dacc8). */
 static const uint16_t THICK_TILES[4] = {300, 301, 320, 321};
 
 /* Thin-spice edge tile by neighbour mask (table 0x4dadd0). */
@@ -582,6 +582,11 @@ static int spawn_explosion_at_unit(World *world, int side, int special_id, const
 
 /* ---- spice ---- */
 
+/* 0x4368e0. The original takes a half-open rectangle and clamps it to the
+   map; every caller passes the 3 x 3 block (x - 1 .. x + 2) or the whole
+   map (Setup 0x452a95), which is the inclusive rectangle here. The thick
+   tile is word 0x4dacc8[pattern[(y & 7) * 8 + (x & 7)]] (0x4369c7); the
+   thin one word 0x4dadd0[mask] (0x436a1d .. 0x436b49). */
 void spice_redraw_tiles(World *world, int x0, int y0, int x1, int y1)
 {
     Map *map = &world->map;
@@ -605,7 +610,6 @@ void spice_redraw_tiles(World *world, int x0, int y0, int x1, int y1)
                 }
                 cell->tile = THIN_EDGE_TILE[mask];
             }
-            radar_set_pixel(&world->radar, map, x, y);
         }
     }
 }
@@ -914,6 +918,10 @@ static void state_harvest(World *world, Side *side, GameObject *object)
         }
         return;
     }
+    /* 0x481746 .. 0x48198d: one level less, the tile set to stand in until
+       the 3 x 3 block is fitted (0x4819c2); only the cell emptied of spice
+       gets a random sand tile and its radar pixel painted the sand colour
+       (SetPixelOnRadar8 / 16 with 0x5102f4 / 0x50ff60) */
     unsigned new_level;
     if (level == 1) {
         new_level = 0;
@@ -929,7 +937,9 @@ static void state_harvest(World *world, Side *side, GameObject *object)
         cell->tile = THICK_SPICE_TILE;
     }
     cell->flags = (cell->flags & ~(uint32_t)CELL_SPICE_MASK) | (new_level << CELL_SPICE_SHIFT);
-    radar_set_pixel(&world->radar, &world->map, unit->tile_x, unit->tile_y);
+    if (new_level == 0) {
+        radar_set_pixel_colour(&world->radar, &world->map, unit->tile_x, unit->tile_y, world->radar.colours.sand);
+    }
     spice_redraw_tiles(world, unit->tile_x - 1, unit->tile_y - 1, unit->tile_x + 1, unit->tile_y + 1);
     unit->cargo++;
     unit->countdown = (uint8_t)world->data->vars.harvest_load_spice_delay;
