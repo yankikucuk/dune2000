@@ -1035,6 +1035,45 @@ static int enemy_building_cursor(const Interface *interface, const World *world,
     return CURSOR_NO_ACTION;
 }
 
+/* 0x4a2580: one of the selected units is infantry. */
+static bool selection_has_infantry(const Interface *interface, const World *world)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (int i = 0; i < interface->selection.unit_count; i++) {
+        const Unit *unit = &side_object_const(side, interface->selection.units[i])->as.unit;
+        if (world->data->templates.units[unit->template_index].infantry) return true;
+    }
+    return false;
+}
+
+int interface_ground_cursor(const Interface *interface, const World *world, uint32_t cell_flags, bool ctrl)
+{
+    if (ctrl && selection_has_armed_unit(interface, world)) return CURSOR_ATTACK;    /* 0x42b72e */
+    bool drive_on = (cell_flags & CELL_DRIVE_ON) != 0;
+    bool walk_on = (cell_flags & CELL_WALK_ON) != 0;
+    if (drive_on && walk_on) {
+        /* 0x42b755: spice under an all-harvester selection is "attacked" (harvested) */
+        if ((cell_flags & CELL_SPICE_MASK) && selection_all_of_kind(interface, world, KIND_HARVESTER)) {
+            return CURSOR_ATTACK;
+        }
+        return CURSOR_MOVE;
+    }
+    if (walk_on && !drive_on && selection_has_infantry(interface, world)) return CURSOR_INFANTRY_MOVE;    /* 0x42b778 */
+    return CURSOR_NO_ACTION;    /* 0x42b78d */
+}
+
+/* 0x42b3ae..0x42b3f3: a cell still under the shroud (low nibble 1; the
+   shroud switch 0x4d9ce4 is always on in retail) hides what lies on it:
+   the move cursor while units are selected, the arrow otherwise. */
+static bool shrouded_cursor(const Interface *interface, const World *world, int x, int y, int *cursor)
+{
+    int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+    if (!map_contains(&world->map, tile_x, tile_y)) return false;
+    if (!shroud_is_hidden(map_cell((Map *)&world->map, tile_x, tile_y))) return false;
+    *cursor = interface->selection.unit_count > 0 ? CURSOR_MOVE : CURSOR_ARROW;
+    return true;
+}
+
 static void choose_cursor(Interface *interface, World *world, const InputState *input)
 {
     int x = input->mouse_x, y = input->mouse_y;
@@ -1068,6 +1107,7 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
     case CURSOR_MODE_DEATH_HAND: interface->cursor_id = CURSOR_DEATH_HAND; break;
     case CURSOR_MODE_PLACE: interface->cursor_id = CURSOR_ARROW; break;
     default:
+        if (shrouded_cursor(interface, world, x, y, &interface->cursor_id)) break;
         kind = interface_object_at(world, &interface->view, x, y, &side, &index);
         if (kind == OBJECT_UNIT && (input->ctrl || !is_friendly(interface, world, side))) {
             /* 0x42b50e: Alt over a soldier with a crusher selected moves,
@@ -1083,7 +1123,9 @@ static void choose_cursor(Interface *interface, World *world, const InputState *
             && (interface->selection.unit_count > 0 || interface->selection.building != NO_OBJECT)) {
             interface->cursor_id = CURSOR_ATTACK;
         } else if (kind == OBJECT_FREE && interface->selection.unit_count > 0) {
-            interface->cursor_id = CURSOR_MOVE;
+            int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+            uint32_t flags = map_contains(&world->map, tile_x, tile_y) ? map_cell(&world->map, tile_x, tile_y)->flags : 0;
+            interface->cursor_id = interface_ground_cursor(interface, world, flags, input->ctrl);
         } else if (kind != OBJECT_FREE && side == interface->local_side) {
             interface->cursor_id = CURSOR_SELECT;
             int special_cursor = input->shift ? -1 : special_action_cursor(interface, world, kind, index, x, y);

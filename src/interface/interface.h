@@ -46,6 +46,8 @@ enum CursorId {
        1 green arrowed ring, 2 red ring, 5 pulsing corner brackets, 6 a small green ring */
     CURSOR_ARROW = 0, CURSOR_MOVE = 1, CURSOR_ATTACK = 2, CURSOR_SELECT = 5, CURSOR_RADAR = 1, CURSOR_SELL = 7, CURSOR_REPAIR = 8,
     CURSOR_ORNITHOPTER = 9, CURSOR_SELL_OK = 10, CURSOR_REPAIR_OK = 11, CURSOR_DEPLOY = 12, CURSOR_NO_DEPLOY = 13, CURSOR_NO_ACTION = 3, CURSOR_ENTER = 4, CURSOR_SABOTAGE = 31, CURSOR_DEATH_HAND = 30,
+    /* the grey move ring (last row of MOUSE.R8): infantry may walk here, vehicles may not (0x42b786) */
+    CURSOR_INFANTRY_MOVE = 32,
     /* edge scrolling (0x42bc1b..0x42be85): eight arrows, then the same eight
        with a bar for "the map ends here" */
     CURSOR_SCROLL_UP = 14, CURSOR_SCROLL_UP_RIGHT = 15, CURSOR_SCROLL_RIGHT = 16, CURSOR_SCROLL_DOWN_RIGHT = 17,
@@ -119,6 +121,16 @@ int interface_button_at(const Interface *interface, const UiResource *ui, int x,
 
 /* The icon slot under a screen point: column 0 buildings, 1 units; row 0..3; false when none. */
 bool interface_icon_at(int x, int y, int *column, int *row);
+
+/* The cursor over a cell that holds no unit and no building while own
+   units are selected (0x42b72e..0x42b78f, spec 11): Ctrl with an armed unit
+   selected attacks; a cell that is both drive-on and walk-on moves, or
+   attacks when it holds spice and the whole selection is harvesters; a
+   walk-on cell without drive-on takes the grey infantry cursor when any
+   selected unit is infantry; everything else (cliffs, drive-on only cells,
+   infantry-only cells for vehicles) shows the no-action cursor. The click
+   itself has no terrain test (0x42d8c2), so this only changes the cursor. */
+int interface_ground_cursor(const Interface *interface, const World *world, uint32_t cell_flags, bool ctrl);
 
 /* The unit or building under a map pixel (screen coordinates), kind OBJECT_FREE when none. */
 ObjectKind interface_object_at(const World *world, const MapView *view, int screen_x, int screen_y, int *side,

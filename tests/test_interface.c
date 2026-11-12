@@ -162,6 +162,10 @@ static void test_selection_and_clicks(void)
     input.mouse_x = 6 * 32 + 16;
     input.mouse_y = VIEW_TOP + 3 * 32 + 16;
     interface_update(interface, world, &input, ui);
+    /* under the shroud the cursor hides the enemy: move (0x42b3e4) */
+    EXPECT(interface->cursor_id == CURSOR_MOVE);
+    map_cell(&world->map, 6, 3)->shroud = 0;
+    interface_update(interface, world, &input, ui);
     /* the fixture's trike carries no weapon: the "no action" cursor (0x4a24f0) */
     EXPECT(interface->cursor_id == CURSOR_NO_ACTION);
     input.left_pressed = true;
@@ -458,6 +462,67 @@ static void test_edge_scroll(void)
     free(data);
 }
 
+/* The ground cursor table 0x42b72e..0x42b78f: what a selection may do on a
+   cell holding nothing, by the cell's walk-on / drive-on bits. */
+static void test_ground_cursor(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    UiResource *ui = make_ui();
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 3, 3, 3, 3, 0, 0);
+    uint16_t harvester = unit_spawn(world, 0, HARVESTER, 4, 3, 4, 3, 0, 0);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    interface->selection.unit_count = 1;
+    interface->selection.units[0] = trike;
+    const uint32_t both = CELL_WALK_ON | CELL_DRIVE_ON;
+    EXPECT(interface_ground_cursor(interface, world, both, false) == CURSOR_MOVE);
+    EXPECT(interface_ground_cursor(interface, world, CELL_DRIVE_ON, false) == CURSOR_NO_ACTION);
+    EXPECT(interface_ground_cursor(interface, world, CELL_WALK_ON, false) == CURSOR_NO_ACTION);   /* infantry only */
+    EXPECT(interface_ground_cursor(interface, world, 0, false) == CURSOR_NO_ACTION);              /* cliff */
+    EXPECT(interface_ground_cursor(interface, world, both | 0x100000, false) == CURSOR_MOVE);     /* spice, no harvesters */
+    EXPECT(interface_ground_cursor(interface, world, both, true) == CURSOR_MOVE);                 /* Ctrl, unarmed */
+    /* an armed unit with Ctrl attacks any ground, even a cliff */
+    data->templates.units[TRIKE].primary_weapon = 0;
+    EXPECT(interface_ground_cursor(interface, world, 0, true) == CURSOR_ATTACK);
+    data->templates.units[TRIKE].primary_weapon = 0xff;
+    /* spice with only harvesters selected: the attack (harvest) cursor */
+    interface->selection.units[0] = harvester;
+    EXPECT(interface_ground_cursor(interface, world, both | 0x100000, false) == CURSOR_ATTACK);
+    EXPECT(interface_ground_cursor(interface, world, both, false) == CURSOR_MOVE);
+    interface->selection.unit_count = 2;
+    interface->selection.units[1] = trike;
+    EXPECT(interface_ground_cursor(interface, world, both | 0x100000, false) == CURSOR_MOVE);
+    /* any infantry in the selection turns the infantry-only cell grey */
+    data->templates.units[TRIKE].infantry = 1;
+    EXPECT(interface_ground_cursor(interface, world, CELL_WALK_ON, false) == CURSOR_INFANTRY_MOVE);
+    EXPECT(interface_ground_cursor(interface, world, CELL_DRIVE_ON, false) == CURSOR_NO_ACTION);
+    EXPECT(interface_ground_cursor(interface, world, 0, false) == CURSOR_NO_ACTION);
+    data->templates.units[TRIKE].infantry = 0;
+    /* through the frame update: a revealed cliff refuses a vehicle, the shroud hides it */
+    interface->selection.unit_count = 1;
+    interface->selection.units[0] = trike;
+    MapCell *cliff = map_cell(&world->map, 9, 9);
+    cliff->flags &= ~(uint32_t)(CELL_WALK_ON | CELL_DRIVE_ON);
+    InputState input = {0};
+    input.mouse_x = 9 * 32 + 16;
+    input.mouse_y = VIEW_TOP + 9 * 32 + 16;
+    cliff->shroud = SHROUD_INITIAL;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_id == CURSOR_MOVE);
+    cliff->shroud = 0;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_id == CURSOR_NO_ACTION);
+    interface->selection.unit_count = 0;
+    cliff->shroud = SHROUD_INITIAL;
+    interface_update(interface, world, &input, ui);
+    EXPECT(interface->cursor_id == CURSOR_ARROW);
+    free(interface);
+    free(ui);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_order_queue();
@@ -466,5 +531,6 @@ int main(void)
     test_tooltips();
     test_placement_around_units();
     test_edge_scroll();
+    test_ground_cursor();
     return 0;
 }

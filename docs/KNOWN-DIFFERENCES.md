@@ -29,16 +29,19 @@ or a port-only behaviour; the owner decides whether it stays),
   selection holds own objects only, so such clicks just clear the
   selection. Needs a selection that can point at another side, plus the
   selection box, health bar and sidebar/tooltip display for it.
-- **open — the full cursor routine.** Only the modifier rules (Ctrl, Alt,
-  allies) and the foreign-building rules were matched (`0x42b50e`,
-  `0x42b6b5`). Not yet checked line by line against `0x42b3xx..0x42bc13`:
-  the arrow (0) over an already selected own unit without a special
-  action (the port shows the select cursor); own-building cursors (repair
-  pad 4 via `0x4a2540`, refinery 4 for an all-harvester selection,
-  building kind 16 → 5, else 3, `0x42b5d4..0x42b65f`); ground cursors
-  (`0x42b747`: drivable / walkable cells, spice with harvesters → 2,
-  `0x4a2580` → cursor `0x20`); every cursor while a turret is the
-  selection (`0x42b794..`).
+- **open — the full cursor routine.** Matched so far: the modifier rules
+  (Ctrl, Alt, allies), the foreign-building rules (`0x42b50e`,
+  `0x42b6b5`), the ground table over a cell with no unit and no building
+  (`0x42b72e..0x42b78f`) and the shroud rule (`0x42b3ae..0x42b3f3`). Not
+  yet checked line by line against `0x42b3xx..0x42bc13`: the arrow (0)
+  over an already selected own unit without a special action (the port
+  shows the select cursor); own-building cursors (repair pad 4 via
+  `0x4a2540`, refinery 4 for an all-harvester selection, building kind
+  16 → 5, else 3, `0x42b5d4..0x42b65f`); every cursor while a turret is
+  the selection (`0x42b794..`). The original finds the unit under the
+  cursor by tile (`0x4a1e70`) and the building by its solid cells
+  (`0x4a2240`); the port's `interface_object_at` tests unit pictures by
+  pixel, so a cursor near a tile edge can still pick a different object.
 - **unverified — CANTDEPLOY voice.** Clicking a selected MCV where the
   yard does not fit plays `H_CANTDEPLOY` (`0x42d2b7`); check the port's
   order path does the same.
