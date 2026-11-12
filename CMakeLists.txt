@@ -28,6 +28,7 @@ add_library(dune2000_core STATIC
   src/core/bullet.c
   src/core/world.c
   src/core/movement.c
+  src/core/route_finder.c
   src/core/unit.c
   src/core/building.c
   src/core/production.c
