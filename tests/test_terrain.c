@@ -361,6 +361,36 @@ static void test_scatter(void)
     free(data);
 }
 
+/* Building removal (0x435c10): a vehicle on a drive-on cell keeps its
+   cell; a template with flag 0x400000 leaves its ground unbuildable. */
+static void test_building_removal(void)
+{
+    GameData *data = make_data();
+    data->templates.buildings[WALL].initial_flags |= BUILDING_NO_CONCRETE;
+    World *world = make_world(data);
+    uint16_t pad = building_spawn(world, 0, PAD, 8, 8, true, true, true);
+    uint16_t barracks = building_spawn(world, 0, WALL, 3, 3, true, true, true);
+    EXPECT(pad != NO_OBJECT && barracks != NO_OBJECT);
+    GameObject *parked = spawn(world, 0, TRIKE, 8, 8);
+    EXPECT(parked->as.unit.tile_x == 8 && (map_cell(&world->map, 8, 8)->flags & CELL_VEHICLE_OR_BUILDING));
+    building_destroy(world, 0, pad, true);
+    building_destroy(world, 0, barracks, true);
+    for (int t = 0; t < 400; t++) world_tick(world);
+    EXPECT(world->sides[0].lists[OBJECT_BUILDING].count == 0);
+    const MapCell *occupied = map_cell(&world->map, 8, 8);
+    EXPECT(!(occupied->flags & (CELL_BUILDING | CELL_BUILDING_DRIVE_ON)));
+    EXPECT((occupied->flags & CELL_VEHICLE_OR_BUILDING) && (occupied->flags & CELL_OCCUPANT_SIDE_MASK) == 0);
+    GameObject *other = spawn(world, 0, TRIKE, 1, 14);
+    EXPECT(!can_unit_use_square(world, 8, 8, other, 0, ROUTE_STRICT));
+    const MapCell *centre = map_cell(&world->map, 9, 9);
+    EXPECT(!(centre->flags & (CELL_BUILDING | 0x3e8u)));
+    EXPECT((centre->flags & (CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON)) == (CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON));
+    const MapCell *ground = map_cell(&world->map, 3, 3);
+    EXPECT(!(ground->flags & (CELL_BUILDING | CELL_WALL_ORIGIN | CELL_BUILD_ON)));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_infantry_only_cell();
@@ -370,5 +400,6 @@ int main(void)
     test_planning_joins_own_infantry();
     test_attack_tile_on_route();
     test_scatter();
+    test_building_removal();
     return 0;
 }

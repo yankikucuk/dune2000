@@ -293,32 +293,42 @@ static void claim_cells(World *world, Side *side, GameObject *object)
     }
 }
 
-/* 0x435b90: release the cells of a removed building. */
+/* 0x435b90 / 0x435c10: release the cells of a removed building. Footprint
+   cells lose the wall-origin bit (10) and, unless the template carries
+   0x400000 (Fremen barracks), become buildable again. Solid cells lose
+   only the building bits 4 and 28 (`and 0xefffffef`): a vehicle standing
+   on a drive-on cell keeps bit 3 and its side, so its cell stays taken.
+   Without 0x400000 they also get walk, drive and build-on back (0xe000).
+   The wall tidy 0x436360 runs for every building; it only touches
+   neighbouring walls and turrets. */
 static void release_cells(World *world, GameObject *object)
 {
     Building *building = &object->as.building;
     const BuildingTemplate *template = template_of(world, building);
+    bool restores_ground = !(template->initial_flags & BUILDING_NO_CONCRETE);
     int ox = building->origin_x, oy = building->origin_y;
     for (int row = 0; row < FOOTPRINT_SIZE; row++) {
         for (int column = 0; column < FOOTPRINT_SIZE; column++) {
             int cx = ox + column, cy = oy + row;
             if (!map_contains(&world->map, cx, cy)) continue;
+            if (!footprint_bit(template->footprint, column, row)) continue;
             MapCell *cell = map_cell(&world->map, cx, cy);
-            if (footprint_bit(template->footprint, column, row)) {
-                cell->flags |= CELL_BUILD_ON;
-            }
+            if (restores_ground) cell->flags |= CELL_BUILD_ON;
+            cell->flags &= ~(uint32_t)CELL_WALL_ORIGIN;
+        }
+    }
+    for (int row = 0; row < FOOTPRINT_SIZE; row++) {
+        for (int column = 0; column < FOOTPRINT_SIZE; column++) {
+            int cx = ox + column, cy = oy + row;
+            if (!map_contains(&world->map, cx, cy)) continue;
             if (!footprint_bit(template->solid_mask, column, row)) continue;
-            cell->flags &= ~(uint32_t)(CELL_BUILDING | CELL_VEHICLE_OR_BUILDING | CELL_BUILDING_DRIVE_ON | CELL_OCCUPANT_SIDE_MASK);
-            if (!(template->initial_flags & BUILDING_NO_CONCRETE)) {
-                cell->flags |= CELL_DRIVE_ON | CELL_WALK_ON;
-            }
+            MapCell *cell = map_cell(&world->map, cx, cy);
+            cell->flags &= ~(uint32_t)(CELL_BUILDING | CELL_BUILDING_DRIVE_ON);
+            if (restores_ground) cell->flags |= CELL_DRIVE_ON | CELL_WALK_ON | CELL_BUILD_ON;
             radar_set_pixel(&world->radar, &world->map, cx, cy);
         }
     }
-    map_cell(&world->map, ox, oy)->flags &= ~(uint32_t)CELL_WALL_ORIGIN;
-    if (template->kind == BUILDING_KIND_WALL || template->kind == BUILDING_KIND_TURRET) {
-        tidy_neighbourhood(world, ox, oy);
-    }
+    tidy_neighbourhood(world, ox, oy);
     if (template->initial_flags & BUILDING_HAS_SKIRT) {
         lay_skirt(world, template, ox, oy, true);
     }
