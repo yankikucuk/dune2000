@@ -4,6 +4,7 @@
 #include "interface/menu.h"
 #include "core/text.h"
 
+#include "interface/config.h"
 #include "interface/menu_commands.h"
 #include "interface/menu_palette.h"
 #include "interface/globe.h"
@@ -588,27 +589,18 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     palette_matcher_init(&menu->matcher, &data->palette);
     palette_matcher_init(&menu->game_matcher, &data->palette);
     rebuild_menu_palette(menu);
-    snprintf(menu->player_name, sizeof menu->player_name, "Player");
     snprintf(menu->save_directory, sizeof menu->save_directory, "GameSave");
-    /* defaults of dune2000.cfg (11.8) and the Init values the scripts expect */
     menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
     menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
     menu_set_int(menu, "gMissionNumber", 1);
     menu_set_int(menu, "gDifficultyLevel", 1);
-    menu_set_int(menu, "gLimitedModelPct", 75);      /* word 0x4ddcd0 ships as 75 */
-    menu_set_int(menu, "gScrollSize", 20);           /* word 0x4e6cf0 ships as 20 */
-    menu_set_int(menu, "gSFXVolume", 100);
-    menu_set_int(menu, "gCDVolume", 100);
-    menu_set_int(menu, "gNetUnitCount", 5);
-    menu_set_int(menu, "gNetTechLevel", 7);
-    menu_set_int(menu, "gNetStartingCredits", 7000);
-    menu_set_int(menu, "gNetAIPlayers", 1);
-    menu_set_int(menu, "gNetWorms", 1);
-    menu_set_int(menu, "gNetCrates", 1);
     menu_set_int(menu, "gUseCampaignSelection", 1);
     menu_set_int(menu, "gBitsPerPixel", 16);
-    menu_set_int(menu, "gGameBitsPerPixel", 16);     /* dword 0x4e6cdc: the retail build runs in 16-bit colour */
-    menu_set_string(menu, "gNetPlayerName", menu->player_name);
+    /* the options of dune2000.cfg start at the original's defaults; the
+       application reads the file over them (config.h) */
+    GameConfig defaults;
+    config_defaults(&defaults);
+    config_to_menu(&defaults, menu);
     menu->cd_check_passed = true;
     menu->input_enabled = true;      /* 0x4e1c60 ships as 1 */
     return true;

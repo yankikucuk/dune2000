@@ -67,6 +67,10 @@ add_executable(test_menu test_menu.c)
 target_link_libraries(test_menu PRIVATE dune2000_core)
 add_test(NAME menu COMMAND test_menu)
 
+add_executable(test_config test_config.c)
+target_link_libraries(test_config PRIVATE dune2000_core)
+add_test(NAME config COMMAND test_config)
+
 # Integration test against an installed copy; skipped (exit 77) when
 # DUNE2000_DATA is not set.
 add_executable(test_real_data test_real_data.c)

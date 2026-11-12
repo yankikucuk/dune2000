@@ -18,6 +18,7 @@
 #include "data/mission_file.h"
 #include "data/ui_resource.h"
 #include "data/vqa.h"
+#include "interface/config.h"
 #include "interface/hud.h"
 #include "interface/tooltip.h"
 #include "interface/interface.h"
@@ -265,6 +266,8 @@ typedef struct Session {
     int campaign_difficulty;   /* gDifficultyLevel when the campaign mission was started from the menus (0x4e3084) */
     char stem[16];             /* campaign mission stem, e.g. A1V2 */
     char save_directory[1024]; /* GameSave: next to the working directory, or per user for the bundle */
+    char config_path[1100];    /* dune2000.cfg: in the working directory, or per user for the bundle */
+    GameConfig config;
     Tooltip tooltip;           /* the in-game tooltip (0x4333a0) */
     char mission_path[1024], map_path[1024];
     unsigned menu_cursor_calls;       /* the menus' cursor frame counter (0x50b7c4) */
@@ -511,18 +514,27 @@ static bool load_session(Session *session)
     if (options->music_directory != NULL) audio_set_music_directory(&session->audio, options->music_directory);
     if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
     if (!options->menu_mode) menu_set_game_palette(&session->menu, &session->game_palette);
-    menu_set_int(&session->menu, "gGameBitsPerPixel", options->depth != 0 ? options->depth : 16);
-    /* a map given on the command line is a skirmish (gGameType 1) */
-    if (!options->menu_mode && !session->house) menu_set_int(&session->menu, "gGameType", GAME_TYPE_SKIRMISH);
     char base[1024];
     platform_base_path(base, sizeof base);
-    if (strstr(base, ".app/") != NULL) {
+    bool bundled = strstr(base, ".app/") != NULL;
+    if (bundled) {
         char pref[1024];
         platform_pref_path(pref, sizeof pref);
         file_path_join(session->save_directory, sizeof session->save_directory, pref, "GameSave");
+        file_path_join(session->config_path, sizeof session->config_path, pref, "dune2000.cfg");
     } else {
         text_copy(session->save_directory, sizeof session->save_directory, "GameSave");
+        text_copy(session->config_path, sizeof session->config_path, "dune2000.cfg");
     }
+    /* LoadConfig (0x460d90) from the CUIManager constructor; --depth stands
+       for the original's 8-bit / 16-bit command-line flags (0x794144, 0x794148),
+       which override the file */
+    config_defaults(&session->config);
+    config_read(session->config_path, &session->config);
+    if (options->depth != 0) session->config.bits_per_pixel = options->depth;
+    config_to_menu(&session->config, &session->menu);
+    /* a map given on the command line is a skirmish (gGameType 1) */
+    if (!options->menu_mode && !session->house) menu_set_int(&session->menu, "gGameType", GAME_TYPE_SKIRMISH);
     snprintf(session->menu.save_directory, sizeof session->menu.save_directory, "%s", session->save_directory);
     snprintf(session->menu.music_directory, sizeof session->menu.music_directory, "%s", session->audio.music_directory);
     session->menu.playing_track = session->audio.music_stem;
@@ -1141,9 +1153,10 @@ static void play_movie(Session *session, Platform *platform, const InputState *i
     platform_present_rgb15(platform, movie->pixels, movie->width, movie->height);
 }
 
-/* Start-up (main 0x432650): the introduction MVE_INTRO1 on the first run (it
-   leads to the house choice), the title film MVE_INTRO3 afterwards; both end
-   at the main menu. The first run is remembered next to the saved games. */
+/* Start-up (the menu loop 0x42a5f2): the introduction MVE_INTRO1 on the
+   first run (it leads to the house choice; the first-run flag of
+   dune2000.cfg is cleared), the title film MVE_INTRO3 afterwards; both
+   end at the main menu. Without the films the main menu opens at once. */
 static void open_start_pages(Session *session)
 {
     MenuSystem *menu = &session->menu;
@@ -1151,18 +1164,21 @@ static void open_start_pages(Session *session)
         menu_open(menu, "MAINMENU");
         return;
     }
-    char marker[1100];
-    snprintf(marker, sizeof marker, "%s/IntroSeen", session->save_directory);
-    FILE *seen = fopen(marker, "rb");
-    if (seen != NULL) {
-        fclose(seen);
+    if (session->config.first_run) {
+        session->config.first_run = 0;
+        menu_open(menu, "MVE_INTRO1");
+    } else {
         menu_open(menu, "MVE_INTRO3");
-        return;
     }
-    ensure_save_directory(session);
-    FILE *mark = fopen(marker, "wb");
-    if (mark != NULL) fclose(mark);
-    menu_open(menu, "MVE_INTRO1");
+}
+
+/* SaveConfig (0x461110) from the CUIManager destructor (0x459b00) at exit. */
+static void save_config(Session *session)
+{
+    config_from_menu(&session->config, &session->menu);
+    if (!config_write(session->config_path, &session->config)) {
+        fprintf(stderr, "cannot write %s\n", session->config_path);
+    }
 }
 
 static int run_game(Session *session)
@@ -1296,6 +1312,7 @@ static int run_game(Session *session)
             second_start = now;
         }
     }
+    save_config(session);
     free(mix);
     free(buffer);
     platform_destroy(platform);
