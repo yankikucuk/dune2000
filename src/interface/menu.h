@@ -85,7 +85,8 @@ typedef struct MenuWidget {
     bool underline, cropped, multi_select, empty_slot;
     int minimum, maximum, step, value;     /* value bars */
     bool shows_number;
-    int edit_flags, max_characters;        /* edit boxes: NoSpaces 1, NoNumbers 2, NoLetters 4, NoOtherChars 8 */
+    int edit_flags, max_characters;        /* edit boxes: NoSpaces 1, NoNumbers 2, NoLetters 4, NoOtherChars 8; 0 no limit */
+    int cursor;                            /* edit boxes: the insertion point (+0xa9c) */
 
     /* list boxes */
     char (*entries)[MENU_LIST_ENTRY_LENGTH];
@@ -278,6 +279,11 @@ typedef struct MenuTextBoxSpec {
 MenuWidget *menu_add_text_box(MenuSystem *menu, MenuPage *page, const MenuTextBoxSpec *spec);
 MenuWidget *menu_add_group_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
                                MenuColour fill_colour, MenuColour border_colour, const char *image);
+/* An edit box made by code (AddEditBox 0x4204c0): bar, edge and font colours. */
+MenuWidget *menu_add_edit_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                              MenuColour bar, MenuColour edge, MenuColour font, bool focused);
+/* Append a stored command from its script line (CUIObject::AddCommand 0x4243a0). */
+void menu_widget_add_command(MenuWidget *widget, const char *line);
 /* Remove a widget by name (0x429350 find, 0x420f30 remove). */
 void menu_remove_widget(MenuPage *page, const char *name);
 /* Replace the page's background picture (AddBackground 0x41fc90). */

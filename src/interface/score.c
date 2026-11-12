@@ -6,13 +6,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SCORE_PAUSE_MS 2000
-#define SCORE_TICK_MS 40
-#define BAR_X 265
+#define SCORE_PAUSE_MS 2000      /* 0x4271cb: two seconds after a phase */
+#define BAR_X 265                /* 0x4273b0 */
+#define BAR_HEIGHT 16
+#define BAR_WIDTH 100            /* dword 0x4d8e9c */
 #define HIGH_SCORE_RECORD 220
+#define HOUSE_PICTURE_X 16       /* 0x425d41 */
+#define HOUSE_PICTURE_Y 12
 
 static const int WEIGHTS[3] = {150, 100, 50};       /* 0x4d8e84.. */
-static const int ROW_Y[3][2] = {{38, 58}, {98, 118}, {158, 178}};
+/* The bars' rows (0x4278f0, 0x427638, 0x4273b0): ours, theirs 20 below. */
+static const int ROW_Y[3][2] = {{40, 60}, {100, 120}, {160, 180}};
 static const int RANK_THRESHOLDS[12] = {0, 250, 300, 350, 500, 650, 800, 950, 1100, 1200, 1300, 1350};
 
 /* ---- formulas (11.6) ---- */
@@ -60,6 +64,7 @@ bool high_scores_load(const char *path, HighScoreTable *table)
 {
     memset(table, 0, sizeof *table);
     table->new_slot = -1;
+    table->slots[HIGH_SCORE_SLOTS].house = 3;    /* the scratch record (0x427062) */
     FileBytes file;
     if (!file_bytes_read(path, &file)) return false;
     bool ok = file.size >= HIGH_SCORE_RECORD * HIGH_SCORE_SLOTS;
@@ -104,14 +109,16 @@ bool high_scores_save(const char *path, const HighScoreTable *table)
 int high_scores_insert(HighScoreTable *table, const char *name, int house, int mission, int score, int rank)
 {
     int row = -1;
-    for (int i = 0; i < HIGH_SCORE_SLOTS; i++) {
+    for (int i = 0; i < HIGH_SCORE_ROWS; i++) {
         if (!table->slots[i].used || table->slots[i].score < score) {    /* equal scores stay above */
             row = i;
             break;
         }
     }
     if (row < 0) return -1;
-    for (int i = HIGH_SCORE_SLOTS - 1; i > row; i--) table->slots[i] = table->slots[i - 1];
+    /* 0x4288be: the records from the row on move down one, the fifth into
+       the scratch record, which the table shows as a sixth row */
+    for (int i = HIGH_SCORE_ROWS - 1; i > row; i--) table->slots[i] = table->slots[i - 1];
     HighScore *slot = &table->slots[row];
     memset(slot, 0, sizeof *slot);
     slot->used = 1;
@@ -265,7 +272,6 @@ void score_open(MenuSystem *menu, MenuPage *page)
     score_targets(&screen->stats, screen->our_target, screen->their_target);
     score_totals(&screen->stats, screen->our_target, screen->their_target, &screen->our_score, &screen->their_score);
     screen->rank = score_rank(screen->our_score);
-    screen->last_tick_ms = menu->now_ms;
     static const char *const PICTURES[3] = {"at_score", "hk_score", "od_score"};
     static const char *const BAR_COLOURS[3] = {"b", "r", "g"};     /* blue Atreides, red Harkonnen, green Ordos */
     int house = screen->stats.house % 3;
@@ -288,20 +294,38 @@ void score_open(MenuSystem *menu, MenuPage *page)
     }
     char path[1100];
     snprintf(path, sizeof path, "%s/hs.dat", menu->save_directory);
-    high_scores_load(path, &screen->table);
-    if (screen->stats.campaign && !screen->saved) {
-        high_scores_insert(&screen->table, menu->player_name, house, screen->stats.mission_number, screen->our_score, screen->rank);
-        high_scores_save(path, &screen->table);
-        screen->saved = true;
-    }
+    high_scores_load(path, &screen->table);      /* 0x425940 */
     show_number(page, "ourScore", 0);
     show_number(page, "theirScore", 0);
 }
 
+/* The page closes (0x425d70): the table with the name typed into the new
+   row goes back to GameSave/hs.dat (0x4270e0). */
 void score_close(MenuSystem *menu)
 {
-    free(menu->score);
+    ScoreScreen *screen = menu->score;
+    if (screen != NULL && screen->table_built && screen->table.new_slot >= 0) {
+        char variable[24];
+        snprintf(variable, sizeof variable, "gHighScore%d", screen->table.new_slot);
+        const char *name = menu_get_string(menu, variable);
+        if (name != NULL) snprintf(screen->table.slots[screen->table.new_slot].name, HIGH_SCORE_NAME, "%s", name);
+    }
+    if (screen != NULL && screen->stats.campaign) {
+        char path[1100];
+        snprintf(path, sizeof path, "%s/hs.dat", menu->save_directory);
+        high_scores_save(path, &screen->table);
+    }
+    free(screen);
     menu->score = NULL;
+}
+
+bool score_finish_count(MenuSystem *menu)
+{
+    ScoreScreen *screen = menu->score;
+    if (screen == NULL || screen->count_done) return false;
+    screen->count_done = true;          /* byte 0x50ede0 */
+    screen->finish_requested = true;    /* byte 0x50ede4 */
+    return true;
 }
 
 static void refresh_boxes(ScoreScreen *screen, MenuPage *page)
@@ -323,83 +347,166 @@ static void refresh_boxes(ScoreScreen *screen, MenuPage *page)
     show_number(page, "theirScore", theirs);
 }
 
-/* 0x427140: one point per call per pair, two seconds between the phases, a click finishes at once. */
-void score_update(MenuSystem *menu, MenuPage *page, const InputState *input)
+/* One call of 0x427140: units, then buildings, then spice, each pair
+   one point nearer its target with the tick sound, two seconds of pause
+   after a phase. Returns whether the count still runs. */
+static bool count_step(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
 {
-    ScoreScreen *screen = menu->score;
-    if (screen == NULL || screen->phase >= 3) return;
-    if (input->left_pressed) {
-        for (int i = 0; i < 3; i++) {
-            screen->our_shown[i] = screen->our_target[i];
-            screen->their_shown[i] = screen->their_target[i];
-        }
-        screen->phase = 3;
-        refresh_boxes(screen, page);
-        return;
+    if (screen->paused && menu->now_ms - screen->pause_start_ms < SCORE_PAUSE_MS) return true;
+    screen->paused = false;
+    screen->pause_start_ms = menu->now_ms;
+    int phase = 0;
+    while (phase < 3 && screen->our_shown[phase] == screen->our_target[phase] &&
+           screen->their_shown[phase] == screen->their_target[phase]) {
+        phase++;
     }
-    if (menu->now_ms < screen->pause_until_ms) return;
-    if (menu->now_ms - screen->last_tick_ms < SCORE_TICK_MS) return;
-    screen->last_tick_ms = menu->now_ms;
-    int i = screen->phase;
-    bool moved = false;
-    if (screen->our_shown[i] < screen->our_target[i]) { screen->our_shown[i]++; moved = true; }
-    if (screen->their_shown[i] < screen->their_target[i]) { screen->their_shown[i]++; moved = true; }
-    if (moved) {
-        menu_request(menu, MENU_REQUEST_SAMPLE, "S_SCORETICK", 0);
-    } else {
-        screen->phase++;
-        screen->pause_until_ms = menu->now_ms + SCORE_PAUSE_MS;
+    if (phase == 3) {
+        screen->count_done = true;      /* 0x427291 */
+        return false;
+    }
+    menu_request(menu, MENU_REQUEST_SAMPLE, "S_SCORETICK", 0);
+    if (screen->our_shown[phase] != screen->our_target[phase]) screen->our_shown[phase]++;
+    if (screen->their_shown[phase] != screen->their_target[phase]) screen->their_shown[phase]++;
+    if (screen->our_shown[phase] == screen->our_target[phase] && screen->their_shown[phase] == screen->their_target[phase]) {
+        screen->paused = true;          /* 0x427a8e */
+        screen->pause_start_ms = menu->now_ms;
     }
     refresh_boxes(screen, page);
+    return true;
 }
 
-static void draw_bar(Framebuffer *buffer, const UiImage *image, int x, int y, int width, MenuColour fallback)
+/* 0x427c70: every pair one short of its target, then counted to the end. */
+static void finish_count(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
 {
-    static const ClipRect clip = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
-    if (width <= 0) return;
-    if (image != NULL) {
-        int w = width < image->width ? width : image->width;
-        ClipRect bar_clip = {x, y, x + w, y + image->height};
-        (void)clip;
-        menu_blit_image(buffer, &bar_clip, image, x, y, false);
-    } else if (fallback != COLOUR_NONE) {
-        framebuffer_fill(buffer, &clip, x, y, width, 10, (uint8_t)fallback);
+    for (int i = 0; i < 3; i++) {
+        if (screen->our_target[i] > 0) screen->our_shown[i] = screen->our_target[i] - 1;
+        if (screen->their_target[i] > 0) screen->their_shown[i] = screen->their_target[i] - 1;
+    }
+    screen->paused = false;
+    while (count_step(menu, screen, page)) screen->paused = false;
+}
+
+static void add_table_text(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width,
+                           const char *text, MenuTextAlign align)
+{
+    const MenuTextBoxSpec spec = {name, x, y, width, 0xf, COLOUR_NONE, COLOUR_NONE, COLOUR_NONE,
+                                  menu_colour(menu, "White"), NULL, text, align, false};
+    menu_add_text_box(menu, page, &spec);
+}
+
+static const char *text_of(MenuSystem *menu, const char *key)
+{
+    return menu_text(menu, menu_text_id(menu, key));
+}
+
+/* One row of the table (0x428996..0x429256): the new row's name is an
+   edit box whose Enter stores it in gHighScore<n> and leaves the page. */
+static void add_table_row(MenuSystem *menu, MenuPage *page, const HighScoreTable *table, int row, int y)
+{
+    const HighScore *slot = &table->slots[row];
+    char name[24], text[32];
+    snprintf(name, sizeof name, "name%d", row);
+    if (row == table->new_slot) {
+        MenuWidget *edit = menu_add_edit_box(menu, page, name, 0x6e, y, 0x64, 0xf, COLOUR_NONE, COLOUR_NONE,
+                                             menu_colour(menu, "White"), true);
+        if (edit != NULL) {
+            menu_widget_set_text(edit, slot->name);
+            char command[48];
+            snprintf(command, sizeof command, "SetFromUIStringSpecial gHighScore%d", row);
+            menu_widget_add_command(edit, command);
+            menu_widget_add_command(edit, "BackMenu");
+        }
+    } else {
+        add_table_text(menu, page, name, 0x6e, y, 0x64, slot->name, TEXT_LEFT);
+    }
+    char rank_key[16];
+    snprintf(rank_key, sizeof rank_key, "Rank%d", slot->rank >= 0 && slot->rank <= 10 ? slot->rank + 1 : 12);
+    snprintf(name, sizeof name, "rank%d", row);
+    add_table_text(menu, page, name, 0xd2, y, 0x82, slot->rank >= 0 && slot->rank <= 11 ? text_of(menu, rank_key) : "Error",
+                   TEXT_LEFT);
+    static const char *const HOUSES[3] = {"Atreides", "Harkonnen", "Ordos"};
+    snprintf(name, sizeof name, "house%d", row);
+    add_table_text(menu, page, name, 0x172, y, 0x50, slot->house >= 0 && slot->house < 3 ? text_of(menu, HOUSES[slot->house]) : "Error",
+                   TEXT_LEFT);
+    snprintf(name, sizeof name, "mission%d", row);
+    snprintf(text, sizeof text, "%d", slot->mission);
+    add_table_text(menu, page, name, 0x1c2, y, 0x28, text, TEXT_LEFT);
+    snprintf(name, sizeof name, "score%d", row);
+    snprintf(text, sizeof text, "%d", slot->score);
+    add_table_text(menu, page, name, 0x1f4, y, 0x3c, text, TEXT_LEFT);
+}
+
+/* 0x427da0, once the count has ended: the new score goes into the table
+   and the table is built from widgets. */
+static void build_table(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
+{
+    screen->table_built = true;         /* byte 0x50eddc */
+    int side = menu_get_int(menu, "gSideId");
+    int house = side >= 0 && side < 3 ? side : 3;
+    int mission = menu_get_int(menu, "gMissionNumber") - 1;
+    if (mission == 0) mission = 1;      /* 0x428954 */
+    int rank = score_rank(screen->our_score);
+    int row = high_scores_insert(&screen->table, "", house, mission, screen->our_score, rank > 11 ? 11 : rank);
+    if (row >= 0) {
+        char variable[24];
+        snprintf(variable, sizeof variable, "gHighScore%d", row);
+        menu_set_string(menu, variable, "");
+    }
+    MenuColour none = COLOUR_NONE;
+    menu_add_group_box(menu, page, "hs_border", 0x5a, 0xe9, 0xa, 0xa, none, none, "hs_table");
+    add_table_text(menu, page, "high_scores", 0x5a, 0xdc, 0x19a, text_of(menu, "SS_HighScore"), TEXT_CENTRE);
+    add_table_text(menu, page, "name", 0x6e, 0xeb, 0x64, text_of(menu, "SS_Name"), TEXT_LEFT);
+    add_table_text(menu, page, "rank", 0xd2, 0xeb, 0xa0, text_of(menu, "SS_Rating"), TEXT_LEFT);
+    add_table_text(menu, page, "house", 0x172, 0xeb, 0x50, text_of(menu, "SS_House"), TEXT_LEFT);
+    add_table_text(menu, page, "mission", 0x1c2, 0xeb, 0x28, text_of(menu, "SS_Mission"), TEXT_LEFT);
+    add_table_text(menu, page, "score", 0x1f4, 0xeb, 0x3c, text_of(menu, "SS_Score"), TEXT_LEFT);
+    static const char *const NUMBERS[HIGH_SCORE_ROWS] = {"1", "2", "3", "4", "5", "6"};
+    for (int i = 0; i < HIGH_SCORE_ROWS; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "slot%d", i + 1);
+        add_table_text(menu, page, name, 0x5a, 0xfa + 0xf * i, 0x14, NUMBERS[i], TEXT_LEFT);
+    }
+    for (int i = 0; i < HIGH_SCORE_ROWS; i++) {
+        if (screen->table.slots[i].used) add_table_row(menu, page, &screen->table, i, 0xfa + 0xf * i);
     }
 }
 
+/* Every frame of the score page (0x426f90): a requested finish counts to
+   the end at once, else one count step; when the count is over the high
+   score table is built once. */
+void score_update(MenuSystem *menu, MenuPage *page, const InputState *input)
+{
+    (void)input;
+    ScoreScreen *screen = menu->score;
+    if (screen == NULL) return;
+    if (screen->count_done && screen->finish_requested) {
+        finish_count(menu, screen, page);
+        screen->finish_requested = false;
+        return;
+    }
+    if (!count_step(menu, screen, page) && !screen->table_built) build_table(menu, screen, page);
+}
+
+static void draw_bar(Framebuffer *buffer, const UiImage *image, int x, int y, int width)
+{
+    if (width <= 0 || image == NULL) return;
+    ClipRect bar_clip = {x, y, x + width, y + BAR_HEIGHT};
+    menu_blit_image(buffer, &bar_clip, image, x, y, false);
+}
+
+/* The parts CreateScore and the count draw on the page: the house picture
+   (0x425d52) and the bars, as long as their counted share (0x427406). */
 void score_draw(MenuSystem *menu, MenuPage *page, Framebuffer *buffer)
 {
     static const ClipRect clip = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
+    (void)page;
     ScoreScreen *screen = menu->score;
     if (screen == NULL) return;
     if (screen->house_picture != NULL) {
-        menu_blit_image(buffer, &clip, screen->house_picture, 20, 40, false);
+        menu_blit_image(buffer, &clip, screen->house_picture, HOUSE_PICTURE_X, HOUSE_PICTURE_Y, false);
     }
-    MenuColour red = menu_colour(menu, "Red");
     for (int i = 0; i < 3; i++) {
-        draw_bar(buffer, screen->our_bar[i], BAR_X, ROW_Y[i][0], screen->our_shown[i] * 100 / WEIGHTS[i], red);
-        draw_bar(buffer, screen->their_bar[i], BAR_X, ROW_Y[i][1], screen->their_shown[i] * 100 / WEIGHTS[i], red);
+        draw_bar(buffer, screen->our_bar[i], BAR_X, ROW_Y[i][0], screen->our_shown[i] * BAR_WIDTH / WEIGHTS[i]);
+        draw_bar(buffer, screen->their_bar[i], BAR_X, ROW_Y[i][1], screen->their_shown[i] * BAR_WIDTH / WEIGHTS[i]);
     }
-    /* the rank and the high score table, built in code by 0x427da0 (positions are the port's own) */
-    MenuColour text = menu_colour(menu, "JHighLightText");
-    MenuColour normal = menu_colour(menu, "JNormalText");
-    char rank_key[16], line[256];
-    snprintf(rank_key, sizeof rank_key, "Rank%d", screen->rank + 1);
-    snprintf(line, sizeof line, "%s", menu_text(menu, menu_text_id(menu, rank_key)));
-    menu_draw_text_in_box(menu, buffer, 180, 205, 300, 16, line, text, TEXT_LEFT, true, text);
-    static const char *const HOUSES[4] = {"Atreides", "Harkonnen", "Ordos", "Other"};
-    int y = 228;
-    for (int i = 0; i < HIGH_SCORE_SLOTS; i++) {
-        const HighScore *slot = &screen->table.slots[i];
-        if (!slot->used) continue;
-        char rank_name[16];
-        snprintf(rank_name, sizeof rank_name, "Rank%d", slot->rank + 1);
-        snprintf(line, sizeof line, "%d. %-14.14s %-18.18s %-10s %d  %d", i + 1, slot->name,
-                 menu_text(menu, menu_text_id(menu, rank_name)), HOUSES[slot->house >= 0 && slot->house < 4 ? slot->house : 3],
-                 slot->mission, slot->score);
-        menu_draw_text_in_box(menu, buffer, 100, y, 460, 16, line, i == screen->table.new_slot ? text : normal,
-                              TEXT_LEFT, false, COLOUR_NONE);
-        y += 18;
-    }
-    (void)page;
 }

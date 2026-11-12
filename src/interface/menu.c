@@ -150,6 +150,7 @@ void menu_widget_set_text(MenuWidget *widget, const char *text)
 {
     snprintf(widget->text, sizeof widget->text, "%s", text);
     widget->has_text_override = true;
+    widget->cursor = (int)strlen(widget->text);    /* the string setters put the cursor at the end (0x4685db) */
 }
 
 void menu_list_clear(MenuWidget *list)
@@ -303,7 +304,7 @@ static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block,
         widget->colour[1] = menu_colour(menu, a[3]);   /* cursor */
         widget->colour[2] = menu_colour(menu, a[4]);   /* font */
         widget->focused = block->keyword == UI_KEYWORD_EDITBOXFOCUS;
-        widget->max_characters = MENU_STRING_LENGTH - 1;
+        widget->max_characters = 0;     /* +0xab2: no limit but the box width until MaxCharacters */
         break;
     case UI_KEYWORD_TEXTBOX: case UI_KEYWORD_TEXTBOX_C: case UI_KEYWORD_TEXTBOX_L: case UI_KEYWORD_TEXTBOX_R:
     case UI_KEYWORD_TEXTBOX_UL: case UI_KEYWORD_TEXTBOX_L_UL: case UI_KEYWORD_TEXTBOX_R_UL:
@@ -837,19 +838,16 @@ static MenuWidget *widget_at(MenuPage *page, int x, int y, MenuWidgetType type)
     return NULL;
 }
 
+/* A click focuses one edit box: it gets the cursor at its end (0x41fb31). */
 static void focus_edit(MenuPage *page, MenuWidget *target)
 {
     for (int i = 0; i < page->widget_count; i++) {
-        if (page->widgets[i].type == WIDGET_EDITBOX) page->widgets[i].focused = &page->widgets[i] == target;
+        MenuWidget *edit = &page->widgets[i];
+        if (edit->type != WIDGET_EDITBOX) continue;
+        bool gains = edit == target && !edit->focused;
+        edit->focused = edit == target;
+        if (gains) edit->cursor = (int)strlen(edit->text);
     }
-}
-
-static MenuWidget *focused_edit(MenuPage *page)
-{
-    for (int i = 0; i < page->widget_count; i++) {
-        if (page->widgets[i].type == WIDGET_EDITBOX && page->widgets[i].focused) return &page->widgets[i];
-    }
-    return NULL;
 }
 
 static int list_row_height(const MenuSystem *menu)
@@ -988,63 +986,142 @@ static bool closes_on_outside_click(const MenuPage *page)
            strcmp(page->name, "INGAME_SKIRMISH") == 0 || strcmp(page->name, "ABORT_VM") == 0;
 }
 
+/* Escape and Tab on the special pages (0x424c9c, 0x424faf): the globe
+   ignores them until its reveal ends, the first one on the score page
+   finishes the count, the credits page closes. Returns whether the key
+   stops there. */
+static bool special_page_key(MenuSystem *menu, MenuPage *page)
+{
+    if (strcmp(page->name, "GLOBE") == 0 && menu->globe != NULL && globe_revealing(menu)) return true;
+    if (strncmp(page->name, "SCORE", 5) == 0 && score_finish_count(menu)) return true;
+    if (strcmp(page->name, "CREDITS") == 0) menu_navigate(menu, NAV_REMOVE, NULL, NULL, 0);
+    return false;
+}
+
+/* Escape (0x424c50): the first button holding a BackMenu command runs. */
 static void key_escape(MenuSystem *menu, MenuPage *page)
 {
+    if (special_page_key(menu, page)) return;
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
         if (widget->type == WIDGET_BUTTON && has_command(widget, CMD_BACK_MENU)) {
             menu_execute(menu, page, widget, false);
+            widget->pressed = false;
             return;
         }
     }
 }
 
+/* Enter (0x424d76): every focused edit box runs its commands, then every
+   button marked EnterActions. */
 static void key_return(MenuSystem *menu, MenuPage *page)
 {
-    MenuWidget *edit = focused_edit(page);
-    if (edit != NULL) menu_execute(menu, page, edit, false);
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *edit = &page->widgets[i];
+        if (edit->type == WIDGET_EDITBOX && edit->focused) menu_execute(menu, page, edit, false);
+    }
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
         if (widget->type == WIDGET_BUTTON && widget->enter_actions) menu_execute(menu, page, widget, false);
     }
 }
 
+/* The character classes of 0x424e0b: NoSpaces 1, NoNumbers 2, NoLetters 4,
+   NoOtherChars 8 (the rest of 0x21..0x7f). */
 static bool edit_accepts(const MenuWidget *edit, char c)
 {
     if (c == ' ') return (edit->edit_flags & 1) == 0;
-    if (isdigit((unsigned char)c)) return (edit->edit_flags & 2) == 0;
-    if (isalpha((unsigned char)c)) return (edit->edit_flags & 4) == 0;
+    if (c >= '0' && c <= '9') return (edit->edit_flags & 2) == 0;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return (edit->edit_flags & 4) == 0;
     return (edit->edit_flags & 8) == 0;
 }
 
-static void key_text(MenuSystem *menu, MenuPage *page, const InputState *input)
+/* Delete the character at the cursor, drop leading spaces and keep the
+   cursor inside the text (0x473700). */
+static void edit_delete_at_cursor(MenuWidget *edit)
 {
-    MenuWidget *edit = focused_edit(page);
-    if (edit == NULL) return;
     size_t length = strlen(edit->text);
-    if (input->pressed[KEY_BACKSPACE] && length > 0) {
-        edit->text[length - 1] = 0;
-        menu_command_value_changed(menu, page, edit);
-    }
-    for (const char *c = input->text; *c; c++) {
-        length = strlen(edit->text);
-        if ((int)length >= edit->max_characters || (unsigned char)*c < 0x20 || (unsigned char)*c >= 0x7f) continue;
-        if (!edit_accepts(edit, *c)) continue;
-        edit->text[length] = *c;
-        edit->text[length + 1] = 0;
-        menu_command_value_changed(menu, page, edit);
-    }
-    if (input->pressed[KEY_TAB]) {
-        /* TAB cycles the focus through the edit boxes (0x424ed0) */
-        int current = (int)(edit - page->widgets);
-        for (int step = 1; step <= page->widget_count; step++) {
-            MenuWidget *next = &page->widgets[(current + step) % page->widget_count];
-            if (next->type == WIDGET_EDITBOX) {
-                focus_edit(page, next);
-                break;
-            }
+    if ((size_t)edit->cursor < length) memmove(edit->text + edit->cursor, edit->text + edit->cursor + 1, length - (size_t)edit->cursor);
+    while (edit->text[0] == ' ') memmove(edit->text, edit->text + 1, strlen(edit->text));
+    int remaining = (int)strlen(edit->text);
+    if (edit->cursor > remaining) edit->cursor = remaining;
+}
+
+/* Backspace (0x4737b0): the cursor steps back and the character there goes. */
+static void edit_backspace(MenuWidget *edit)
+{
+    if (edit->cursor <= 0) return;
+    edit->cursor--;
+    edit_delete_at_cursor(edit);
+}
+
+/* Insert a typed character at the cursor (0x473890): no space at the
+   start, no more than MaxCharacters, and a character that would make the
+   text wider than the box less 10 pixels is taken out again. */
+static void edit_insert(const MenuSystem *menu, MenuWidget *edit, char c)
+{
+    size_t length = strlen(edit->text);
+    if (edit->cursor == 0 && c == ' ') return;
+    if (edit->max_characters > 0 && (int)length >= edit->max_characters) return;
+    if (length + 1 >= sizeof edit->text) return;
+    memmove(edit->text + edit->cursor + 1, edit->text + edit->cursor, length - (size_t)edit->cursor + 1);
+    edit->text[edit->cursor] = c;
+    edit->cursor++;
+    if (font_string_width(menu->hud->font, menu->hud->font_map, edit->text) > edit->width - 10) edit_backspace(edit);
+}
+
+/* Tab (0x424faf): the focus moves from the first focused edit box to the
+   next one after it, or else to the first unfocused one; the box that gets
+   it has its cursor at the end. */
+static void edit_cycle_focus(MenuPage *page)
+{
+    int current = -1;
+    for (int i = 0; i < page->widget_count && current < 0; i++) {
+        MenuWidget *edit = &page->widgets[i];
+        if (edit->type == WIDGET_EDITBOX && edit->focused) {
+            edit->focused = false;
+            current = i;
         }
     }
+    MenuWidget *next = NULL;
+    for (int i = current + 1; i < page->widget_count && next == NULL; i++) {
+        if (page->widgets[i].type == WIDGET_EDITBOX && !page->widgets[i].focused) next = &page->widgets[i];
+    }
+    for (int i = 0; i < page->widget_count && next == NULL; i++) {
+        if (page->widgets[i].type == WIDGET_EDITBOX && !page->widgets[i].focused) next = &page->widgets[i];
+    }
+    if (next == NULL) return;
+    next->focused = true;
+    next->cursor = (int)strlen(next->text);
+}
+
+/* The keys of the focused edit boxes (0x424ed0 Left, Right, Backspace,
+   Delete; 0x424dd0 the characters) and Tab. Each change runs the box's
+   value-change pass (0x46bfa0). */
+static void key_text(MenuSystem *menu, MenuPage *page, const InputState *input)
+{
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *edit = &page->widgets[i];
+        if (edit->type != WIDGET_EDITBOX || !edit->focused) continue;
+        int length = (int)strlen(edit->text);
+        if (edit->cursor > length) edit->cursor = length;
+        if (input->pressed[KEY_LEFT] && edit->cursor > 0) edit->cursor--;
+        if (input->pressed[KEY_RIGHT] && edit->cursor < length) edit->cursor++;
+        if (input->pressed[KEY_BACKSPACE]) {
+            edit_backspace(edit);
+            menu_command_value_changed(menu, page, edit);
+        }
+        if (input->pressed[KEY_DELETE]) {
+            edit_delete_at_cursor(edit);
+            menu_command_value_changed(menu, page, edit);
+        }
+        for (const char *c = input->text; *c; c++) {
+            if ((unsigned char)*c < 0x20 || (unsigned char)*c > 0x7f || !edit_accepts(edit, *c)) continue;
+            edit_insert(menu, edit, *c);
+            menu_command_value_changed(menu, page, edit);
+        }
+    }
+    if (input->pressed[KEY_TAB] && !special_page_key(menu, page)) edit_cycle_focus(page);
 }
 
 /* CAnimation::DoAnimation (0x475630): advance by the mode at the widget's fps. */
@@ -1230,6 +1307,25 @@ MenuWidget *menu_add_group_box(MenuSystem *menu, MenuPage *page, const char *nam
     box->image[0] = menu_page_image(menu, page, image);
     compute_union(page);
     return box;
+}
+
+MenuWidget *menu_add_edit_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                              MenuColour bar, MenuColour edge, MenuColour font, bool focused)
+{
+    (void)menu;
+    MenuWidget *edit = append_widget(page, WIDGET_EDITBOX, name, x, y, width, height);
+    if (edit == NULL) return NULL;
+    edit->colour[0] = bar;
+    edit->colour[1] = edge;
+    edit->colour[2] = font;
+    edit->focused = focused;
+    compute_union(page);
+    return edit;
+}
+
+void menu_widget_add_command(MenuWidget *widget, const char *line)
+{
+    add_command(widget, line);
 }
 
 void menu_remove_widget(MenuPage *page, const char *name)
@@ -1532,21 +1628,33 @@ static void draw_multistate(Framebuffer *buffer, const MenuWidget *w)
     bevel(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[0]);
 }
 
+/* CEditBox::Draw (0x473950): the box filled with the bar colour and edged
+   with the cursor colour (0x415780), the text in the font colour 5 pixels
+   in, and for the focused box a steady 2-pixel underline in the font
+   colour under the character at the cursor (the space width at the end). */
 static void draw_editbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
     fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
-    /* the focused box is outlined in its cursor colour (JBoxOutLine in the shipped
-       scripts, CEditBox::Draw 0x473b28), the bar colour frames it otherwise */
-    MenuColour frame = w->focused ? w->colour[1] : w->colour[0];
-    bevel(buffer, w->x, w->y, w->width, w->height, frame, frame);
+    bevel(buffer, w->x, w->y, w->width, w->height, w->colour[1], w->colour[1]);
     const Font *font = menu->hud->font;
-    int text_width = font_string_width(font, menu->hud->font_map, w->text);
     int top = w->y + (w->height - font->line_height) / 2;
-    if (w->colour[2] != COLOUR_NONE) hud_draw_text(buffer, menu->hud, w->x + 2, top, w->text, (uint8_t)w->colour[2]);
-    if (w->focused && (menu->now_ms / 250) % 2 == 0) {
-        MenuColour cursor = w->colour[1] != COLOUR_NONE ? w->colour[1] : w->colour[2];
-        if (cursor != COLOUR_NONE) framebuffer_vline(buffer, &SCREEN_CLIP, w->x + 3 + text_width, top, font->line_height, (uint8_t)cursor);
+    if (w->colour[2] == COLOUR_NONE) return;
+    hud_draw_text(buffer, menu->hud, w->x + 5, top, w->text, (uint8_t)w->colour[2]);
+    if (!w->focused) return;
+    int length = (int)strlen(w->text);
+    int cursor = w->cursor < length ? w->cursor : length;
+    char prefix[MENU_STRING_LENGTH];
+    snprintf(prefix, sizeof prefix, "%.*s", cursor, w->text);
+    int cursor_x = w->x + 5 + font_string_width(font, menu->hud->font_map, prefix);
+    int cursor_width = font->space_advance;
+    unsigned char under = (unsigned char)w->text[cursor];
+    if (under != 0 && under != ' ') {
+        const Glyph *glyph = font_glyph(font, menu->hud->font_map, under);
+        if (glyph != NULL) cursor_width = glyph->width + font->spacing;
     }
+    int cursor_y = top + font->line_height - 3;
+    framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y, cursor_width, (uint8_t)w->colour[2]);
+    framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y - 1, cursor_width, (uint8_t)w->colour[2]);
 }
 
 static void draw_valuebar(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)

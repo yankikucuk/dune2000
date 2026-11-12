@@ -31,7 +31,8 @@ typedef struct ScoreStats {
     bool campaign;               /* only campaign games save a high score */
 } ScoreStats;
 
-#define HIGH_SCORE_SLOTS 5
+#define HIGH_SCORE_SLOTS 5       /* the records of hs.dat */
+#define HIGH_SCORE_ROWS 6        /* with the scratch record behind them (0x50eb74) */
 #define HIGH_SCORE_NAME 200
 
 typedef struct HighScore {
@@ -44,7 +45,7 @@ typedef struct HighScore {
 } HighScore;
 
 typedef struct HighScoreTable {
-    HighScore slots[HIGH_SCORE_SLOTS];
+    HighScore slots[HIGH_SCORE_ROWS];
     int new_slot;                /* the row just inserted, -1 none */
 } HighScoreTable;
 
@@ -53,13 +54,14 @@ typedef struct ScoreScreen {
     ScoreStats stats;
     int our_target[3], their_target[3];     /* units, buildings, spice */
     int our_shown[3], their_shown[3];
-    int phase;                   /* 0 units, 1 buildings, 2 spice, 3 done */
-    unsigned pause_until_ms;
-    unsigned last_tick_ms;
+    bool paused;                 /* byte 0x50edf0: two seconds after a phase */
+    unsigned pause_start_ms;     /* dword 0x50edf4 */
+    bool count_done;             /* byte 0x50ede0 */
+    bool finish_requested;       /* byte 0x50ede4: Escape or Tab finishes the count */
+    bool table_built;            /* byte 0x50eddc */
     int our_score, their_score;
     int rank;
     HighScoreTable table;
-    bool saved;
     const UiImage *house_picture;
     const UiImage *our_bar[3], *their_bar[3];
 } ScoreScreen;
@@ -69,6 +71,9 @@ void score_prepare(MenuSystem *menu, const ScoreStats *stats);
 void score_open(MenuSystem *menu, MenuPage *page);
 void score_close(MenuSystem *menu);
 void score_update(MenuSystem *menu, MenuPage *page, const InputState *input);
+/* Escape or Tab on the score page (0x424cb7, 0x424fca): the first one
+   finishes the count and returns true; later ones return false. */
+bool score_finish_count(MenuSystem *menu);
 void score_draw(MenuSystem *menu, MenuPage *page, Framebuffer *buffer);
 
 /* The row order of the practice / multiplayer score table (0x426061..0x4260df):
@@ -84,7 +89,8 @@ int score_rank(int score);
 /* GameSave/hs.dat: 5 records of 220 bytes. */
 bool high_scores_load(const char *path, HighScoreTable *table);
 bool high_scores_save(const char *path, const HighScoreTable *table);
-/* Insert before the first unused or lower-scored record (0x427da0); returns the row or -1. */
+/* Insert before the first unused or lower-scored row of the six (0x427da0);
+   returns the row or -1. */
 int high_scores_insert(HighScoreTable *table, const char *name, int house, int mission, int score, int rank);
 
 #endif

@@ -583,7 +583,43 @@ int main(void)
     frame(&input, 0, 0, false, false);
     input.pressed[KEY_BACKSPACE] = true;
     menu_update(menu, &input, now += 16);
-    EXPECT(strcmp(name->text, "abcd") == 0);
+    EXPECT(strcmp(name->text, "abcd") == 0 && name->cursor == 4);
+
+    /* the cursor (0x473690, 0x4736c0): Left twice, then a character goes in
+       there, Delete takes the one after it, Backspace the one before */
+    for (int i = 0; i < 2; i++) {
+        frame(&input, 0, 0, false, false);
+        input.pressed[KEY_LEFT] = true;
+        menu_update(menu, &input, now += 16);
+    }
+    EXPECT(name->cursor == 2);
+    frame(&input, 0, 0, false, false);
+    snprintf(input.text, sizeof input.text, "X");
+    menu_update(menu, &input, now += 16);
+    EXPECT(strcmp(name->text, "abXcd") == 0 && name->cursor == 3);
+    frame(&input, 0, 0, false, false);
+    input.pressed[KEY_DELETE] = true;
+    menu_update(menu, &input, now += 16);
+    EXPECT(strcmp(name->text, "abXd") == 0 && name->cursor == 3);
+    frame(&input, 0, 0, false, false);
+    input.pressed[KEY_BACKSPACE] = true;
+    menu_update(menu, &input, now += 16);
+    EXPECT(strcmp(name->text, "abd") == 0 && name->cursor == 2);
+    /* deleting the first characters drops the spaces that come to the front (0x47373a) */
+    menu_widget_set_text(name, "a bc");
+    name->cursor = 1;
+    frame(&input, 0, 0, false, false);
+    input.pressed[KEY_BACKSPACE] = true;
+    menu_update(menu, &input, now += 16);
+    EXPECT(strcmp(name->text, "bc") == 0 && name->cursor == 0);
+    for (int i = 0; i < 5; i++) {
+        frame(&input, 0, 0, false, false);
+        input.pressed[KEY_RIGHT] = true;
+        menu_update(menu, &input, now += 16);
+    }
+    EXPECT(name->cursor == 2);
+    menu_widget_set_text(name, "abcd");
+    menu_command_value_changed(menu, two, name);
 
     /* Enter runs the EnterActions button: state MainLoop, a start request,
        QuitMenu closes every page (0x45ba5f -> 0x45b260) */
@@ -651,6 +687,54 @@ int main(void)
     EXPECT(menu->page_count == 1);
     menu_close_all(menu);
     EXPECT(menu_open(menu, "MAINMENU"));
+    menu_take_requests(menu, requests, MENU_REQUESTS);
+
+    /* the campaign score (0x426f90): one point per update and pair, two
+       seconds after a phase, the high score table once the count is over;
+       Escape finishes the count at once the first time (0x424cb7) */
+    ScoreStats counted;
+    memset(&counted, 0, sizeof counted);
+    counted.campaign = true;
+    counted.multiplier = 1.0f;
+    counted.records[0] = (ScoreRecord){.active = true, .units_lost = 1, .buildings_lost = 1, .spice_harvested = 0};
+    counted.records[1] = (ScoreRecord){.active = true, .house = 1, .relation = 1, .units_lost = 49, .buildings_lost = 99,
+                                       .spice_harvested = 0};
+    snprintf(menu->save_directory, sizeof menu->save_directory, "%s", TEST_ROOT);
+    remove(TEST_ROOT "/hs.dat");
+    menu_close_all(menu);
+    menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
+    menu_set_int(menu, "gMissionNumber", 3);
+    score_prepare(menu, &counted);
+    EXPECT(menu_open(menu, "SCORE_SINGLE"));
+    ScoreScreen *screen = menu->score;
+    EXPECT(screen != NULL && screen->our_target[0] == 147 && screen->their_target[0] == 3);
+    frame(&input, 0, 0, false, false);
+    menu_update(menu, &input, now += 16);      /* ends the armed transition, then the first step */
+    EXPECT(screen->our_shown[0] == 1 && screen->their_shown[0] == 1);
+    menu_update(menu, &input, now += 16);
+    EXPECT(screen->our_shown[0] == 2 && screen->their_shown[0] == 2 && screen->our_shown[1] == 0);
+    EXPECT(!screen->table_built && menu_find_widget(menu_top(menu), "high_scores") == NULL);
+    frame(&input, 0, 0, false, false);
+    input.pressed[KEY_ESCAPE] = true;
+    menu_update(menu, &input, now += 16);       /* the flag, and the finish in the same update */
+    EXPECT(screen->our_shown[0] == 147 && screen->our_shown[1] == screen->our_target[1] && menu->page_count == 1);
+    frame(&input, 0, 0, false, false);
+    menu_update(menu, &input, now += 16);       /* the table */
+    EXPECT(screen->table_built && menu_find_widget(menu_top(menu), "high_scores") != NULL);
+    MenuWidget *new_name = menu_find_widget(menu_top(menu), "name0");
+    EXPECT(new_name != NULL && new_name->type == WIDGET_EDITBOX && new_name->focused);
+    EXPECT(screen->table.slots[0].used && screen->table.slots[0].mission == 2 && screen->table.slots[0].score == screen->our_score);
+    /* the name typed into the new row goes to hs.dat when the page closes */
+    frame(&input, 0, 0, false, false);
+    snprintf(input.text, sizeof input.text, "Paul");
+    menu_update(menu, &input, now += 16);
+    frame(&input, 0, 0, false, false);
+    input.pressed[KEY_RETURN] = true;
+    menu_update(menu, &input, now += 16);
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->score == NULL);
+    HighScoreTable saved;
+    EXPECT(high_scores_load(TEST_ROOT "/hs.dat", &saved) && strcmp(saved.slots[0].name, "Paul") == 0);
     menu_take_requests(menu, requests, MENU_REQUESTS);
 
     /* ABORTING leaves a queued navigation alone (+0x28 clear, 0x41dca8);

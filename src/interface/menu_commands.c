@@ -362,7 +362,7 @@ void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget
     case CMD_NO_OTHER_CHARS: widget->edit_flags |= 8; break;
     case CMD_MAX_CHARACTERS:
         widget->max_characters = atoi(a0);
-        if (widget->max_characters <= 0 || widget->max_characters >= MENU_STRING_LENGTH) widget->max_characters = MENU_STRING_LENGTH - 1;
+        if (widget->max_characters < 0 || widget->max_characters >= MENU_STRING_LENGTH) widget->max_characters = MENU_STRING_LENGTH - 1;
         break;
     case CMD_NO_HIGHLIGHT: widget->no_highlight = true; break;
     case CMD_ENTER_ACTIONS: widget->enter_actions = true; break;
@@ -582,7 +582,10 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
     case CMD_COPY_TO_EDIT_BOX_ALL: {
         MenuWidget *edit = menu_find_widget(page, a0);
         if (edit == NULL || widget->type != WIDGET_LISTBOX) return true;
-        if (widget->selected > 0) snprintf(edit->text, sizeof edit->text, "%s", widget->entries[widget->selected - 1]);
+        if (widget->selected > 0) {
+            snprintf(edit->text, sizeof edit->text, "%s", widget->entries[widget->selected - 1]);
+            edit->cursor = (int)strlen(edit->text);
+        }
         return true;
     }
     case CMD_DELETE_GAME: {
