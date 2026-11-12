@@ -61,17 +61,17 @@ bool game_clock_should_tick(GameClock *clock)
     if (clock->cursor >= 100) {
         clock->cursor = 0;
     }
-    /* 0x431826: no more ticks this second once the target is reached */
-    if (tick && clock->ticks_this_second >= clock->target_ticks_per_second) tick = false;
-    if (tick) {
-        clock->ticks_this_second++;
+    if (!tick || clock->ticks_this_second >= clock->target_ticks_per_second) {
+        return false;
     }
-    return tick;
+    clock->ticks_this_second++;
+    return true;
 }
 
 void game_clock_second_elapsed(GameClock *clock, int frames_drawn)
 {
     clock->frames_per_second = frames_drawn > 0 ? frames_drawn : 1;
+    clock->measured_ticks_per_second = clock->ticks_this_second;
     clock->ticks_this_second = 0;
     game_clock_rebuild_schedule(clock);
 }

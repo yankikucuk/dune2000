@@ -14,8 +14,9 @@ typedef struct GameClock {
     int latency_slowdown;       /* ticks subtracted from the rate by the network code */
     uint8_t schedule[100];      /* 1 = run a tick on this frame of the second */
     int cursor;
-    int ticks_this_second;
-    int target_ticks_per_second;
+    int ticks_this_second;      /* word 0x6b239c: ticks run in the current second */
+    int measured_ticks_per_second;  /* MTPS word 0x6b2398: ticks run in the last second */
+    int target_ticks_per_second;    /* 0x6b23d0: also the cap on the ticks of one second */
 } GameClock;
 
 void game_clock_init(GameClock *clock);
@@ -25,12 +26,13 @@ void game_clock_init(GameClock *clock);
 void game_clock_rebuild_schedule(GameClock *clock);
 
 /* Called once per frame; returns true when a model tick must run: the
-   schedule says so (0x443aa0) and the ticks of this second have not yet
-   reached the target (0x431826). */
+   frame is marked in the schedule (0x443aa0) and fewer ticks than the
+   target ran this second (0x431826). */
 bool game_clock_should_tick(GameClock *clock);
 
 /* Called once per second by the platform timer: stores the measured frame
-   rate, resets the counters and rebuilds the schedule. */
+   rate and tick rate (0x49ff81), resets the counters and rebuilds the
+   schedule. */
 void game_clock_second_elapsed(GameClock *clock, int frames_drawn);
 
 /* Ticks per second allowed by the PCT option (spec 6.2). */
