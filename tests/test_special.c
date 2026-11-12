@@ -363,6 +363,68 @@ static void test_death_hand(void)
     free(data);
 }
 
+static bool launch_announced(World *world)
+{
+    bool announced = false;
+    for (GameMessage m = world_next_message(world); m != MESSAGE_NONE; m = world_next_message(world)) {
+        announced = announced || m == MESSAGE_DEATH_LAUNCHED;
+    }
+    return announced;
+}
+
+static void send_death_hand(World *world, Side *side, int x, int y)
+{
+    side->unit_queue[0].type = MISSILE;
+    side->unit_queue[0].progress = PROGRESS_COMPLETE;
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SPECIAL_WEAPON;
+    order.side = (uint8_t)side->index;
+    order.count = 1;
+    order.list[0] = KIND_DEATH_HAND;
+    order.building_x = (uint16_t)x;
+    order.building_y = (uint16_t)y;
+    order_execute(world, &order);
+}
+
+/* Death Hand target and palace (0x440506 .. 0x440584, 0x486ae0): each axis
+   is target - rand % (2a) + a, x drawn first; the missile leaves only from
+   the kind-17 primary palace, and without it nothing is launched or
+   announced, though the item is spent and the rand values are drawn. */
+static void test_death_hand_target_and_palace(void)
+{
+    GameData *data = make_data();
+    data->vars.death_hand_accuracy = 3;
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t palace = building_spawn(world, 0, PALACE, 2, 2, true, false, true);
+    EXPECT(palace != NO_OBJECT);
+    launch_announced(world);
+    Rng model = world->rng;
+    int expected_x = 20 - rng_next(&model) % 6 + 3;
+    int expected_y = 20 - rng_next(&model) % 6 + 3;
+    send_death_hand(world, side, 20, 20);
+    EXPECT(side->lists[OBJECT_UNIT].count == 1 && launch_announced(world));
+    const Unit *missile = &side_object(side, side_first(side, OBJECT_UNIT))->as.unit;
+    EXPECT(missile->destination_x == expected_x && missile->destination_y == expected_y);
+    EXPECT(side_object(side, palace)->as.building.flags & BUILDING_ONE_SHOT_ACTIVITY);
+    free(world);
+    /* only a kind-18 palace: no missile, no announcement */
+    data->templates.buildings[PALACE].kind = BUILDING_KIND_PALACE_B;
+    world = make_world(data, 32);
+    side = &world->sides[0];
+    EXPECT(building_spawn(world, 0, PALACE, 2, 2, true, false, true) != NO_OBJECT);
+    launch_announced(world);
+    model = world->rng;
+    rng_next(&model);
+    rng_next(&model);
+    send_death_hand(world, side, 20, 20);
+    EXPECT(side->unit_queue[0].type == -1 && side->lists[OBJECT_UNIT].count == 0 && !launch_announced(world));
+    EXPECT(world->rng.seed == model.seed);
+    free(world);
+    free(data);
+}
+
 /* Sends order 48 for the Fremen with a ready Fremen item in queue slot 0. */
 static void call_fremen(World *world, Side *side)
 {
@@ -481,5 +543,6 @@ int main(void)
     test_fremen_call(0);
     test_fremen_call_slots_and_blocked_exit();
     test_factory_lookup_by_type_id();
+    test_death_hand_target_and_palace();
     return 0;
 }

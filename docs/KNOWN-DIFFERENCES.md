@@ -102,24 +102,17 @@ or a port-only behaviour; the owner decides whether it stays),
   destroyed during its sell animation, after the sale already let its
   survivors out (`0x483c61`), gets a second batch. The port does the same
   (`src/core/building.c`, `state_dying`).
-- **open — Death Hand launch details.** Found while checking order 48,
-  not changed: (a) the target is `order − rand % (2 × accuracy) +
-  accuracy` per axis (`0x440506..0x44055a`), the port adds `rand % (2 ×
-  accuracy) − accuracy`; (b) `0x486ae0` launches only from the primary
-  palace of kind 17 (slot `0x260aa`, `0x486afc`) and does nothing at all
-  without one, no unit and no "Death Hand launched" (`0x486b0b`), while
-  the port also tries kinds 18 and 19 and, with no palace, launches from
-  the target tile and always announces (`src/core/orders.c`,
-  `launch_death_hand`).
 - **awaiting decision — Death Hand with accuracy 0 (original defect, not
   reproduced).** With `DeathHandAccuracy` 0 the original divides by zero
-  (`div` at `0x440522`); the port skips the offset. The shipped value is
-  not 0.
+  (`div` at `0x440522`) and the game crashes; a crash cannot be kept as
+  original, so the port leaves the target unchanged
+  (`src/core/orders.c`, `death_hand_target`). The shipped value is 3.
 - **awaiting decision — unit added outside the map (original defect, not
   reproduced).** `ModelAddUnit` only warns ("Unit added at %d %d, outside
   map area", `0x43d336`) and goes on, reading and writing a cell outside
-  the map; the port refuses a ground unit off the map
-  (`src/core/unit.c`, `unit_spawn`).
+  the map array; out-of-bounds memory cannot be kept as original, so the
+  port refuses a ground unit off the map (`src/core/unit.c`,
+  `unit_spawn`).
 
 ## Units and transport
 
