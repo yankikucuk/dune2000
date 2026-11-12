@@ -374,25 +374,27 @@ static void test_drawing(void)
     EXPECT(assets->grey_remap[YARD_VALUE] == GREY_VALUE && assets->grey_remap[BARRACKS_VALUE] == GREY_VALUE);
     Framebuffer *buffer = calloc(1, sizeof *buffer);
     framebuffer_set_palette(buffer, &data->palette);
+    HudRadarPicture *radar_picture = calloc(1, sizeof *radar_picture);    /* the radar area carried between frames */
 
     /* both types can be upgraded: colour; the empty slots: the blank icon */
-    hud_draw_sidebar(buffer, interface, world, data, assets);
+    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
     EXPECT(slot_pixel(buffer, 0) == YARD_VALUE && slot_pixel(buffer, 1) == BARRACKS_VALUE);
     for (int slot = 2; slot < STARPORT_OFFERS; slot++) EXPECT(slot_pixel(buffer, slot) == BLANK_VALUE);
     /* the yard's next level out of the tech level: its greyscale copy */
     side->tech_level = 5;
-    hud_draw_sidebar(buffer, interface, world, data, assets);
+    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
     EXPECT(slot_pixel(buffer, 0) == GREY_VALUE && slot_pixel(buffer, 1) == BARRACKS_VALUE);
     side->tech_level = 9;
     /* while an upgrade runs every other slot is grey, upgradable or not (0x40f2e6) */
     EXPECT(production_pick_upgrade(world, side, TYPE_YARD));
-    hud_draw_sidebar(buffer, interface, world, data, assets);
+    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
     EXPECT(slot_pixel(buffer, 1) == GREY_VALUE);
     EXPECT(slot_pixel(buffer, 0) == GREY_VALUE);    /* the clock at 0: all grey */
     /* without a barracks its slot is blank (0x40f1d5) */
     side->buildings_of_type[TYPE_BARRACKS] = 0;
-    hud_draw_sidebar(buffer, interface, world, data, assets);
+    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
     EXPECT(slot_pixel(buffer, 1) == BLANK_VALUE);
+    free(radar_picture);
     free(buffer);
     free(assets);
     free(interface);

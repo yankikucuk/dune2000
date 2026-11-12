@@ -67,6 +67,7 @@ static void test_round_trip(void)
     before->drag_y = 50;                           /* 0x50efc4 */
     before->dragging = true;                       /* 0x50efc8 */
     before->radar_fade_next = 37;                  /* 0x50efec: not kept */
+    for (int b = 0; b < UI_BUTTON_COUNT; b++) before->button_state[b] = (uint8_t)(b % 3);    /* 0x50ee4c + 0x18 * b */
 
     SaveHeader header;
     memset(&header, 0, sizeof header);
@@ -87,6 +88,7 @@ static void test_round_trip(void)
     EXPECT(after->building_scroll == 3 && after->unit_scroll == 2);
     EXPECT(after->building_scroll_drawn == 4 && after->unit_scroll_drawn == 1);
     EXPECT(after->drag_x == 40 && after->drag_y == 50);
+    for (int b = 0; b < UI_BUTTON_COUNT; b++) EXPECT(after->button_state[b] == (uint8_t)(b % 3));    /* 0x429bcc */
     EXPECT(after->radar_fade_next == 1 && after->radar_fade_step == -1);    /* 0x429bc2 */
 
     /* a save of the previous version is neither listed nor loaded */

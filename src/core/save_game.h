@@ -9,8 +9,9 @@
 #include <stdbool.h>
 
 /* 2: 16-bit route budget and wait of units.
-   3: the interface block 0x50efa0..0x50eff3 (SavedInterface). */
-#define SAVE_GAME_VERSION 3
+   3: the interface block 0x50efa0..0x50eff3 (SavedInterface).
+   4: the sidebar button states (0x429789 / 0x429bcc). */
+#define SAVE_GAME_VERSION 4
 
 /* The port's counterparts of the interface block 0x50efa0..0x50eff3, the
    0x54 bytes the original writes after the side records (0x42977c) and
@@ -36,6 +37,11 @@ typedef struct SavedInterface {
     uint8_t placement_valid;                          /* 0x50efad: the placement cursor is on a legal cell */
     uint8_t dragging;                                 /* 0x50efc8: a selection box is being dragged */
     uint8_t unused;                                   /* keeps the size a multiple of four */
+    /* the state byte of each of the 15 sidebar buttons (0x50ee4c + 0x18 * i),
+       written one by one after the block (0x429789..0x4297a5) and read back
+       the same way (0x429bcc..0x429be8) */
+    uint8_t button_state[15];
+    uint8_t unused_tail;                              /* keeps the size a multiple of four */
 } SavedInterface;
 
 typedef struct SaveHeader {

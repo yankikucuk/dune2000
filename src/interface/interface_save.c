@@ -1,5 +1,10 @@
 #include "interface/interface_save.h"
 
+#include <string.h>
+
+_Static_assert(sizeof(((SavedInterface *)0)->button_state) == UI_BUTTON_COUNT,
+               "one saved state byte per sidebar button");
+
 void interface_save_state(const Interface *interface, SaveHeader *header)
 {
     header->scroll_x = interface->view.scroll_x;
@@ -18,6 +23,8 @@ void interface_save_state(const Interface *interface, SaveHeader *header)
     saved->drag_y = interface->drag_y;                                /* 0x50efc4 */
     saved->dragging = interface->dragging;                            /* 0x50efc8 */
     saved->unused = 0;
+    memcpy(saved->button_state, interface->button_state, sizeof saved->button_state);    /* 0x429789 */
+    saved->unused_tail = 0;
 }
 
 void interface_restore_state(Interface *interface, const SaveHeader *header)
@@ -37,6 +44,7 @@ void interface_restore_state(Interface *interface, const SaveHeader *header)
     interface->drag_x = saved->drag_x;
     interface->drag_y = saved->drag_y;
     interface->dragging = saved->dragging != 0;
+    memcpy(interface->button_state, saved->button_state, sizeof interface->button_state);    /* 0x429bcc */
     interface->radar_fade_next = 1;    /* 0x429bc2 */
     interface->radar_fade_step = -1;   /* nothing drawn yet this frame */
 }

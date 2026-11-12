@@ -44,10 +44,6 @@ or a port-only behaviour; the owner decides whether it stays),
   back to the build page and orders (with S_PORTORDER) only when units
   are picked; CANCEL (`0x42c5b6`) says S_CANCELLED only when units are
   picked. The port's ORDER stays on the page and CANCEL always speaks.
-- **open — the sidebar state in saved games.** The original's save holds
-  the button states (`0x429789`) and the page variables (`0x50efa0`, 0x54
-  bytes); the port's save holds the world only, so a loaded game starts
-  on the build page with the tabs of the next tab update.
 - **awaiting decision — the upgrade page's blink counter restarts with
   each mission (port only).** `0x50b7cc` is a global that keeps its
   phase across missions; the port keeps it in the interface, which each
