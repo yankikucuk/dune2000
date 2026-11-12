@@ -669,6 +669,56 @@ static void pop_until(MenuSystem *menu, const char *name)
     while (menu->page_count > 0 && strcmp(menu_top(menu)->name, name) != 0) menu_close_top(menu);
 }
 
+/* The pages QuitAndJumpToMenu stacks under (and instead of) its target
+   (0x45bf22..0x45c1f0). Every page is closed first (0x45b260). Then:
+   - ABORT_MP_GAME: MAINMENU, and in a skirmish MULTIPLAYERTYPE and SCORE;
+   - SCORE: MAINMENU; a campaign adds GLOBE (or LOADMISSION without the
+     campaign selection) for missions up to 9, CREDITS after the last, and
+     shows SCORE_SINGLE on top; any other game type shows SCORE;
+   - LOADMISSION: MAINMENU; a campaign adds GLOBE / LOADMISSION up to
+     mission 9 (nothing after it), a skirmish adds SCORE. The original
+     copies SCORE_SINGLE into the target here as well but jumps past the
+     open (0x45c19b), so no score page follows a lost campaign mission;
+   - HOUSESELECTION: MAINMENU, then the target;
+   - anything else: the target alone. */
+static void quit_and_jump(MenuSystem *menu, const char *target)
+{
+    bool was_over_game = menu->over_game;
+    menu_close_all(menu);
+    menu->over_game = false;
+    if (was_over_game) menu_request(menu, MENU_REQUEST_ABORT, NULL, 0);
+    int game_type = menu_get_int(menu, "gGameType");
+    bool campaign = game_type == GAME_TYPE_CAMPAIGN;
+    bool campaign_continues = menu_get_int(menu, "gMissionNumber") <= 9;
+    const char *campaign_page = menu_get_int(menu, "gUseCampaignSelection") ? "GLOBE" : "LOADMISSION";
+    if (strcmp(target, "ABORT_MP_GAME") == 0) {
+        menu_open(menu, "MAINMENU");
+        if (game_type == GAME_TYPE_SKIRMISH) {
+            menu_open(menu, "MULTIPLAYERTYPE");
+            menu_open(menu, "SCORE");
+        }
+    } else if (strcmp(target, "SCORE") == 0) {
+        menu_open(menu, "MAINMENU");
+        if (campaign) {
+            menu_open(menu, campaign_continues ? campaign_page : "CREDITS");
+            menu_open(menu, "SCORE_SINGLE");
+        } else {
+            menu_open(menu, "SCORE");
+        }
+    } else if (strcmp(target, "LOADMISSION") == 0) {
+        menu_open(menu, "MAINMENU");
+        if (campaign && campaign_continues) {
+            menu_open(menu, campaign_page);
+            if (strcmp(campaign_page, "GLOBE") == 0) menu->mission_failed = false;    /* 0x45c157 */
+        } else if (game_type == GAME_TYPE_SKIRMISH) {
+            menu_open(menu, "SCORE");
+        }
+    } else {
+        if (strcmp(target, "HOUSESELECTION") == 0) menu_open(menu, "MAINMENU");
+        menu_open(menu, target);
+    }
+}
+
 /* 0x45ba20: the deferred navigation of the update loop. */
 static void process_navigation(MenuSystem *menu)
 {
@@ -680,6 +730,9 @@ static void process_navigation(MenuSystem *menu)
     snprintf(target2, sizeof target2, "%s", menu->pending_target2);
     switch (kind) {
     case NAV_QUIT:
+        /* QuitMenu (0x45ba5f) closes every page (0x45b260) */
+        menu_close_all(menu);
+        break;
     case NAV_REMOVE:
         menu_close_top(menu);
         break;
@@ -700,27 +753,9 @@ static void process_navigation(MenuSystem *menu)
     case NAV_JUMP:
         if (!menu_is_open(menu, "ERROR_MESSAGE")) menu_open(menu, redirect_jump(menu, target));
         break;
-    case NAV_QUIT_AND_JUMP: {
-        /* close everything, put the main menu underneath, then the target with its redirections */
-        bool was_over_game = menu->over_game;
-        menu_close_all(menu);
-        menu->over_game = false;
-        if (was_over_game) menu_request(menu, MENU_REQUEST_ABORT, NULL, 0);
-        menu_open(menu, "MAINMENU");
-        const char *next = target;
-        if (strcmp(target, "ABORT_MP_GAME") == 0) {
-            next = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH ? "SKIRMISH" : NULL;
-        } else if (strcmp(target, "SCORE") == 0) {
-            if (menu_get_int(menu, "gMissionNumber") > 9) next = "CREDITS";
-            else next = menu_get_int(menu, "gUseCampaignSelection") ? "GLOBE" : "LOADMISSION";
-        } else if (strcmp(target, "LOADMISSION") == 0) {
-            next = menu_get_int(menu, "gUseCampaignSelection") ? "GLOBE" : "LOADMISSION";
-        } else if (strcmp(target, "MAINMENU") == 0) {
-            next = NULL;
-        }
-        if (next != NULL) menu_open(menu, next);
+    case NAV_QUIT_AND_JUMP:
+        quit_and_jump(menu, target);
         break;
-    }
     case NAV_BACK_TO:
         pop_until(menu, target);
         break;
@@ -731,6 +766,12 @@ static void process_navigation(MenuSystem *menu)
     default:
         break;
     }
+    /* 0x45bb3e, 0x45bde2, 0x45c1f5, 0x45c355: a jump to a film page (MVE_*)
+       switches the menus' input off until the film ends (0x475cc4) */
+    const char *opened = kind == NAV_BACK_TO_AND_JUMP ? target2 : target;
+    bool jumped = kind == NAV_BACK_AND_JUMP || kind == NAV_GO_BACK_AND_JUMP || kind == NAV_JUMP ||
+                  kind == NAV_QUIT_AND_JUMP || kind == NAV_BACK_TO_AND_JUMP;
+    if (jumped && strncmp(opened, "MVE_", 4) == 0) menu_set_input_enabled(menu, false);
     if (menu->page_count == 0) {
         /* the last page closed (0x45b470): quit the program, or resume the game underneath */
         if (menu->over_game) {
@@ -908,12 +949,10 @@ static void mouse_down(MenuSystem *menu, MenuPage *page, int x, int y)
 
 static void mouse_up(MenuSystem *menu, MenuPage *page, int x, int y)
 {
-    bool handled = false;
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
         if (!widget->pressed) continue;
         widget->pressed = false;
-        handled = true;
         if ((widget->type == WIDGET_BUTTON || widget->type == WIDGET_TOGGLE) && inside(widget, x, y)) {
             menu_request(menu, MENU_REQUEST_SAMPLE, "BUTTON", 0);
             menu_execute(menu, page, widget, false);
@@ -921,8 +960,20 @@ static void mouse_up(MenuSystem *menu, MenuPage *page, int x, int y)
         }
         if (widget->type == WIDGET_VALUEBAR) menu_execute(menu, page, widget, false);
     }
-    bool outside = x < page->left || x >= page->right || y < page->top || y >= page->bottom;
-    if (!handled && outside && menu->pending == NAV_NONE) menu_navigate(menu, NAV_QUIT, NULL, NULL, 0);
+}
+
+static bool outside_page(const MenuPage *page, int x, int y)
+{
+    return x < page->left || x >= page->right || y < page->top || y >= page->bottom;
+}
+
+/* The in-game pages close when a click starts and ends outside their
+   rectangle (0x45a4f0 marks the press, 0x45a370 queues QuitMenu, which
+   closes every page and so resumes the game). */
+static bool closes_on_outside_click(const MenuPage *page)
+{
+    return strcmp(page->name, "INGAME") == 0 || strcmp(page->name, "INGAME_MP") == 0 ||
+           strcmp(page->name, "INGAME_SKIRMISH") == 0 || strcmp(page->name, "ABORT_VM") == 0;
 }
 
 static void key_escape(MenuSystem *menu, MenuPage *page)
@@ -1076,6 +1127,7 @@ void menu_movie_finished(MenuSystem *menu)
 {
     MenuPage *page = menu_top(menu);
     if (page == NULL) return;
+    menu_set_input_enabled(menu, true);    /* 0x475cc4: the film is over, the menus take input again */
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
         if (widget->type == WIDGET_MOVIE && !widget->finished) {
@@ -1135,11 +1187,19 @@ MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *nam
    follows the widgets' (0x41fbf6). */
 static void mouse_events(MenuSystem *menu, MenuPage *page, const InputState *input)
 {
+    if (input->left_pressed) menu->pressed_outside = false;
     if (input->left_pressed && menu_input_allowed(menu)) {
         mouse_down(menu, page, input->mouse_x, input->mouse_y);
+        if (outside_page(page, input->mouse_x, input->mouse_y)) menu->pressed_outside = true;
         if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) globe_mouse_down(menu, input->mouse_x, input->mouse_y);
     }
-    if (input->left_released && menu_input_allowed(menu)) mouse_up(menu, page, input->mouse_x, input->mouse_y);
+    if (input->left_released && menu_input_allowed(menu)) {
+        mouse_up(menu, page, input->mouse_x, input->mouse_y);
+        if (menu->pressed_outside && closes_on_outside_click(page) && outside_page(page, input->mouse_x, input->mouse_y) &&
+            menu->pending == NAV_NONE) {
+            menu_navigate(menu, NAV_QUIT, NULL, NULL, 0);
+        }
+    }
 }
 
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)

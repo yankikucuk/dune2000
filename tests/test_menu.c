@@ -56,6 +56,21 @@ static void write_file(const char *path, const char *text)
     fclose(stream);
 }
 
+/* Run QuitAndJumpToMenu `target` and expect the stack bottom-up (NULL ends it). */
+static void quit_and_jump_expect(MenuSystem *menu, const char *target, unsigned *now, const char *first,
+                                 const char *second, const char *third)
+{
+    InputState input;
+    memset(&input, 0, sizeof input);
+    menu_navigate(menu, NAV_QUIT_AND_JUMP, target, NULL, 0);
+    menu_update(menu, &input, *now += 16);
+    const char *expected[3] = {first, second, third};
+    int count = 0;
+    while (count < 3 && expected[count] != NULL) count++;
+    EXPECT(menu->page_count == count);
+    for (int i = 0; i < count && i < menu->page_count; i++) EXPECT(strcmp(menu->pages[i]->name, expected[i]) == 0);
+}
+
 static const char *const PAGE_ONE =
     "BACKGROUND NONE\n"
     "END_BACKGROUND\n"
@@ -492,8 +507,10 @@ int main(void)
     }
     static const char *const texts[][2] = {{"TitleOne", "Page One"}, {"Go", "Go"}, {"Cancel", "Cancel"}, {"Ok", "Ok"}, {"NoText", ""}};
     build_strings(&data.text, texts, 5);
-    static const char *const menus[][2] = {{"ONE", "One.uid"}, {"TWO", "TWO.uid"}, {"MAINMENU", "One.uid"}};
-    build_menus(&data.menus, menus, 3);
+    static const char *const menus[][2] = {{"ONE", "One.uid"}, {"TWO", "TWO.uid"}, {"MAINMENU", "One.uid"},
+                                           {"INGAME", "One.uid"}, {"LOADMISSION", "One.uid"}, {"CREDITS", "One.uid"},
+                                           {"SCORE_SINGLE", "TWO.uid"}, {"HOUSESELECTION", "TWO.uid"}};
+    build_menus(&data.menus, menus, 8);
     build_colours(&data.colours);
 
     static Font font;
@@ -553,21 +570,26 @@ int main(void)
     menu_update(menu, &input, now += 16);
     EXPECT(strcmp(name->text, "abcd") == 0);
 
-    /* Enter runs the EnterActions button: state MainLoop, a start request, the page closes */
+    /* Enter runs the EnterActions button: state MainLoop, a start request,
+       QuitMenu closes every page (0x45ba5f -> 0x45b260) */
     frame(&input, 0, 0, false, false);
     input.pressed[KEY_RETURN] = true;
     menu_update(menu, &input, now += 16);
     frame(&input, 0, 0, false, false);
     menu_update(menu, &input, now += 16);
     EXPECT(menu_get_int(menu, "gGameState") == GAME_STATE_MAIN_LOOP);
-    EXPECT(menu->page_count == 1 && strcmp(menu_top(menu)->name, "ONE") == 0);
+    EXPECT(menu->page_count == 0);
     MenuRequest requests[MENU_REQUESTS];
     int count = menu_take_requests(menu, requests, MENU_REQUESTS);
-    bool start_seen = false;
-    for (int i = 0; i < count; i++) start_seen |= requests[i].type == MENU_REQUEST_START_MISSION;
-    EXPECT(start_seen);
+    bool start_seen = false, quit_seen = false;
+    for (int i = 0; i < count; i++) {
+        start_seen |= requests[i].type == MENU_REQUEST_START_MISSION;
+        quit_seen |= requests[i].type == MENU_REQUEST_QUIT;
+    }
+    EXPECT(start_seen && !quit_seen);
 
     /* ESC runs the first BackMenu button; the last page closing raises a quit request */
+    EXPECT(menu_open(menu, "ONE"));
     menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
     frame(&input, 0, 0, false, false);
     input.pressed[KEY_ESCAPE] = true;
@@ -578,14 +600,42 @@ int main(void)
     count = menu_take_requests(menu, requests, MENU_REQUESTS);
     EXPECT(count == 1 && requests[0].type == MENU_REQUEST_QUIT);
 
-    /* QuitAndJumpToMenu puts the main menu underneath; a release outside a small page closes it */
+    /* QuitAndJumpToMenu (0x45bf22): an ordinary target opens alone */
     EXPECT(menu_open(menu, "TWO"));
     menu_navigate(menu, NAV_QUIT_AND_JUMP, "ONE", NULL, 0);
     frame(&input, 0, 0, false, false);
     menu_update(menu, &input, now += 16);
-    EXPECT(menu->page_count == 2 && strcmp(menu->pages[0]->name, "MAINMENU") == 0 && strcmp(menu->pages[1]->name, "ONE") == 0);
+    EXPECT(menu->page_count == 1 && strcmp(menu->pages[0]->name, "ONE") == 0);
+    /* HOUSESELECTION gets the main menu underneath */
+    quit_and_jump_expect(menu, "HOUSESELECTION", &now, "MAINMENU", "HOUSESELECTION", NULL);
+    /* the campaign score: the next mission's page under SCORE_SINGLE, the credits after mission 9 */
+    menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
+    menu_set_int(menu, "gUseCampaignSelection", 0);
+    menu_set_int(menu, "gMissionNumber", 4);
+    quit_and_jump_expect(menu, "SCORE", &now, "MAINMENU", "LOADMISSION", "SCORE_SINGLE");
+    menu_set_int(menu, "gMissionNumber", 10);
+    quit_and_jump_expect(menu, "SCORE", &now, "MAINMENU", "CREDITS", "SCORE_SINGLE");
+    /* LOADMISSION after a lost mission: no score page (0x45c19b jumps past the open) */
+    menu_set_int(menu, "gMissionNumber", 4);
+    quit_and_jump_expect(menu, "LOADMISSION", &now, "MAINMENU", "LOADMISSION", NULL);
+    menu_set_int(menu, "gMissionNumber", 10);
+    quit_and_jump_expect(menu, "LOADMISSION", &now, "MAINMENU", NULL, NULL);
+    menu_take_requests(menu, requests, MENU_REQUESTS);
+
+    /* an in-game page closes on a click that starts and ends outside it (0x45a370) */
+    menu_close_all(menu);
+    menu->over_game = true;
+    EXPECT(menu_open(menu, "INGAME"));
     click(menu, 500, 350, &now);
-    EXPECT(menu->page_count == 1 && strcmp(menu_top(menu)->name, "MAINMENU") == 0);
+    EXPECT(menu->page_count == 0 && !menu->over_game);
+    count = menu_take_requests(menu, requests, MENU_REQUESTS);
+    EXPECT(count >= 1 && requests[count - 1].type == MENU_REQUEST_RESUME);
+    /* other pages stay */
+    EXPECT(menu_open(menu, "ONE"));
+    click(menu, 500, 350, &now);
+    EXPECT(menu->page_count == 1);
+    menu_close_all(menu);
+    EXPECT(menu_open(menu, "MAINMENU"));
     menu_take_requests(menu, requests, MENU_REQUESTS);
 
     /* ---- drawing runs without a background ---- */
@@ -600,8 +650,10 @@ int main(void)
     ScoreStats stats;
     memset(&stats, 0, sizeof stats);
     stats.local_side = 0;
-    stats.records[0] = (ScoreRecord){true, 0, 0, 10, 2, 3000, 40, 8};
-    stats.records[1] = (ScoreRecord){true, 1, 1, 40, 8, 1000, 10, 2};
+    stats.records[0] = (ScoreRecord){.active = true, .house = 0, .relation = 0, .units_lost = 10, .buildings_lost = 2,
+                                     .spice_harvested = 3000, .units_destroyed = 40, .buildings_destroyed = 8};
+    stats.records[1] = (ScoreRecord){.active = true, .house = 1, .relation = 1, .units_lost = 40, .buildings_lost = 8,
+                                     .spice_harvested = 1000, .units_destroyed = 10, .buildings_destroyed = 2};
     stats.multiplier = 1.5f;
     int our[3], their[3], our_score, their_score;
     score_targets(&stats, our, their);

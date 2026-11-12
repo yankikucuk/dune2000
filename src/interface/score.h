@@ -14,6 +14,7 @@
 typedef struct ScoreRecord {
     bool active;
     uint8_t house;
+    uint8_t colour;              /* the side's colour (0x510140) */
     uint8_t relation;            /* diplomacy with the player: 0 allied / self, else enemy */
     int32_t units_lost, buildings_lost, spice_harvested, units_destroyed, buildings_destroyed;
 } ScoreRecord;

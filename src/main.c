@@ -512,6 +512,8 @@ static bool load_session(Session *session)
     if (!menu_init(&session->menu, &session->data, options->data_directory, &session->hud)) return false;
     if (!options->menu_mode) menu_set_game_palette(&session->menu, &session->game_palette);
     menu_set_int(&session->menu, "gGameBitsPerPixel", options->depth != 0 ? options->depth : 16);
+    /* a map given on the command line is a skirmish (gGameType 1) */
+    if (!options->menu_mode && !session->house) menu_set_int(&session->menu, "gGameType", GAME_TYPE_SKIRMISH);
     char base[1024];
     platform_base_path(base, sizeof base);
     if (strstr(base, ".app/") != NULL) {
@@ -905,10 +907,11 @@ static bool start_from_menu(Session *session, const MenuRequest *request)
     return true;
 }
 
-/* The mission ended and the player pressed Enter: gather the statistics and open the score page. */
-static void finish_mission(Session *session)
+/* The statistics of the finished mission for the next score page (gathered
+   by 0x426d80 when the page opens in the original; the world is gone then
+   in the port, so they are taken here). */
+static void prepare_score(Session *session)
 {
-    MenuSystem *menu = &session->menu;
     const World *world = &session->world;
     ScoreStats stats;
     memset(&stats, 0, sizeof stats);
@@ -923,6 +926,7 @@ static void finish_mission(Session *session)
         ScoreRecord *record = &stats.records[s];
         record->active = side->active;
         record->house = side->house;
+        record->colour = side->colour;
         record->relation = world->diplomacy[world->local_side][s];
         record->units_lost = side->units_lost;
         record->buildings_lost = side->buildings_lost;
@@ -930,15 +934,51 @@ static void finish_mission(Session *session)
         record->units_destroyed = side->enemy_units_destroyed;
         record->buildings_destroyed = side->enemy_buildings_destroyed;
     }
-    score_prepare(menu, &stats);
+    score_prepare(&session->menu, &stats);
+}
+
+/* The wait after the mission's end is over (GameLoop 0x431b37..0x431e2b):
+   - a campaign win advances gMissionNumber and shows the score; the win of
+     mission 9 sets it to 10 and plays the house's end film first
+     (MVE_<HOUSE>_END, whose page jumps to SCORE);
+   - a campaign loss sets byte 0x510410 and plays the lose film (MVE_LOSE,
+     whose page jumps to LOADMISSION: back to the globe, no score);
+   - a skirmish win shows the score; a skirmish loss asks REPLAY_MISSION
+     over the stopped game (Yes restarts, No goes to the score).
+   The navigation runs through QuitAndJumpToMenu (0xe1), which stacks the
+   pages under the target. */
+static void finish_mission(Session *session)
+{
+    MenuSystem *menu = &session->menu;
+    const World *world = &session->world;
+    bool campaign = session->house != 0;
+    prepare_score(session);
+    if (!campaign && world->lost) {
+        /* 0x431ded: only when REPLAY_MISSION is not already the top page */
+        MenuPage *top = menu_top(menu);
+        if (top != NULL && strcmp(top->name, "REPLAY_MISSION") == 0) return;
+        menu_close_all(menu);              /* 0x459dd0: close every page, open the question */
+        menu->over_game = true;
+        menu_open(menu, "REPLAY_MISSION");
+        return;
+    }
     session->in_game = false;
-    menu->last_mission_lost = world->lost;
-    if (session->house && world->won) menu_set_int(menu, "gMissionNumber", session->mission_number + 1);
-    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
     menu_close_all(menu);
     menu->over_game = false;
-    menu_open(menu, "MAINMENU");
-    menu_open(menu, session->house ? "SCORE_SINGLE" : "SCORE");
+    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+    if (campaign && world->lost) {
+        menu->mission_failed = true;       /* 0x431c31 */
+        menu_navigate(menu, NAV_QUIT_AND_JUMP, "MVE_LOSE", NULL, 0);
+        return;
+    }
+    if (campaign && session->mission_number == LAST_MISSION) {
+        static const char *const END_FILMS[3] = {"MVE_ATREIDES_END", "MVE_HARKONNEN_END", "MVE_ORDOS_END"};
+        menu_set_int(menu, "gMissionNumber", LAST_MISSION + 1);
+        menu_navigate(menu, NAV_QUIT_AND_JUMP, END_FILMS[house_index(session->house)], NULL, 0);
+        return;
+    }
+    if (campaign) menu_set_int(menu, "gMissionNumber", session->mission_number + 1);
+    menu_navigate(menu, NAV_QUIT_AND_JUMP, "SCORE", NULL, 0);
 }
 
 /* Apply the option variables the menus drive (11.3). */
@@ -1195,7 +1235,9 @@ static int run_game(Session *session)
                 session->interface.menu_requested = false;
                 refresh_save_slots(session);
                 menu->over_game = true;
-                menu_open(menu, "INGAME");
+                /* 0x4315e1: the skirmish has its own page (no Briefing, the multiplayer options) */
+                bool skirmish = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH;
+                menu_open(menu, skirmish ? "INGAME_SKIRMISH" : "INGAME");
             } else if (session->interface.continue_requested) {
                 session->interface.continue_requested = false;
                 finish_mission(session);

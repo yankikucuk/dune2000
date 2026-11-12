@@ -196,7 +196,7 @@ typedef struct MenuSystem {
     char music_directory[1024];  /* the .aud music tracks (set by the application), "" none */
     char track_stems[MENU_LIST_ENTRIES][16]; /* GetCDTracks rows -> music file stems */
     const char *playing_track;   /* stem of the music playing (gCurrentCDTrack's name, 0x790568), may be NULL */
-    bool last_mission_lost;
+    bool mission_failed;         /* byte 0x510410: set by a lost campaign mission, cleared when the globe opens again */
     bool cd_check_passed;
     unsigned eyes_ms, logo_ms;   /* the main menu's animation timers (0x790058, 0x79005c) */
     bool eyes_started, logo_started;
@@ -205,6 +205,7 @@ typedef struct MenuSystem {
     int cursor_id;               /* the menus' mouse cursor (0x7941d0): 0 arrow, the globe's 2 */
     bool input_enabled;          /* 0x4e1c60: the menus take mouse input and show the cursor */
     int input_countdown;         /* 0x79006c: checks still refused after input came back */
+    bool pressed_outside;        /* byte 0x790068: the last press fell outside the top page */
     bool speech_playing;         /* 0x78e16c: a speech sample is queued or playing (set by the application) */
 } MenuSystem;
 
