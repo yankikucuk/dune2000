@@ -701,6 +701,18 @@ static void order_ground(Interface *interface, World *world, const InputState *i
                               input->mouse_y - VIEW_TOP + interface->view.scroll_y);
 }
 
+/* 0x4a2460: the first selected own building that has a turret, the one
+   that can be ordered to attack; NO_OBJECT without one. */
+static uint16_t selected_turret(const Interface *interface, const World *world)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const Building *building = &side_object_const(side, i)->as.building;
+        if (building->selected && world->data->templates.buildings[building->template_index].turret_element != -1) return i;
+    }
+    return NO_OBJECT;
+}
+
 /* The units answer a click with their selection voice (0x4874a0(0)). */
 static void answer_selection(Interface *interface)
 {
@@ -784,7 +796,7 @@ static void click_other_unit(Interface *interface, World *world, const InputStat
         }
         return;
     }
-    uint16_t own = interface->selection.building;
+    uint16_t own = selected_turret(interface, world);
     if (own != NO_OBJECT
         && building_can_attack_tile(world, side_object(&world->sides[interface->local_side], own), tile_x, tile_y, false)) {
         side_object(&world->sides[side], index)->as.unit.flash_countdown = 7;
@@ -823,7 +835,7 @@ static void nearest_building_cell(const World *world, const Building *target, in
 /* 0x47f810 / 0x47f770: whether the selected own building reaches the
    target building at the target's cell nearest to the attacker's cell
    ((x + 16) / 32, (y - height + 16) / 32). */
-static bool building_reaches_building(Interface *interface, World *world, uint16_t attacker, const Building *target)
+static bool building_reaches_building(const Interface *interface, World *world, uint16_t attacker, const Building *target)
 {
     GameObject *object = side_object(&world->sides[interface->local_side], attacker);
     const Building *own = &object->as.building;
@@ -908,7 +920,7 @@ static void click_other_building(Interface *interface, World *world, const Input
         if (real) select_any_building(interface, world, side, index);
         return;
     }
-    uint16_t own = interface->selection.building;
+    uint16_t own = selected_turret(interface, world);
     if (own != NO_OBJECT) {
         if (building_reaches_building(interface, world, own, building)) {
             building->flash_countdown = 7;
@@ -1295,48 +1307,255 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
 
 /* ---- the cursor ---- */
 
-/* 0x42b47b: over the only selected unit of the side, a deploying unit shows
-   whether its special action is possible: an MCV where the yard fits, a
-   Devastator always, a Thumper on sand, a saboteur with a full stealth
-   meter; -1 for any other unit. */
-static int special_action_cursor(const Interface *interface, World *world, ObjectKind kind, uint16_t index, int x, int y)
+#define CELL_UNSELECTABLE_BUILDING 0x400u    /* cell bit tested at 0x42b633: only turrets there give the select cursor */
+#define CELL_OCCUPIED 0x3f8u                  /* a unit or building stands on the cell (0x42b7a7) */
+#define CELL_UNIT_OCCUPANT 0x3e8u             /* a vehicle or infantry stands on the cell (0x42b41b) */
+
+/* 0x42a7f0: the side owns a building of the kind. */
+static bool side_owns_kind(const World *world, int side, int kind)
 {
-    if (kind != OBJECT_UNIT || interface->selection.unit_count != 1) return -1;
-    const Unit *unit = &side_object(&world->sides[interface->local_side], index)->as.unit;
-    if (!unit->selected) return -1;
-    int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
-    if (!map_contains(&world->map, tile_x, tile_y)) return -1;
-    bool possible;
-    switch (world->data->templates.units[unit->template_index].special_kind) {
-    case KIND_MCV: possible = building_mcv_area_free(world, tile_x, tile_y); break;
-    case KIND_DEVASTATOR: possible = true; break;
-    case KIND_THUMPER: possible = (map_cell(&world->map, tile_x, tile_y)->flags & CELL_SAND) != 0; break;
-    case KIND_SABOTEUR: possible = unit->cargo >= SABOTEUR_STEALTH_FULL; break;
-    default: return -1;
+    const Side *owner = &world->sides[side];
+    for (uint16_t i = side_first(owner, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(owner, i)->next) {
+        if (world->data->templates.buildings[side_object_const(owner, i)->as.building.template_index].kind == kind) return true;
     }
-    return possible ? CURSOR_DEPLOY : CURSOR_NO_DEPLOY;
+    return false;
 }
 
-/* 0x42b6b5: over another side's building with units selected - attack
-   when one of them is armed, else sabotage for a selected saboteur over a
-   building it may enter (0x200), else "enter" for a selected engineer over
-   one it may capture (0x400), else the "no action" cursor. */
-static int enemy_building_cursor(const Interface *interface, const World *world, int side, uint16_t index)
+/* 0x4a23f0: one selected own unit is of the special kind. */
+static bool selection_any_of_kind(const Interface *interface, const World *world, int kind)
 {
-    if (selection_has_armed_unit(interface, world)) return CURSOR_ATTACK;
-    uint32_t flags = side_object_const(&world->sides[side], index)->as.building.flags;
-    bool saboteur = false, engineer = false;
-    const Side *mine = &world->sides[interface->local_side];
+    const Side *side = &world->sides[interface->local_side];
     for (int i = 0; i < interface->selection.unit_count; i++) {
-        int kind = world->data->templates.units[side_object_const(mine, interface->selection.units[i])->as.unit.template_index].special_kind;
-        saboteur |= kind == KIND_SABOTEUR;
-        engineer |= kind == KIND_ENGINEER;
+        const Unit *unit = &side_object_const(side, interface->selection.units[i])->as.unit;
+        if (world->data->templates.units[unit->template_index].special_kind == kind) return true;
     }
-    if (saboteur) return (flags & BUILDING_REAL) ? CURSOR_SABOTAGE : CURSOR_NO_ACTION;
-    if (engineer && (flags & BUILDING_CAPTURABLE)) return CURSOR_ENTER;
+    return false;
+}
+
+/* 0x4a2430: one own building is selected. */
+static bool own_building_selected(const Interface *interface, const World *world)
+{
+    const Side *side = &world->sides[interface->local_side];
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        if (side_object_const(side, i)->as.building.selected) return true;
+    }
+    return false;
+}
+
+static bool is_turret(const World *world, const Building *building)
+{
+    return world->data->templates.buildings[building->template_index].kind == BUILDING_KIND_TURRET;
+}
+
+/* The select cursor over a building cell unless the cell carries bit
+   0x400, where only a turret shows it (0x42b633 .. 0x42b65f). */
+static int building_cell_cursor(const World *world, uint32_t flags, const Building *building, int otherwise)
+{
+    if (!(flags & CELL_UNSELECTABLE_BUILDING)) return CURSOR_SELECT;
+    return building != NULL && is_turret(world, building) ? CURSOR_SELECT : otherwise;
+}
+
+/* A unit under the pointer that the cursor may react to (0x4a1e70 and
+   the hidden-unit test 0x42b456): NULL when none. */
+static const Unit *cursor_unit(const Interface *interface, const World *world, int x, int y, int *side, uint16_t *index)
+{
+    if (interface_object_at(world, &interface->view, x, y, side, index) != OBJECT_UNIT) return NULL;
+    return &side_object_const(&world->sides[*side], *index)->as.unit;
+}
+
+/* The building on a cell (0x4a2240), NULL when none. */
+static const Building *cursor_building(World *world, int tile_x, int tile_y, int *side, uint16_t *index)
+{
+    GameObject *object = building_on_cell(world, tile_x, tile_y, side);
+    if (object == NULL) return NULL;
+    *index = object->index;
+    return &object->as.building;
+}
+
+/* With own units selected, over a unit (0x42b44f .. 0x42b58f). */
+static int unit_cursor_with_units(const Interface *interface, World *world, const InputState *input, int side, uint16_t index,
+                                  int tile_x, int tile_y)
+{
+    const Unit *unit = &side_object_const(&world->sides[side], index)->as.unit;
+    bool own = side == interface->local_side;
+    if (unit->selected && own && !input->ctrl) {
+        if (input->shift) return CURSOR_SELECT;
+        switch (world->data->templates.units[unit->template_index].special_kind) {
+        case KIND_MCV: return building_mcv_area_free(world, tile_x, tile_y) ? CURSOR_DEPLOY : CURSOR_NO_DEPLOY;
+        case KIND_DEVASTATOR: return CURSOR_DEPLOY;
+        case KIND_THUMPER: return (map_cell(&world->map, tile_x, tile_y)->flags & CELL_SAND) ? CURSOR_DEPLOY : CURSOR_NO_DEPLOY;
+        case KIND_SABOTEUR: return unit->cargo >= SABOTEUR_STEALTH_FULL ? CURSOR_DEPLOY : CURSOR_NO_DEPLOY;
+        default: return CURSOR_ARROW;
+        }
+    }
+    if (is_friendly(interface, world, side) && !input->ctrl) return CURSOR_SELECT;
+    if (input->alt && world->data->templates.units[unit->template_index].infantry && !own) {
+        bool drive_on = (map_cell(&world->map, tile_x, tile_y)->flags & CELL_DRIVE_ON) != 0;
+        if (selection_has_crusher(interface, world) && drive_on) return CURSOR_MOVE;
+        return selection_has_armed_unit(interface, world) ? CURSOR_ATTACK : CURSOR_NO_ACTION;
+    }
+    return selection_can_attack(interface, world, own ? index : NO_OBJECT) ? CURSOR_ATTACK : CURSOR_NO_ACTION;
+}
+
+/* With own units selected, over a building cell (0x42b5b5 .. 0x42b729). */
+static int building_cursor_with_units(const Interface *interface, World *world, const InputState *input, uint32_t flags,
+                                      int side, const Building *building)
+{
+    const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+    bool own = side == interface->local_side;
+    if (own && !input->ctrl) {
+        if (template->kind == BUILDING_KIND_REPAIR_PAD && selection_has_vehicle(interface, world)) return CURSOR_ENTER;
+        if (selection_all_of_kind(interface, world, KIND_HARVESTER) && template->kind == BUILDING_KIND_REFINERY) return CURSOR_ENTER;
+        return building_cell_cursor(world, flags, building, CURSOR_NO_ACTION);
+    }
+    if (is_friendly(interface, world, side) && !input->ctrl) return building_cell_cursor(world, flags, building, CURSOR_NO_ACTION);
+    if (selection_has_armed_unit(interface, world)) return CURSOR_ATTACK;
+    if (selection_any_of_kind(interface, world, KIND_SABOTEUR)) {
+        return !own && (building->flags & BUILDING_REAL) ? CURSOR_SABOTAGE : CURSOR_NO_ACTION;
+    }
+    if (selection_any_of_kind(interface, world, KIND_ENGINEER)) {
+        return !own && (building->flags & BUILDING_CAPTURABLE) ? CURSOR_ENTER : CURSOR_NO_ACTION;
+    }
     return CURSOR_NO_ACTION;
 }
 
+/* With a turret selected and no units (0x42b7a3 .. 0x42b89d). */
+static int cursor_with_turret(const Interface *interface, World *world, const InputState *input, uint16_t turret, uint32_t flags,
+                              int tile_x, int tile_y)
+{
+    if (!(flags & CELL_OCCUPIED)) return CURSOR_ARROW;
+    int side;
+    uint16_t index;
+    const Building *building = cursor_building(world, tile_x, tile_y, &side, &index);
+    if (is_friendly(interface, world, (int)(flags & CELL_OCCUPANT_SIDE_MASK)) && !input->ctrl) {
+        return building_cell_cursor(world, flags, building, CURSOR_ARROW);
+    }
+    if (building != NULL) {
+        if (building->selected && side == interface->local_side) return CURSOR_ARROW;
+        return building_reaches_building(interface, world, turret, building) ? CURSOR_ATTACK : CURSOR_ARROW;
+    }
+    GameObject *object = side_object(&world->sides[interface->local_side], turret);
+    return building_can_attack_tile(world, object, tile_x, tile_y, false) ? CURSOR_ATTACK : CURSOR_ARROW;
+}
+
+/* With an own building selected and no units (0x42b8af .. 0x42b94e): the
+   primary cursor (12) over the selected building when 0x42b1d0 allows. */
+static int cursor_with_building(const Interface *interface, World *world, uint32_t flags, int tile_x, int tile_y)
+{
+    if (!(flags & CELL_OCCUPIED)) return CURSOR_ARROW;
+    int side;
+    uint16_t index;
+    const Building *building = cursor_building(world, tile_x, tile_y, &side, &index);
+    if (building == NULL) return CURSOR_SELECT;
+    if (building->selected && side == interface->local_side) {
+        const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+        return primary_allowed(world, side, template) && !(building->flags & BUILDING_PRIMARY) ? CURSOR_DEPLOY : CURSOR_ARROW;
+    }
+    return building_cell_cursor(world, flags, building, CURSOR_ARROW);
+}
+
+/* With nothing selected (0x42b953 .. 0x42b9f6). */
+static int cursor_with_nothing(const Interface *interface, World *world, uint32_t flags, int tile_x, int tile_y)
+{
+    if (!(flags & CELL_OCCUPIED)) return CURSOR_ARROW;
+    int side;
+    uint16_t index;
+    if (flags & CELL_UNSELECTABLE_BUILDING) {
+        const Building *building = cursor_building(world, tile_x, tile_y, &side, &index);
+        return building != NULL && is_turret(world, building) ? CURSOR_SELECT : CURSOR_ARROW;
+    }
+    if ((int)(flags & CELL_OCCUPANT_SIDE_MASK) == interface->local_side || !(flags & CELL_UNIT_OCCUPANT)) return CURSOR_SELECT;
+    int map_x = tile_x * TILE_PIXELS - interface->view.scroll_x, map_y = tile_y * TILE_PIXELS - interface->view.scroll_y + VIEW_TOP;
+    return cursor_unit(interface, world, map_x, map_y, &side, &index) != NULL ? CURSOR_SELECT : CURSOR_ARROW;
+}
+
+/* The normal cursor mode in the view (0x42b3ae .. 0x42b9f8). */
+static int normal_cursor(Interface *interface, World *world, const InputState *input, int x, int y)
+{
+    int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+    if (!map_contains(&world->map, tile_x, tile_y)) return CURSOR_ARROW;
+    uint32_t flags = map_cell(&world->map, tile_x, tile_y)->flags;
+    if (shroud_is_hidden(map_cell(&world->map, tile_x, tile_y))) {
+        return interface->selection.unit_count > 0 ? CURSOR_MOVE : CURSOR_ARROW;    /* 0x42b3e0 */
+    }
+    if (interface->selection.unit_count == 0) {
+        uint16_t turret = selected_turret(interface, world);
+        if (turret != NO_OBJECT) return cursor_with_turret(interface, world, input, turret, flags, tile_x, tile_y);
+        if (own_building_selected(interface, world)) return cursor_with_building(interface, world, flags, tile_x, tile_y);
+        return cursor_with_nothing(interface, world, flags, tile_x, tile_y);
+    }
+    int side;
+    uint16_t index;
+    if (cursor_unit(interface, world, x, y, &side, &index) != NULL) {
+        return unit_cursor_with_units(interface, world, input, side, index, tile_x, tile_y);
+    }
+    const Building *building = cursor_building(world, tile_x, tile_y, &side, &index);
+    if (building != NULL) return building_cursor_with_units(interface, world, input, flags, side, building);
+    return interface_ground_cursor(interface, world, flags, input->ctrl);
+}
+
+/* Repair mode (0x42b9fd .. 0x42baf2): the turning spanner over an own
+   damaged real building, or with no building there over an own damaged
+   vehicle on the cell while the side owns a repair pad; else the
+   crossed-out spanner. */
+static int repair_cursor(const Interface *interface, World *world, int x, int y)
+{
+    int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+    if (!map_contains(&world->map, tile_x, tile_y)) return CURSOR_REPAIR;
+    int side;
+    uint16_t index;
+    const Building *building = cursor_building(world, tile_x, tile_y, &side, &index);
+    if (building != NULL) {
+        const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+        bool fixable = side == interface->local_side && building->hit_points < template->hit_points && (template->initial_flags & BUILDING_REAL);
+        return fixable ? CURSOR_REPAIR_OK : CURSOR_REPAIR;
+    }
+    int map_x = tile_x * TILE_PIXELS - interface->view.scroll_x, map_y = tile_y * TILE_PIXELS - interface->view.scroll_y + VIEW_TOP;
+    const Unit *unit = cursor_unit(interface, world, map_x, map_y, &side, &index);
+    if (unit == NULL || side != interface->local_side || !side_owns_kind(world, side, BUILDING_KIND_REPAIR_PAD)) return CURSOR_REPAIR;
+    const UnitTemplate *template = &world->data->templates.units[unit->template_index];
+    return unit->hit_points < template->hit_points && !template->infantry ? CURSOR_REPAIR_OK : CURSOR_REPAIR;
+}
+
+/* The radar area (0x42bb5c .. 0x42bc0f): strictly inside the map picture,
+   with the map shown (no score panel) and the radar online, the radar
+   move cursor while units are selected, else the arrow. */
+static bool radar_cursor(const Interface *interface, const World *world, int x, int y, int *cursor)
+{
+    int offset_x = (RADAR_SIZE - world->map.width) / 2, offset_y = (RADAR_SIZE - world->map.height) / 2;
+    if (x <= RADAR_X + offset_x || x >= RADAR_X + RADAR_SIZE - offset_x) return false;
+    if (y <= RADAR_Y + offset_y || y >= RADAR_Y + RADAR_SIZE - offset_y) return false;
+    if (interface->map_toggle || !radar_online(world, interface->local_side)) return false;
+    *cursor = interface->selection.unit_count > 0 ? CURSOR_RADAR : CURSOR_ARROW;
+    return true;
+}
+
+static void choose_cursor(Interface *interface, World *world, const InputState *input)
+{
+    int x = input->mouse_x, y = input->mouse_y;
+    if (interface->dragging) return;    /* 0x42b327: while a box is dragged only the edge scroll runs; the cursor stays */
+    interface->cursor_id = CURSOR_ARROW;
+    if (!in_view(x, y)) {
+        radar_cursor(interface, world, x, y, &interface->cursor_id);
+        return;
+    }
+    switch (interface->cursor_mode) {
+    case CURSOR_MODE_REPAIR: interface->cursor_id = repair_cursor(interface, world, x, y); break;
+    case CURSOR_MODE_SELL: {
+        int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
+        int side = -1;
+        uint16_t index;
+        bool own = map_contains(&world->map, tile_x, tile_y) && cursor_building(world, tile_x, tile_y, &side, &index) != NULL
+                && side == interface->local_side;
+        interface->cursor_id = own ? CURSOR_SELL_OK : CURSOR_SELL;    /* 0x42baf7 */
+        break;
+    }
+    case CURSOR_MODE_ORNITHOPTER: interface->cursor_id = CURSOR_ORNITHOPTER; break;
+    case CURSOR_MODE_DEATH_HAND: interface->cursor_id = CURSOR_DEATH_HAND; break;
+    case CURSOR_MODE_PLACE: interface->cursor_id = CURSOR_ARROW; break;
+    default: interface->cursor_id = normal_cursor(interface, world, input, x, y); break;
+    }
+}
 /* 0x4a2580: one of the selected units is infantry. */
 static bool selection_has_infantry(const Interface *interface, const World *world)
 {
@@ -1364,78 +1583,6 @@ int interface_ground_cursor(const Interface *interface, const World *world, uint
     return CURSOR_NO_ACTION;    /* 0x42b78d */
 }
 
-/* 0x42b3ae..0x42b3f3: a cell still under the shroud (low nibble 1; the
-   shroud switch 0x4d9ce4 is always on in retail) hides what lies on it:
-   the move cursor while units are selected, the arrow otherwise. */
-static bool shrouded_cursor(const Interface *interface, const World *world, int x, int y, int *cursor)
-{
-    int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
-    if (!map_contains(&world->map, tile_x, tile_y)) return false;
-    if (!shroud_is_hidden(map_cell((Map *)&world->map, tile_x, tile_y))) return false;
-    *cursor = interface->selection.unit_count > 0 ? CURSOR_MOVE : CURSOR_ARROW;
-    return true;
-}
-
-static void choose_cursor(Interface *interface, World *world, const InputState *input)
-{
-    int x = input->mouse_x, y = input->mouse_y;
-    interface->cursor_id = CURSOR_ARROW;
-    if (in_radar(x, y) && radar_online(world, interface->local_side)) {
-        interface->cursor_id = CURSOR_RADAR;
-        return;
-    }
-    if (!in_view(x, y)) return;
-    int side;
-    uint16_t index;
-    ObjectKind kind;
-    switch (interface->cursor_mode) {
-    case CURSOR_MODE_REPAIR:
-        kind = interface_object_at(world, &interface->view, x, y, &side, &index);
-        interface->cursor_id = CURSOR_REPAIR;    /* the crossed-out spanner */
-        if (kind == OBJECT_BUILDING && side == interface->local_side) {
-            /* the turning spanner only over an own building that a repair would help */
-            const Building *building = &side_object(&world->sides[side], index)->as.building;
-            const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
-            if ((template->initial_flags & BUILDING_REAL) && building->hit_points < template->hit_points) {
-                interface->cursor_id = CURSOR_REPAIR_OK;
-            }
-        }
-        break;
-    case CURSOR_MODE_SELL:
-        kind = interface_object_at(world, &interface->view, x, y, &side, &index);
-        interface->cursor_id = (kind == OBJECT_BUILDING && side == interface->local_side) ? CURSOR_SELL_OK : CURSOR_SELL;
-        break;
-    case CURSOR_MODE_ORNITHOPTER: interface->cursor_id = CURSOR_ORNITHOPTER; break;
-    case CURSOR_MODE_DEATH_HAND: interface->cursor_id = CURSOR_DEATH_HAND; break;
-    case CURSOR_MODE_PLACE: interface->cursor_id = CURSOR_ARROW; break;
-    default:
-        if (shrouded_cursor(interface, world, x, y, &interface->cursor_id)) break;
-        kind = interface_object_at(world, &interface->view, x, y, &side, &index);
-        if (kind == OBJECT_UNIT && (input->ctrl || !is_friendly(interface, world, side))) {
-            /* 0x42b50e: Alt over a soldier with a crusher selected moves,
-               otherwise attack when another selected unit is armed */
-            int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
-            if (crush_wanted(interface, world, input, side, index, tile_x, tile_y)) interface->cursor_id = CURSOR_MOVE;
-            else interface->cursor_id = selection_can_attack(interface, world, index) ? CURSOR_ATTACK : CURSOR_NO_ACTION;
-        } else if (kind == OBJECT_UNIT && side != interface->local_side) {
-            interface->cursor_id = CURSOR_SELECT;    /* an ally's unit (0x42b526) */
-        } else if (kind == OBJECT_BUILDING && (side != interface->local_side || input->ctrl) && interface->selection.unit_count > 0) {
-            interface->cursor_id = enemy_building_cursor(interface, world, side, index);
-        } else if (kind != OBJECT_FREE && side != interface->local_side && world->diplomacy[interface->local_side][side] != 0
-            && (interface->selection.unit_count > 0 || interface->selection.building != NO_OBJECT)) {
-            interface->cursor_id = CURSOR_ATTACK;
-        } else if (kind == OBJECT_FREE && interface->selection.unit_count > 0) {
-            int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
-            uint32_t flags = map_contains(&world->map, tile_x, tile_y) ? map_cell(&world->map, tile_x, tile_y)->flags : 0;
-            interface->cursor_id = interface_ground_cursor(interface, world, flags, input->ctrl);
-        } else if (kind != OBJECT_FREE && side == interface->local_side) {
-            interface->cursor_id = CURSOR_SELECT;
-            int special_cursor = input->shift ? -1 : special_action_cursor(interface, world, kind, index, x, y);
-            if (special_cursor >= 0) interface->cursor_id = special_cursor;
-        }
-        break;
-    }
-}
 
 /* The page tabs, as the main loop sets them each frame (0x431313..0x4313c5):
    STARPORT while the side owns a starport (losing it leaves the starport

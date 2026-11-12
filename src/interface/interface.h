@@ -44,7 +44,7 @@ enum SidebarPage { PAGE_BUILD = 1, PAGE_STARPORT = 2, PAGE_UPGRADE = 3 };
 enum CursorId {
     /* MOUSE.R8 cursor ids, identified from the pictures (spec 4.8 does not name them):
        1 green arrowed ring, 2 red ring, 5 pulsing corner brackets, 6 a small green ring */
-    CURSOR_ARROW = 0, CURSOR_MOVE = 1, CURSOR_ATTACK = 2, CURSOR_SELECT = 5, CURSOR_RADAR = 1, CURSOR_SELL = 7, CURSOR_REPAIR = 8,
+    CURSOR_ARROW = 0, CURSOR_MOVE = 1, CURSOR_ATTACK = 2, CURSOR_SELECT = 5, CURSOR_RADAR = 6, CURSOR_SELL = 7, CURSOR_REPAIR = 8,
     CURSOR_ORNITHOPTER = 9, CURSOR_SELL_OK = 10, CURSOR_REPAIR_OK = 11, CURSOR_DEPLOY = 12, CURSOR_NO_DEPLOY = 13, CURSOR_NO_ACTION = 3, CURSOR_ENTER = 4, CURSOR_SABOTAGE = 31, CURSOR_DEATH_HAND = 30,
     /* the grey move ring (last row of MOUSE.R8): infantry may walk here, vehicles may not (0x42b786) */
     CURSOR_INFANTRY_MOVE = 32,

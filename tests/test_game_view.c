@@ -315,6 +315,17 @@ static void test_primary_and_viewing(void)
     int yard_x = 6 * 32 + 16, yard_y = VIEW_TOP + 2 * 32 + 16;
     click_at(interface, world, &input, yard_x, yard_y);
     EXPECT(interface->selection.building == second && world->orders.count == 0);
+    /* over it the primary cursor while 0x42b1d0 allows (0x42b8ff), the select cursor over the other yard */
+    static UiResource cursor_ui;
+    interface_update(interface, world, &input, &cursor_ui);
+    EXPECT(interface->cursor_id == CURSOR_DEPLOY);
+    input.mouse_x = 2 * 32 + 16;
+    interface_update(interface, world, &input, &cursor_ui);
+    EXPECT(interface->cursor_id == CURSOR_SELECT);
+    interface->cursor_mode = CURSOR_MODE_SELL;
+    interface_update(interface, world, &input, &cursor_ui);
+    EXPECT(interface->cursor_id == CURSOR_SELL_OK);
+    interface->cursor_mode = CURSOR_MODE_NORMAL;
     world->sides[0].buildings_of_type[0] = 1;
     click_at(interface, world, &input, yard_x, yard_y);
     EXPECT(world->orders.count == 0);                          /* a single yard: no primary */
