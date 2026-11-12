@@ -1,4 +1,4 @@
-# ADR 0004: Menu pages drawn in 8-bit from the shipped scripts, with a few documented substitutions
+# ADR 0004: Menu pages from the shipped scripts, with a few documented substitutions
 
 Date: 2026-11-05
 
@@ -26,22 +26,23 @@ the port does not have, the substitution is explicit:
   draws the `.R16` tiles and interface, the `DATA.R16` / `MOUSE.R16`
   sprites with their own palettes (house colours in 240..255, index 1 the
   half-darkening shadow) and the menu pictures in their source colours.
-- **Colour in 8-bit mode.** The port keeps one 8-bit frame buffer. Menu art is read
-  from the 16-bit TGA files the retail menus show (the 8-bit BMP copies
-  and the development `TITLE-8.BMP` are fallbacks only), with its source
-  colours kept. While no game is on screen the pages are shown with their
-  own palette (`src/interface/menu_palette.c`): the named colours of
-  `colours.uib` at fixed entries 1..63 and a median-cut reduction of the
-  pictures of the open pages in the rest, rebuilt whenever a page opens
-  or closes. Pages opened over a running game use the in-game palette.
+- **Menus in 16-bit colour.** (Revised 2026-11-12.) The original's menu
+  loop sets the display to 16 bits whatever `gGameBitsPerPixel` says
+  (`0x42a460..0x42a485`), and `GameLoop` restores the game depth
+  (`0x4303fa`). The port does the same: pages without a game underneath
+  (the globe included) are always drawn in 16-bit with the pictures' own
+  colours; only the game and the pages opened above it use the chosen
+  depth. Widget colours are `colours.uib` rows kept as palette indexes
+  (`src/interface/menu_palette.c`: row r at index r), which the 16-bit
+  lookup turns into the exact colours. The former median-cut 8-bit menu
+  palette is gone.
 - **Movies.** A `MOVIE` widget asks the application to play its film
   (`src/data/vqa.c`, the block commands of `0x488c20`) and runs its
   commands when the film ends or is skipped. Films are shown in full
-  colour outside the 8-bit frame buffer; without the file the page goes
-  on at once.
-- **Animations without a mode.** The main menu's logo and eye strips
-  carry no `GetValueECInit`; the original's default mode is not
-  recorded. They cycle forward.
+  colour; without the file the page goes on at once.
+- **Animations without a mode.** (Revised 2026-11-12.) The constructor
+  leaves `AnimStopped`; the main menu's eyes and logo are started by the
+  update loop with mode 4 (`0x45a612`), as the port does.
 - **Code-built page parts.** The high score table on the score page and
   the credits page are drawn at positions chosen by the port; the rank
   thresholds, the formulas and the `hs.dat` layout follow 11.6 exactly.
@@ -75,6 +76,5 @@ the port does not have, the substitution is explicit:
 
 Every shipped single-player page loads and runs from the original
 scripts, and a replacement VQA player can be plugged into the `MOVIE`
-widget later without touching the page flow. Visual fidelity of the
-menus is limited by the 8-bit palette until a 16-bit presentation path
-exists.
+widget later without touching the page flow. The menus show the
+retail art in its own 16-bit colours.

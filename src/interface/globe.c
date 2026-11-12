@@ -239,7 +239,7 @@ static void load_pictures(MenuSystem *menu, MenuPage *page, GlobeScreen *globe)
         globe->reveal.has_picture[region] = globe->final_picture[region] != NULL;
     }
     globe->dunemap = menu_page_image(menu, page, "dunemap");
-    /* loaded now so the 8-bit menu palette covers the marker strip too */
+    /* the marker strip is loaded with the page */
     (void)menu_page_image(menu, page, MARKER_IMAGES[globe->house]);
 }
 
@@ -387,15 +387,14 @@ static uint16_t blend15(uint16_t from, uint16_t to, int level)
     return (uint16_t)(red | green | blue);
 }
 
-/* A 16-bit colour on the output: as is in 16-bit mode, through the menu
-   palette's nearest-colour cache in 8-bit mode. */
-static void put_colour(MenuSystem *menu, Framebuffer *buffer, int index, uint16_t colour)
+/* A 16-bit colour on the output: the globe is a top-level page, so the
+   menus' 16-bit display (0x42a460) always shows it. */
+static void put_colour(Framebuffer *buffer, int index, uint16_t colour)
 {
-    if (buffer->true_colour) buffer->rgb[index] = colour;
-    else buffer->pixels[index] = palette_matcher_index(&menu->matcher, ((colour >> 10) & 31) << 3, ((colour >> 5) & 31) << 3, (colour & 31) << 3);
+    buffer->rgb[index] = colour;
 }
 
-static void compose_fade(MenuSystem *menu, Framebuffer *buffer, const GlobeScreen *globe, const ClipRect *rect)
+static void compose_fade(Framebuffer *buffer, const GlobeScreen *globe, const ClipRect *rect)
 {
     for (int y = 0; y < SCREEN_HEIGHT; y++) {
         for (int x = 0; x < SCREEN_WIDTH; x++) {
@@ -403,7 +402,7 @@ static void compose_fade(MenuSystem *menu, Framebuffer *buffer, const GlobeScree
             bool inside = x >= rect->left && x < rect->right && y >= rect->top && y < rect->bottom;
             uint16_t colour = globe->from_layer->rgb[index];
             if (inside) colour = blend15(colour, globe->to_layer->rgb[index], globe->reveal.shown_counter);
-            put_colour(menu, buffer, index, colour);
+            put_colour(buffer, index, colour);
         }
     }
 }
@@ -418,7 +417,7 @@ static void prepare_layer(Framebuffer *layer, const Framebuffer *buffer)
 /* While the reveal runs the screen is the fade alone: the map fade covers the
    whole surface (0x414dd5 with the page rectangle), widgets included, and
    nothing redraws them until the markers' full redraw (0x414597). */
-static void draw_reveal(MenuSystem *menu, MenuPage *page, Framebuffer *buffer, const GlobeScreen *globe)
+static void draw_reveal(MenuPage *page, Framebuffer *buffer, const GlobeScreen *globe)
 {
     if (globe->from_layer == NULL || globe->to_layer == NULL) return;
     prepare_layer(globe->from_layer, buffer);
@@ -432,7 +431,7 @@ static void draw_reveal(MenuSystem *menu, MenuPage *page, Framebuffer *buffer, c
         draw_dunemap_layer(globe, globe->to_layer, globe->reveal.revealed_count);
         rect = current_rect(globe);
     }
-    compose_fade(menu, buffer, globe, &rect);
+    compose_fade(buffer, globe, &rect);
 }
 
 void globe_draw_map(MenuSystem *menu, MenuPage *page, Framebuffer *buffer)
@@ -440,7 +439,7 @@ void globe_draw_map(MenuSystem *menu, MenuPage *page, Framebuffer *buffer)
     const GlobeScreen *globe = menu->globe;
     if (globe == NULL) return;
     if (globe->reveal.stage != GLOBE_STAGE_DONE) {
-        draw_reveal(menu, page, buffer, globe);
+        draw_reveal(page, buffer, globe);
         return;
     }
     /* the page background is the dunemap surface after the reveal (0x414d83) */

@@ -557,12 +557,15 @@ static void free_session(Session *session)
     game_data_free(&session->data);
 }
 
-/* Prepare a frame in the chosen depth (gGameBitsPerPixel, spec 4.7): the
-   16-bit plane and the .R16 pictures, or the 8-bit plane and the .R8 ones;
-   `palette` is the palette the frame is shown with. */
-static void begin_frame(Framebuffer *buffer, Session *session, const Palette *palette)
+/* Prepare a frame in the depth shown: the menus without a game underneath
+   are always 16-bit (the menu loop sets the display to 16 bits, 0x42a460;
+   GameLoop restores gGameBitsPerPixel, 0x4303fa), the game and the pages
+   above it use gGameBitsPerPixel (spec 4.7). 16-bit draws the .R16
+   pictures, 8-bit the .R8 ones; `palette` is the palette the frame is
+   shown with. */
+static void begin_frame(Framebuffer *buffer, Session *session, const Palette *palette, bool game_shown)
 {
-    buffer->true_colour = menu_get_int(&session->menu, "gGameBitsPerPixel") == 16;
+    buffer->true_colour = !game_shown || menu_get_int(&session->menu, "gGameBitsPerPixel") == 16;
     framebuffer_set_palette(buffer, palette);
     session->hud.ui = buffer->true_colour && session->ui16.bytes != NULL ? &session->ui16 : &session->ui;
 }
@@ -631,7 +634,7 @@ static int run_dump(Session *session, const char *path)
         if (strcmp(page, "MAINMENU") != 0 && !menu_open(menu, page)) return 1;
         InputState input = {0};
         for (unsigned t = 0; t < (unsigned)session->options->dump_ms; t += 16) menu_update(menu, &input, t);
-        begin_frame(frame, session, &session->menu.palette);
+        begin_frame(frame, session, &session->menu.palette, false);
         framebuffer_clear(frame, 0);
         menu_draw(menu, frame);
     } else {
@@ -698,7 +701,7 @@ static int run_dump(Session *session, const char *path)
                 tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
             }
         }
-        begin_frame(frame, session, &session->game_palette);
+        begin_frame(frame, session, &session->game_palette, true);
         draw_frame(frame, session, session->options->dump_mouse_x >= 0);
     }
     bool written = write_ppm(path, frame, page != NULL ? &session->menu.palette : &session->game_palette);
@@ -1266,10 +1269,10 @@ static int run_game(Session *session)
         } else {
             quit = true;    /* nothing to show */
         }
-        /* the game palette while a world is shown, the menu palette otherwise */
+        /* the game palette while a world is shown, the menus colour table otherwise */
         bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
         const Palette *shown = game_shown ? &session->game_palette : &menu->palette;
-        begin_frame(buffer, session, shown);
+        begin_frame(buffer, session, shown, game_shown);
         if (session->in_game) {
             draw_frame(buffer, session, !menus_open);
             for (int i = 0; i < session->interface.new_message_count; i++) {
@@ -1292,7 +1295,7 @@ static int run_game(Session *session)
         if (menus_open) {
             menu_draw(menu, buffer);
             if (step_menu_cursor(session)) {
-                hud_draw_cursor(buffer, &session->interface, &session->data, menu->over_game ? NULL : menu->cursor_remap);
+                hud_draw_cursor(buffer, &session->interface, &session->data, NULL);
             }
         }
         if (session->in_game) framebuffer_shift_rows(buffer, session->world.shake_offset);

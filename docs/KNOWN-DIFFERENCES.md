@@ -54,9 +54,6 @@ or a port-only behaviour; the owner decides whether it stays),
   debug flag, sell mode on an enemy building captures it (`0x4565f0`,
   spec 7.2.3, mode 3). Check whether the port has it; if added, keep it
   single player only.
-- **unverified — Escape after the mission ended.** Besides cutting the
-  end delay short (done), Escape then sends widget command `0xdb`
-  (`0x431667`); what that command does was not looked up.
 - **deferred — network keys.** F1..F5 message one player, F6 everyone,
   F7 / F8 paging (internet games), A alliance (`0x42d94a`,
   `0x42de8e..0x42e10e`); in multiplayer Escape after the end opens
@@ -94,10 +91,6 @@ or a port-only behaviour; the owner decides whether it stays),
   `0x414a00`), freezing the program. The port keeps the screen, the
   counter and the input state unchanged for those frames instead, so the
   window stays responsive; what is shown and heard is the same.
-- **awaiting decision — the cross-fade in 8-bit colour (port only).** The
-  blend `0x414e50` works on 16-bit surfaces only (5:6:5 or 5:5:5). In
-  8-bit mode the port blends the source colours the same way and shows
-  each pixel as the nearest menu-palette colour.
 - **unverified — widgets during the reveal.** The map fade covers the
   whole screen surface (`0x414dd5`) and widgets are redrawn only when
   dirty, so the port hides the title and buttons for the whole reveal and

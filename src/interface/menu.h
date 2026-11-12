@@ -170,9 +170,8 @@ typedef struct MenuSystem {
     const GameData *data;
     char data_directory[1024];
     char save_directory[1024];   /* GameSave: saves and hs.dat (set by the application) */
-    Palette palette;               /* the menu palette, rebuilt for the pages on screen (menu_palette.h) */
+    Palette palette;               /* the menus' colour table: named colours at their rows (menu_palette.h) */
     PaletteMatcher matcher;        /* matches against `palette` */
-    uint8_t cursor_remap[256];     /* MOUSE.R8 colours (game palette) -> menu palette */
     PaletteMatcher game_matcher;   /* the in-game palette, for pages opened over a running game */
     const HudAssets *hud;
     MenuPage *pages[MENU_PAGE_SLOTS];

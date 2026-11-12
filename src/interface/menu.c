@@ -473,26 +473,12 @@ static void post_process_page(MenuSystem *menu, MenuPage *page)
     }
 }
 
-/* Rebuild the menu palette from the pictures of the pages shown without a game
-   underneath, then map every one of their pictures to it again. */
-static void rebuild_menu_palette(MenuSystem *menu)
+/* The menus' colour table: the named colours at their rows (menu_palette.h). */
+static void build_menu_palette(MenuSystem *menu)
 {
-    UiImage *images[MENU_PAGE_SLOTS * (MENU_PAGE_IMAGES + 1)] = {0};
-    int count = 0;
-    for (int p = 0; p < menu->page_count; p++) {
-        MenuPage *page = menu->pages[p];
-        if (page->over_game) continue;
-        if (page->has_background) images[count++] = &page->background;
-        for (int i = 0; i < page->image_count; i++) if (page->images[i].pixels != NULL) images[count++] = &page->images[i];
-    }
-    menu_palette_build(&menu->palette, &menu->data->colours, images, count);
+    menu_palette_build(&menu->palette, &menu->data->colours);
     palette_matcher_free(&menu->matcher);
     palette_matcher_init(&menu->matcher, &menu->palette);
-    for (int i = 0; i < count; i++) ui_image_requantize(images[i], &menu->matcher);
-    for (int c = 0; c < 256; c++) {
-        menu->cursor_remap[c] = c == 0 ? 0 : palette_matcher_index(&menu->matcher, menu->data->palette.red[c],
-                                                                    menu->data->palette.green[c], menu->data->palette.blue[c]);
-    }
 }
 
 bool menu_open(MenuSystem *menu, const char *name)
@@ -531,9 +517,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     }
     ui_script_free(&script);
     post_process_page(menu, page);
-    /* before the palette is rebuilt, so the globe's map and region pictures share it */
     if (strcmp(name, "GLOBE") == 0) globe_open(menu, page);
-    if (!page->over_game) rebuild_menu_palette(menu);
     compute_union(page);
     menu_command_refresh(menu, page);
     if (strcmp(name, "MAINMENU") == 0) menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
@@ -548,10 +532,8 @@ void menu_close_top(MenuSystem *menu)
     MenuPage *page = menu->pages[--menu->page_count];
     if (strcmp(page->name, "GLOBE") == 0) globe_close(menu);
     if (strncmp(page->name, "SCORE", 5) == 0) score_close(menu);
-    bool rebuild = !page->over_game && menu->page_count > 0;
     free_page(page);
     menu->pages[menu->page_count] = NULL;
-    if (rebuild) rebuild_menu_palette(menu);
 }
 
 void menu_close_all(MenuSystem *menu)
@@ -588,7 +570,7 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     snprintf(menu->data_directory, sizeof menu->data_directory, "%s", data_directory);
     palette_matcher_init(&menu->matcher, &data->palette);
     palette_matcher_init(&menu->game_matcher, &data->palette);
-    rebuild_menu_palette(menu);
+    build_menu_palette(menu);
     snprintf(menu->save_directory, sizeof menu->save_directory, "GameSave");
     menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
     menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
