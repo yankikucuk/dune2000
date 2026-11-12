@@ -1154,21 +1154,31 @@ bool menu_input_allowed(MenuSystem *menu)
     return menu->input_enabled;
 }
 
-MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
-                               const char *image, int fps)
+/* A zeroed widget at the end of the page (the CInterface::Add* slot
+   search); NULL when no memory is left. Earlier widget pointers of the
+   page become invalid. */
+static MenuWidget *append_widget(MenuPage *page, MenuWidgetType type, const char *name, int x, int y, int width, int height)
 {
     MenuWidget *widgets = realloc(page->widgets, sizeof *widgets * (size_t)(page->widget_count + 1));
     if (widgets == NULL) return NULL;
     page->widgets = widgets;
-    MenuWidget *anim = &widgets[page->widget_count++];
-    memset(anim, 0, sizeof *anim);
-    anim->type = WIDGET_ANIMATION;
-    snprintf(anim->name, sizeof anim->name, "%s", name);
-    anim->x = x;
-    anim->y = y;
-    anim->width = width;
-    anim->height = height;
-    anim->text_id = -1;
+    MenuWidget *widget = &widgets[page->widget_count++];
+    memset(widget, 0, sizeof *widget);
+    widget->type = type;
+    snprintf(widget->name, sizeof widget->name, "%s", name);
+    widget->x = x;
+    widget->y = y;
+    widget->width = width;
+    widget->height = height;
+    widget->text_id = -1;
+    return widget;
+}
+
+MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                               const char *image, int fps)
+{
+    MenuWidget *anim = append_widget(page, WIDGET_ANIMATION, name, x, y, width, height);
+    if (anim == NULL) return NULL;
     anim->image[0] = menu_page_image(menu, page, image);
     anim->image_count = 1;
     /* the frame width is the widget width (0x475361) */
@@ -1180,6 +1190,47 @@ MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *nam
     anim->hidden_until_step = true;
     compute_union(page);                     /* 0x420dfd..0x420e2c widen the page rectangle */
     return anim;
+}
+
+MenuWidget *menu_add_text_box(MenuSystem *menu, MenuPage *page, const MenuTextBoxSpec *spec)
+{
+    MenuWidget *box = append_widget(page, WIDGET_TEXTBOX, spec->name, spec->x, spec->y, spec->width, spec->height);
+    if (box == NULL) return NULL;
+    box->colour[0] = spec->background;
+    box->colour[1] = spec->highlight;
+    box->colour[2] = spec->lowlight;
+    box->colour[3] = spec->font;
+    box->align = spec->align;
+    box->underline = spec->underline;
+    if (spec->text_key != NULL) box->text_id = menu_text_id(menu, spec->text_key);
+    if (spec->text != NULL) menu_widget_set_text(box, spec->text);
+    compute_union(page);
+    return box;
+}
+
+MenuWidget *menu_add_group_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                               MenuColour fill_colour, MenuColour border_colour, const char *image)
+{
+    MenuWidget *box = append_widget(page, WIDGET_GROUPBOX, name, x, y, width, height);
+    if (box == NULL) return NULL;
+    box->colour[0] = fill_colour;
+    box->colour[1] = border_colour;
+    box->image[0] = menu_page_image(menu, page, image);
+    compute_union(page);
+    return box;
+}
+
+void menu_remove_widget(MenuPage *page, const char *name)
+{
+    remove_widget(page, name);
+}
+
+bool menu_set_background(MenuSystem *menu, MenuPage *page, const char *name)
+{
+    ui_image_free(&page->background);
+    page->has_background = ui_image_load(menu->data_directory, name, active_matcher(menu), &page->background);
+    compute_union(page);
+    return page->has_background;
 }
 
 /* The mouse events of the page on top, each refused while the menus take no

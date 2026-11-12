@@ -145,9 +145,118 @@ static void show_number(MenuPage *page, const char *name, int value)
     menu_widget_set_text(box, text);
 }
 
+/* ---- the practice / multiplayer score table (0x4258f0, 0x425dc0) ---- */
+
+/* The records shown (0x425e09): a computer player, or the player in a
+   practice game. Network players are not modelled. */
+static bool practice_record_shown(const ScoreStats *stats, int index)
+{
+    const ScoreRecord *record = &stats->records[index];
+    return record->computer || index == stats->local_side;
+}
+
+int score_practice_order(const ScoreStats *stats, uint8_t order[8])
+{
+    int count = 0;
+    for (int i = 0; i < 8; i++) count += practice_record_shown(stats, i);
+    for (int i = 0; i < count; i++) order[i] = (uint8_t)i;
+    /* 0x426088: each slot takes the highest place of the slots from it on,
+       swapping as it goes; the order values are record indexes 0..count-1
+       whichever sides were counted (kept as in the original) */
+    for (int i = 0; i < count; i++) {
+        for (int j = i; j < count; j++) {
+            if (stats->records[order[i]].place < stats->records[order[j]].place) {
+                uint8_t swap = order[i];
+                order[i] = order[j];
+                order[j] = swap;
+            }
+        }
+    }
+    return count;
+}
+
+/* One header of the table: centred, underlined, white (0x4260e1..0x42652e). */
+static void add_header(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                       const char *key)
+{
+    MenuColour white = menu_colour(menu, "White");
+    const MenuTextBoxSpec spec = {name, x, y, width, height, COLOUR_NONE, white, COLOUR_NONE, white, key, NULL,
+                                  TEXT_CENTRE, true};
+    menu_add_text_box(menu, page, &spec);
+}
+
+/* One left-aligned box of a row (0x426633..0x426d40). */
+static void add_cell(MenuSystem *menu, MenuPage *page, const char *format, int row, int x, int y, int width,
+                     MenuColour colour, const char *text)
+{
+    char name[32];
+    snprintf(name, sizeof name, format, row);
+    const MenuTextBoxSpec spec = {name, x, y, width, 0x18, COLOUR_NONE, COLOUR_NONE, COLOUR_NONE, colour, NULL, text,
+                                  TEXT_LEFT, false};
+    menu_add_text_box(menu, page, &spec);
+}
+
+static void add_number_cell(MenuSystem *menu, MenuPage *page, const char *format, int row, int x, int y, int width,
+                            MenuColour colour, int32_t value)
+{
+    char text[16];
+    snprintf(text, sizeof text, "%d", value);
+    add_cell(menu, page, format, row, x, y, width, colour, text);
+}
+
+/* The name shown in a row (0x4266ea..0x42682f): "Computer" for a computer
+   player, the player's name for record 0 of a practice game. */
+static const char *practice_row_name(MenuSystem *menu, const ScoreStats *stats, int index)
+{
+    if (stats->records[index].computer) return menu_text(menu, menu_text_id(menu, "UI_Computer"));
+    if (index == 0) return menu->player_name;
+    return "";
+}
+
+static void open_practice_score(MenuSystem *menu, MenuPage *page, const ScoreStats *stats)
+{
+    menu_set_background(menu, page, "scoreMP");
+    menu_remove_widget(page, "dune");
+    bool practice = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH;
+    add_header(menu, page, "title", 0x14, 0x14, 0x258, 0x19, practice ? "TitlePracticeScore" : "TitleMultiScore");
+    add_header(menu, page, "names", 0x57, 0x35, 0x96, 0x18, "PlayerNames");
+    add_header(menu, page, "casualties", 0xeb, 0x35, 0x85, 0x18, "Casualties");
+    add_header(menu, page, "buildings", 0x170, 0x35, 0x7c, 0x18, "Buildings");
+    add_header(menu, page, "spice", 0x1ec, 0x35, 0x3b, 0x18, "Spice");
+    add_header(menu, page, "unit_dest", 0xeb, 0x4d, 0x45, 0x18, "Inflicted");
+    add_header(menu, page, "unit_cas", 0x130, 0x4d, 0x40, 0x18, "Received");
+    add_header(menu, page, "build_cas", 0x170, 0x4d, 0x3c, 0x18, "Lost");
+    add_header(menu, page, "build_dest", 0x1ac, 0x4d, 0x40, 0x18, "Destroyed");
+    add_header(menu, page, "harvested", 0x1ec, 0x4d, 0x3a, 0x18, "Harvested");
+    MenuColour grey = menu_colour(menu, "LGrey");
+    uint8_t order[8];
+    int count = score_practice_order(stats, order);
+    static const char *const ICONS[3] = {"mp_at", "mp_hk", "mp_or"};
+    for (int row = 0, y = 0x65; row < count; row++, y += 0x18) {
+        const ScoreRecord *record = &stats->records[order[row]];
+        char key[24], name[24];
+        snprintf(key, sizeof key, "NetColour%d", record->colour);
+        snprintf(name, sizeof name, "icon%d", row);
+        menu_add_group_box(menu, page, name, 0x57, y + 1, 0x18, 0x18, COLOUR_NONE, COLOUR_NONE,
+                           record->house < 3 ? ICONS[record->house] : NULL);
+        add_cell(menu, page, "name%d", row, 0x71, y, 0x7c, menu_colour(menu, key), practice_row_name(menu, stats, order[row]));
+        add_number_cell(menu, page, "unitdest%d", row, 0xeb, y, 0x45, grey, record->units_destroyed);
+        add_number_cell(menu, page, "unitcas%d", row, 0x130, y, 0x40, grey, record->units_lost);
+        add_number_cell(menu, page, "buildcas%d", row, 0x170, y, 0x3c, grey, record->buildings_lost);
+        add_number_cell(menu, page, "builddest%d", row, 0x1ac, y, 0x40, grey, record->buildings_destroyed);
+        add_number_cell(menu, page, "spice%d", row, 0x1ec, y, 0x3a, grey, record->spice_harvested);
+    }
+}
+
 void score_open(MenuSystem *menu, MenuPage *page)
 {
     score_close(menu);
+    if (menu_get_int(menu, "gGameType") != GAME_TYPE_CAMPAIGN) {
+        /* the CInterface constructor (0x41e2a8) builds the table instead of CreateScore */
+        if (PENDING_VALID) open_practice_score(menu, page, &PENDING_STATS);
+        PENDING_VALID = false;
+        return;
+    }
     ScoreScreen *screen = calloc(1, sizeof *screen);
     if (screen == NULL) return;
     menu->score = screen;
@@ -161,17 +270,20 @@ void score_open(MenuSystem *menu, MenuPage *page)
     static const char *const BAR_COLOURS[3] = {"b", "r", "g"};     /* blue Atreides, red Harkonnen, green Ordos */
     int house = screen->stats.house % 3;
     screen->house_picture = menu_page_image(menu, page, PICTURES[house]);
-    int enemy = 0;
-    for (int s = 0; s < 8; s++) {
-        const ScoreRecord *record = &screen->stats.records[s];
-        if (record->active && s != screen->stats.local_side && record->relation != 0) enemy = record->house % 3;
-    }
-    static const char *const PREFIX[3] = {"u1_", "b1_", "s1_"};
+    /* the enemy's bars (0x42597d): the campaign record of the player's house
+       and gMissionNumber, which the win has already advanced, so the record
+       of the next mission names the enemy; an index past the table or an
+       enemy outside 0..2 loads no enemy bars ("Enemy house not valid") */
+    int record_index = house * 10 + menu_get_int(menu, "gMissionNumber");
+    int enemy = record_index >= 0 && record_index < 30 ? menu->data->campaign[record_index].enemy_house : -1;
+    static const char *const OUR_PREFIX[3] = {"u1_", "b1_", "s1_"};
+    static const char *const THEIR_PREFIX[3] = {"u2_", "b2_", "s2_"};
     for (int i = 0; i < 3; i++) {
         char name[32];
-        snprintf(name, sizeof name, "%s%s", PREFIX[i], BAR_COLOURS[house]);
+        snprintf(name, sizeof name, "%s%s", OUR_PREFIX[i], BAR_COLOURS[house]);
         screen->our_bar[i] = menu_page_image(menu, page, name);
-        snprintf(name, sizeof name, "%s%s", PREFIX[i], BAR_COLOURS[enemy]);
+        if (enemy < 0 || enemy > 2) continue;
+        snprintf(name, sizeof name, "%s%s", THEIR_PREFIX[i], BAR_COLOURS[enemy]);
         screen->their_bar[i] = menu_page_image(menu, page, name);
     }
     char path[1100];

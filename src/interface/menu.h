@@ -252,6 +252,29 @@ bool menu_input_allowed(MenuSystem *menu);
 MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
                                const char *image, int fps);
 
+/* A text box made by code (the split-line AddTextBox 0x4205d0): the
+   colours of a TEXTBOX block, the text.uib key or a literal string. */
+typedef struct MenuTextBoxSpec {
+    const char *name;
+    int x, y, width, height;
+    MenuColour background, highlight, lowlight, font;
+    const char *text_key;        /* text.uib key, NULL none */
+    const char *text;            /* a string shown instead, NULL none */
+    MenuTextAlign align;
+    bool underline;
+} MenuTextBoxSpec;
+
+/* Widgets added by code, like the CInterface::Add* calls of the pages built
+   in code (score, credits). They widen the page rectangle. The returned
+   pointer stays valid until the next widget is added. */
+MenuWidget *menu_add_text_box(MenuSystem *menu, MenuPage *page, const MenuTextBoxSpec *spec);
+MenuWidget *menu_add_group_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                               MenuColour fill_colour, MenuColour border_colour, const char *image);
+/* Remove a widget by name (0x429350 find, 0x420f30 remove). */
+void menu_remove_widget(MenuPage *page, const char *name);
+/* Replace the page's background picture (AddBackground 0x41fc90). */
+bool menu_set_background(MenuSystem *menu, MenuPage *page, const char *name);
+
 /* Requests raised since the last call; returns the count and clears the queue. */
 int menu_take_requests(MenuSystem *menu, MenuRequest *out, int capacity);
 

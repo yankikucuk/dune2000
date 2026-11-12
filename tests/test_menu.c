@@ -667,6 +667,18 @@ int main(void)
     score_totals(&stats, our, their, &our_score, &their_score);
     EXPECT(our_score == (90 + 60 + 27) / 2);
 
+    /* the practice table's rows: the player and the computer players, by
+       elimination place, never eliminated first (0x426088) */
+    ScoreStats practice;
+    memset(&practice, 0, sizeof practice);
+    practice.records[0] = (ScoreRecord){.active = true, .place = 0xff};
+    practice.records[1] = (ScoreRecord){.active = true, .computer = true, .place = 0};
+    practice.records[2] = (ScoreRecord){.active = true, .computer = true, .place = 1};
+    practice.records[5] = (ScoreRecord){.active = true, .place = 0xff};     /* neither computer nor the player */
+    uint8_t order[8];
+    EXPECT(score_practice_order(&practice, order) == 3);
+    EXPECT(order[0] == 0 && order[1] == 2 && order[2] == 1);
+
     HighScoreTable table;
     memset(&table, 0, sizeof table);
     table.new_slot = -1;

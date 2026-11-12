@@ -16,6 +16,8 @@ typedef struct ScoreRecord {
     uint8_t house;
     uint8_t colour;              /* the side's colour (0x510140) */
     uint8_t relation;            /* diplomacy with the player: 0 allied / self, else enemy */
+    bool computer;               /* run by the computer (the opponent record's active flag, 0x4ec3e1) */
+    uint8_t place;               /* elimination order (0x790640), 0xff never eliminated */
     int32_t units_lost, buildings_lost, spice_harvested, units_destroyed, buildings_destroyed;
 } ScoreRecord;
 
@@ -68,6 +70,11 @@ void score_open(MenuSystem *menu, MenuPage *page);
 void score_close(MenuSystem *menu);
 void score_update(MenuSystem *menu, MenuPage *page, const InputState *input);
 void score_draw(MenuSystem *menu, MenuPage *page, Framebuffer *buffer);
+
+/* The row order of the practice / multiplayer score table (0x426061..0x4260df):
+   the first `count` record indexes, sorted by elimination place, highest
+   first (never eliminated, 0xff, at the top). Returns the count. */
+int score_practice_order(const ScoreStats *stats, uint8_t order[8]);
 
 /* The formulas of 11.6, exposed for the tests. */
 void score_targets(const ScoreStats *stats, int our[3], int their[3]);

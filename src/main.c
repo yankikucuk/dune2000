@@ -927,6 +927,8 @@ static void prepare_score(Session *session)
         record->active = side->active;
         record->house = side->house;
         record->colour = side->colour;
+        record->computer = world->opponents[s].active;
+        record->place = world->campaign.elimination_order[s];
         record->relation = world->diplomacy[world->local_side][s];
         record->units_lost = side->units_lost;
         record->buildings_lost = side->buildings_lost;
