@@ -4,6 +4,7 @@
 #include "core/combat.h"
 #include "core/movement.h"
 #include "core/production.h"
+#include "core/rng.h"
 #include "core/unit.h"
 #include "core/world.h"
 
@@ -111,16 +112,47 @@ static void do_guard(World *world, Side *side, GameObject *object, const Order *
     unit_order_guard(world, side, object);
 }
 
+/* Scatter (order 0x43efa0, from 0x43f9d1, spec 10.4): up to eight random
+   facings (rand & 7) are tried with the strict route mode; then the
+   free-neighbour search in mode 0. Either success sends the unit to that
+   tile in state 7. Failing both, the search runs again in mode 2, where
+   friendly units do not block, and the unit steps aside (state 9) towards
+   that tile with state 7 to follow. Units moving into or out of a building,
+   carried or being carried skip the order. */
+static bool scatter_refused_in_state(int state)
+{
+    return state == UNIT_STATE_REPAIRING || state == UNIT_STATE_LEAVE_PAD || state == UNIT_STATE_MOVE_TO_TILE
+        || state == UNIT_STATE_STEP_ASIDE || state == 20 || state == 19 || state == UNIT_STATE_ENTER_BUILDING;
+}
+
+static bool scatter_random_tile(World *world, const GameObject *object, int side, int *x, int *y)
+{
+    const Unit *unit = &object->as.unit;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        int facing = (rng_next(&world->rng) & 7) << 2;
+        next_square_in_direction(unit->tile_x, unit->tile_y, facing, x, y);
+        if (can_unit_use_square(world, *x, *y, object, side, ROUTE_STRICT)) return true;
+    }
+    return false;
+}
+
 static void do_scatter(World *world, Side *side, GameObject *object, const Order *order)
 {
     Unit *unit = &object->as.unit;
     (void)order;
-    if (unit->state == UNIT_STATE_STEP_ASIDE || unit->state == 19 || unit->state == UNIT_STATE_ENTER_BUILDING
-        || unit->state == UNIT_STATE_REPAIRING || unit->state == UNIT_STATE_LEAVE_PAD) return;
+    if (scatter_refused_in_state(unit->state)) return;
     int x, y;
-    if (find_free_neighbour(world, object, side->index, &x, &y)) {
-        unit_order_move(world, side, object, x, y);
+    if (scatter_random_tile(world, object, side->index, &x, &y)
+        || find_free_neighbour_in_mode(world, object, side->index, ROUTE_STRICT, &x, &y)) {
+        if (!unit_set_state(world, object, UNIT_STATE_TRAVEL)) return;
+    } else if (find_free_neighbour_in_mode(world, object, side->index, ROUTE_ATTACK_MOVE, &x, &y)) {
+        if (!unit_set_state(world, object, UNIT_STATE_STEP_ASIDE)) return;
+        unit->previous_state = UNIT_STATE_TRAVEL;
+    } else {
+        return;
     }
+    unit->destination_x = (uint8_t)x;
+    unit->destination_y = (uint8_t)y;
 }
 
 static void do_stop(World *world, Side *side, GameObject *object, const Order *order)

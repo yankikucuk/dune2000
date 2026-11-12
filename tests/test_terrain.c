@@ -310,6 +310,57 @@ static void test_attack_tile_on_route(void)
     free(data);
 }
 
+static void order_scatter(World *world, uint16_t index)
+{
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SCATTER;
+    order.side = 0;
+    order.target_index = NO_OBJECT;
+    order.count = 1;
+    order.list[0] = (int16_t)index;
+    order_execute(world, &order);
+}
+
+/* The scatter order (0x43efa0): a free neighbour sends the unit there in
+   state 7; with every neighbour taken by friends it steps aside through
+   them (mode 2, state 9 then 7); with none usable nothing happens. */
+static void test_scatter(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    GameObject *free_unit = spawn(world, 0, TRIKE, 2, 2);
+    order_scatter(world, free_unit->index);
+    Unit *unit = &free_unit->as.unit;
+    EXPECT(unit->state == UNIT_STATE_TRAVEL);
+    EXPECT(abs(unit->destination_x - 2) <= 1 && abs(unit->destination_y - 2) <= 1);
+    EXPECT(unit->destination_x != 2 || unit->destination_y != 2);
+
+    GameObject *crowded = spawn(world, 0, TRIKE, 8, 8);
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            if (dx != 0 || dy != 0) spawn(world, 0, TRIKE, 8 + dx, 8 + dy);
+    order_scatter(world, crowded->index);
+    Unit *packed = &crowded->as.unit;
+    EXPECT(packed->state == UNIT_STATE_STEP_ASIDE && packed->previous_state == UNIT_STATE_TRAVEL);
+    EXPECT(abs(packed->destination_x - 8) <= 1 && abs(packed->destination_y - 8) <= 1);
+
+    GameObject *walled = spawn(world, 0, TRIKE, 13, 13);
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            if (dx != 0 || dy != 0) make_infantry_only(world, 13 + dx, 13 + dy);
+    order_scatter(world, walled->index);
+    EXPECT(walled->as.unit.state == UNIT_STATE_IDLE && walled->as.unit.destination_x == 13);
+
+    /* units moving to a tile (state 8) ignore the order */
+    GameObject *busy = spawn(world, 0, TRIKE, 2, 12);
+    busy->as.unit.state = UNIT_STATE_MOVE_TO_TILE;
+    order_scatter(world, busy->index);
+    EXPECT(busy->as.unit.state == UNIT_STATE_MOVE_TO_TILE && busy->as.unit.destination_x == 2);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_infantry_only_cell();
@@ -318,5 +369,6 @@ int main(void)
     test_enter_and_attack_building();
     test_planning_joins_own_infantry();
     test_attack_tile_on_route();
+    test_scatter();
     return 0;
 }
