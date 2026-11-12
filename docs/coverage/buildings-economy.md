@@ -20,6 +20,78 @@ tools/mis.py and tools/ev.py over ~/Developer/experiments/dune/source/MISSIONS
 
 The counts are approximate: the rows inside GameLoop and ProcessOrder have no size of their own.
 
+## 0. Fix status (2026-11-12)
+
+The findings below were re-read in text.asm and fixed in the commits named
+here; what is not done is listed in docs/KNOWN-DIFFERENCES.md.
+
+Ranked list (section 3):
+
+| # | Status | Where |
+|---|---|---|
+| 1 SETFLAG | done | campaign.c `campaign_execute_event` (0x43bec2) |
+| 2 SHOWMESSAGE id, S_CHATMSG | done | mission_file.c `message_id` (+0x44), campaign.c `show_message` |
+| 3 TIMER operators | done | campaign.h `TimerOperator`, campaign.c `timer_condition` (unsigned) |
+| 4 CASUALTIES | done | campaign.c `casualties_condition` |
+| 5 automatic outcome only in skirmish | done | campaign.c `campaign_check_events` / `decide_skirmish` (categories, stalemate rule); hostile_seen removed |
+| 6 mission-end navigation | not mine | menus agent; core exposes `Campaign.ended` and the countdown |
+| 7 units without a yard | done | production.c `production_recompute_buildable` |
+| 8 sticky building icons | done | `Side.building_available` (+0x24718) |
+| 9 refunds of lost icons | done | production.c `refund_lost_icons`; port-only refund-0 drop removed |
+| 10 side status schedule | done | campaign.c (tick & 15) >> 1, mode tick & 1, dying counted, `campaign_refresh_all` at start |
+| 11 0x43cef0 | done | `campaign_expose_cloaked_remnant` |
+| 12 ALLEGIANCE 0x457a20 | done | campaign.c `drop_targets_on_side` |
+| 13 crates | partly | hide-crate reveal helper `shroud_reveal_side` exists; the crate pick-up itself is the units-combat agent's (KNOWN-DIFFERENCES "crates") |
+| 14 initial shroud | done | world.c `world_begin_mission` -> shroud.c `shroud_reveal_side` (0x487730); circle at the view centre removed |
+| 15 sale end | done | building.c `building_update` (0x432fb0 ends the tick) |
+| 16 take-over of foreign units | done | building.c `take_over_units_on_cell` (UnitOnTile approximation recorded) |
+| 17 capture | done | building.c `building_capture`; the 0x4a2390 selection call is interface work |
+| 18 turret state 4 / 5 fallback | done | building.c `building_attack_unit`, `building_attack_building` |
+| 19 starport price freeze | done | production.c `production_starport_tick` |
+| 20 LOWMONEY / real pools | done | production.c `production_local_announcements`, `credits_real`; interval difference recorded |
+| 21 drip cancellation | done | credits.c `cancel_opposite_drips` |
+| 22 DEATHPREPPING | done | production.c `announce_death_prepping` |
+| 23 save format | awaiting decision | KNOWN-DIFFERENCES, ADR 0002 entry |
+| 24 INTERVAL | done | campaign.c `interval_condition` |
+| 25 per-tick rand, tick order, smoke and stock draws | done | world.c `world_tick`, building.c `smoke`, production.c stock loop |
+| 26 end countdown MTPS, map reveal on win, tick cap | done | campaign.c `campaign_arm_end_countdown`, game_clock.c cap and MTPS |
+| 27 bloom puff, puff count 4, spread jitter | done | specials.c, world.c `resolve_bloom` |
+| 28 remaining items | see below | |
+
+Part A: A1 done, A2 done (0x435fe0 centre), A3 done, A4 done, A5 done,
+A6 n/a, A7 done, A8 done (only the index is cleared), A9 partly (+0x24784
+renamed `buildings_created` and counted; ReachedUnitLimit open), A10 done,
+A11 done, A12 done, A13 done, A14 done, A15 done, A16 open (MCV deploy in
+unit.c), A17 done, A18 done, A19 done. Port-only list: the repeat-sell
+refusal, the order-38 completeness check, the repair fallback, the state
+reset to IDLE and the SOLD/SILENT barrel gate are gone; the remaining
+guards are recorded as divisions by zero or bounds checks.
+
+Part B: 1, 2, 3 done; 4 done; 5 done; 6 done; 7 done; 8 done; 9 open;
+10 open; 11 done; 12 done; 13 done (dropped at queue time); 14 open
+(upgrade cancel compares type with template); 15 done (refund of the
+total, defect kept); 16: silo overflow and repair flag done, high-tech
+count and float32 slices: slices done, high-tech count open. Purchase
+cell 0, 0 and the +0x262a4 byte: cell done, byte not modelled (no reader).
+
+Part C: 1-5 done, 6 menus agent, 7-9 done, 10 crates (units-combat),
+11 done, 12 done, 13 awaiting decision, 14-19 done, 20 done (SETCASH;
+SETTECH already wrote 0x6b1328), 21 done (eliminations from the first
+tick, every side), 22 done. Setup's 32 renderer draws and the skirmish
+colour and house order are open.
+
+Spec errata found while fixing (spec not edited): 3.4 TIMER coding and
+the SHOWMESSAGE / SETFLAG fields; 3.7 CASUALTIES; 3.7 / 6.11 the
+automatic outcome only in skirmish and network, the countdown re-armed
+every undecided tick with MTPS, the map reveal only in network games,
+the status refresh schedule; 6.5 the drip cancellation moving real
+money; 6.6 units without a yard, sticky building availability (tech-9
+yard test, a first dependency of -1 fails), the starport price freeze
+and stock draws, LOWMONEY on real pools; 6.3 +0x24784 is buildings
+created; 7.3.3 no concrete under a captured yard, the reveal centre;
+7.3.4 the tick ends after 0x432fb0; 7.3.5 re-election by type id and the
+last-starport cancellation.
+
 ## 3 (first). Findings ranked across all three parts
 
 HIGH

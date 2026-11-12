@@ -224,7 +224,42 @@ or a port-only behaviour; the owner decides whether it stays),
   `0x10000` is tested); it does not test `0x80000`, so a building
   destroyed during its sell animation, after the sale already let its
   survivors out (`0x483c61`), gets a second batch. The port does the same
-  (`src/core/building.c`, `state_dying`).
+  (`src/core/building.c`, `state_dying`); the end of the sale leaves the
+  running death countdown alone there too (`0x432fb0`).
+- **kept as original (original defect), awaiting decision — the starport
+  order total is never cleared by a purchase.** `0x43eb70` books the
+  picks into a frigate delivery but leaves `+0x24540`; the refund
+  `0x4579e0` (purchase without a starport, the last starport lost) pays
+  that total, so money of delivered purchases comes back. The port does
+  the same (`src/core/production.c`, `production_starport_refund`).
+- **awaiting decision — divisions by zero of the economy (original
+  defects, not reproduced).** A TIMER `%` condition with timer 0
+  (`0x43b877`), a starport price variation of 0 (`0x456d63`), a building
+  activity rate of 0 (`0x483b6d`), a smoke period of 0 (`0x483ddc`) and
+  the capture of a storage building from a side with capacity 0
+  (`0x4567b2`) divide by zero in the original. The port answers false,
+  keeps the plain price, uses rate / period 1 and moves no spice. No
+  shipped value reaches them.
+- **open — LOWMONEY intervals.** ProductionTick's LOWMONEY uses a voice
+  interval of 2000 ticks (`0x42ecc1`), the refused starport pick one of 0
+  (`0x43eab9`); the port's audio maps every LOWMONEY to 2000.
+- **open — the rest of the production audit.** Held unit slot keeps the
+  factory animating and a complete held unit spawns (`0x42e820`,
+  `0x42eef6`); a unit slot is cleared even when ModelAddUnit fails
+  (`0x42edbf`); order 39 runs past slot 10 (`0x43cf80`); the building
+  cancel refund reads the record's own template (`0x43dbc6`); the
+  upgrade cancel compares the record's type with the order's template
+  and prices the refund at `+0x24544[template]` (`0x43eecd`, `0x43eee2`);
+  the extra high-tech factory count is one-way (`0x42a950`); palace items
+  are charged in icon order (`0x42e550`); starport offers are in template
+  order and upgrade slots hold templates (`0x4576c0`); ReachedUnitLimit
+  is not shown (`0x43e3de`). Details in
+  [coverage/buildings-economy.md](coverage/buildings-economy.md).
+- **open — MCV deploy (`0x48346a..0x483587`, `0x42b130`).** The deployed
+  yard's hit points are `(float)(hp / max) x template hp`; the port
+  multiplies the concrete-adjusted value and writes `0x600000` into the
+  building's flags (that `or` is on the MCV's flags). An MCV on map row 1
+  cannot deploy in the original.
 - **awaiting decision — Death Hand with accuracy 0 (original defect, not
   reproduced).** With `DeathHandAccuracy` 0 the original divides by zero
   (`div` at `0x440522`) and the game crashes; a crash cannot be kept as
@@ -357,10 +392,13 @@ or a port-only behaviour; the owner decides whether it stays),
   (DoProtection `0x402b50`, the oversize split of MonitorGroups) still
   reset the destination group and drop it when nothing moved; only the
   DoAttackBuildings path follows `0x403540` exactly.
-- **unverified — the side's base box (`side + 0x262e8..0x262eb`).** The
-  port derives it from the current buildings (`base_box`); where the
-  original updates it has not been traced. It feeds
-  FindRandomBuildingPosition, the base defend area and Returning groups.
+- **open — the side's base box (`side + 0x262e8..0x262eb`).** BuildableSet
+  (`0x454e27..0x454ff4`) computes it whenever it runs (building added or
+  removed, upgrade, start): the buildings widened by two tiles, or the
+  unit tiles when the corner comes out at (0, 0), clamped to the map. The
+  port now keeps it in `Side.base_top / base_bottom / base_left /
+  base_right`; the opponent still derives its own box from the current
+  buildings (`opponent.c`, `base_box`) and should read these fields.
 - **unverified — x87 precision of the random spreads.** The original
   multiplies in 80-bit registers (`0x401e2f`, `0x40346e`, `0x403596`); the
   port uses doubles. Truncation could differ for rare values.
@@ -404,6 +442,47 @@ or a port-only behaviour; the owner decides whether it stays),
   object now lives there; the port only looks at a building in that
   record, as a unit's state lies elsewhere in the record.
 
+## Mission script, outcome and world
+
+- **kept as original (original defect), awaiting decision — the skirmish
+  stalemate picks the winner by the refreshed side.** When every side
+  left has only unarmed infantry or only unarmed vehicles, `0x43baf7`
+  declares the local side the winner if it is the side CheckEvents
+  refreshed in that tick ((tick & 15) >> 1), otherwise the loser. The
+  port does the same (`src/core/campaign.c`, `decide_skirmish`).
+- **awaiting decision — the start side of spread spice (original defect,
+  not reproduced).** MapTick calls `0x436ba0` with three arguments; the
+  fourth, the side the spice bullets start from, is whatever lies on the
+  stack. The port starts at the local side.
+- **awaiting decision — the outcome speech does not hold the game.** After
+  `S_MISSIONWON` / `S_MISSIONFAILED` the original loops on `0x4589e0`
+  until the speech is over (`0x431a37..0x431a6d`, `0x431c38..0x431c6e`),
+  so the world stands still meanwhile; the port keeps ticking. Playing
+  the two voices belongs to the audio and menu side.
+- **open — Setup's random tables.** After the 64 numbers of the spice
+  pattern `0x789050` Setup draws 32 more for the renderer tables
+  `0x4fc9e0` / `0x4fb930` (`0x44f327..0x44f373`); the port does not draw
+  them, so the random stream starts 32 numbers early.
+- **open — skirmish set-up order.** Colours are rerolled `rand & 7` per
+  player until not 4 or 7 and unique (`0x4324e8..0x4325dc`); the port
+  shuffles. Computer houses are drawn (`rand % 3`, `0x452cfa`) after the
+  opponent record is copied; the port draws them earlier.
+- **open — crates.** The hide crate re-reveals the own units and base
+  through `0x487730` (`0x4870e2`), now `shroud_reveal_side`; the explode
+  crate, the pick-up explosions and sounds and the unit crate's house
+  version (`0x486e70`) are part of the crate work.
+- **open — UnitOnTile in the building take-over.** `0x435880` gates each
+  claimed cell on `0x4a1e70`, which leaves out carryalls, frigates,
+  ornithopters, Death Hands and sandworms and picks the nearest infantry;
+  the port asks `movement_unit_on_tile`, which has no kind filter.
+- **unverified — the player's opponent record at mission start.**
+  `main.c` switches off the computer record of the player's side; H1V1 and
+  O1V1 do not mark it, so the reason given there should be checked.
+- **deferred — network game parts of the tick.** The per-tick random word
+  `0x510528` (`0x43186b`), the map reveal and status refresh on a win or
+  loss (`0x431aee`, `0x431cec`) and the network countdown run only in
+  network games.
+
 ## Platform
 
 - **unverified — Windows.** The game and all tests cross-compile with
@@ -414,7 +493,13 @@ or a port-only behaviour; the owner decides whether it stays),
 ## Earlier substitutions recorded as ADRs
 
 These were decided before the rule above and are listed so the owner can
-review them: [ADR 0004](adr/0004-menu-engine-deviations.md) (menu engine
+review them: [ADR 0002](adr/0002-index-linked-object-pool.md) (the port's own saved
+game format, awaiting decision: a 2026 necessity for now, as it writes
+the `World` image; original `.SAV` files cannot be read, the files
+depend on `sizeof(World)` and the platform, and the post-load steps of
+LoadGame `0x4299c0` — win and loss cleared, `0x437390`, the full reveal
+`0x487730`, the shown power `0xffff` — are not run),
+[ADR 0004](adr/0004-menu-engine-deviations.md) (menu engine
 substitutions). [ADR 0003](adr/0003-route-finder-from-description.md)
 (route finder rebuilt from the description) is superseded by
 [ADR 0006](adr/0006-route-finder-from-the-binary.md).
