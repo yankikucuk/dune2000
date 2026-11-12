@@ -111,12 +111,12 @@ static void test_channels_and_queues(void)
     EXPECT(stolen >= 1);
     /* voices: the house prefix, uniqueness and the interval */
     audio_announce(audio, MESSAGE_BUILDING);
-    EXPECT(audio->queues[0].count == 1 && audio->queues[0].sounds[0] == 3);   /* H_BUILDING */
+    EXPECT(audio_queue_length(&audio->queues[0]) == 1 && audio->queues[0].sounds[0] == 3);   /* H_BUILDING */
     audio_announce(audio, MESSAGE_BUILDING);
-    EXPECT(audio->queues[0].count == 1);                        /* non-unique: dropped while queued */
+    EXPECT(audio_queue_length(&audio->queues[0]) == 1);         /* non-unique: dropped while queued */
     audio_queue_voice(audio, 2, true, 0, 0);
     audio_queue_voice(audio, 2, true, 0, 0);
-    EXPECT(audio->queues[0].count == 2);                        /* unique: queued once */
+    EXPECT(audio_queue_length(&audio->queues[0]) == 2);         /* unique: queued once */
     int16_t mix[2 * 50];
     audio_mix(audio, mix, 50);
     EXPECT(audio->channels[0].busy && mix[0] != 0);             /* the driver started channel 0 */
@@ -148,8 +148,10 @@ static void write_track(const char *path, int16_t a, int16_t b)
     fclose(stream);
 }
 
-/* Music: tracks are found in the music directory ignoring case, menu tracks
-   loop, and a campaign rotation moves on to another track of the house. */
+/* Music: tracks are found in the music directory ignoring case and every
+   track loops (0x458f24); in a campaign game a track's end asks for a new
+   one (0x458f8c), picked with the game's random numbers among the tracks
+   TrackForHouse accepts, never the one that ended (0x4698a0). */
 static void test_music(void)
 {
     GameData *data = calloc(1, sizeof *data);
@@ -159,18 +161,97 @@ static void test_music(void)
     write_track("test_music_dir/OPTIONS.AUD", 1000, 2000);
     write_track("test_music_dir/arakatak.aud", 3000, 4000);
     write_track("test_music_dir/ATREGAIN.AUD", 5000, 6000);
+    write_track("test_music_dir/HARK_BAT.AUD", 7000, 8000);
     audio_set_music_directory(audio, "test_music_dir");
     audio_play_music(audio, "options");
-    EXPECT(audio->music_loaded && audio->music.frame_count == 2);
+    EXPECT(audio->music_loaded && audio->music.frame_count == 2 && audio->music_gain == 100);
     int16_t mix[2 * 6];
     audio_mix(audio, mix, 6);
-    EXPECT(mix[0] == 1000 && mix[2] == 2000 && mix[4] == 1000);       /* loops */
-    audio_set_music_rotation(audio, 0);
+    /* volume 100 of 127 at the centre pan through the channel law */
+    EXPECT(mix[0] == 1000 * (100 * 63 * 2 / 127) / 254 && mix[1] == 1000 * (100 * 64 * 2 / 127) / 254);
+    EXPECT(mix[4] == mix[0] && mix[8] == mix[0]);                    /* loops */
+    EXPECT(!audio->music_track_ended);                                /* not in a game */
+    /* a skirmish game loops without asking */
+    audio->in_game = true;
+    audio_set_campaign_music(audio, false);
     audio_mix(audio, mix, 6);
-    EXPECT(strcmp(audio->music_stem, "options") != 0);              /* moved on at the end */
-    EXPECT(strcmp(audio->music_stem, "arakatak") == 0 || strcmp(audio->music_stem, "atregain") == 0);
+    EXPECT(!audio->music_track_ended);
+    /* a campaign game: the end raises the flag, the pick uses the game RNG */
+    audio_set_campaign_music(audio, true);
+    audio_play_music(audio, "arakatak");
+    audio_mix(audio, mix, 3);
+    EXPECT(audio->music_track_ended && strcmp(audio->music_stem, "arakatak") == 0);
+    Rng rng, copy;
+    rng_seed(&rng, 7);
+    copy = rng;
+    audio_next_track(audio, &rng, 0);
+    EXPECT(!audio->music_track_ended && strcmp(audio->music_stem, "atregain") == 0);    /* the only other one of side 0 */
+    EXPECT(rng.seed != copy.seed);
+    /* side 1: hark_bat and arakatak; from hark_bat the pick is arakatak */
+    audio_play_music(audio, "hark_bat");
+    audio->music_track_ended = true;
+    audio_next_track(audio, &rng, 1);
+    EXPECT(strcmp(audio->music_stem, "arakatak") == 0);
+    /* nothing else to pick: the track stays (the original would loop forever) */
+    remove("test_music_dir/ATREGAIN.AUD");
+    audio->music_track_ended = true;
+    audio_next_track(audio, &rng, 0);
+    EXPECT(strcmp(audio->music_stem, "arakatak") == 0);
     audio_play_music(audio, "missing");
     EXPECT(!audio->music_loaded);
+    audio_free(audio);
+    free(audio);
+    free(data);
+}
+
+/* 0x458760 .. 0x4589e0: non-unique requests queue behind a speaking
+   channel 0, a ring holds four, unique duplicates are checked in their
+   own ring only, and the rings can be reset. */
+static void test_voice_rings(void)
+{
+    GameData *data = make_data();
+    Audio *audio = calloc(1, sizeof *audio);
+    audio_init(audio, data, "/nonexistent", 0);
+    for (int i = 0; i < 4; i++) {
+        audio->cache[i].samples = calloc(100, sizeof(int16_t));
+        audio->cache[i].frame_count = 100;
+        audio->cache[i].channels = 1;
+        audio->cache[i].sample_rate = 22050;
+        audio->cached[i] = true;
+    }
+    audio_queue_voice(audio, 1, true, 0, 0);
+    int16_t mix[2 * 10];
+    audio_mix(audio, mix, 10);
+    EXPECT(audio->channels[0].busy && audio->channels[0].sound == 1 && audio->channels[0].volume == 100);
+    audio_queue_voice(audio, 2, false, 0, 0);                    /* a unit answer while channel 0 speaks */
+    EXPECT(audio_queue_length(&audio->queues[0]) == 1);
+    audio_queue_voice(audio, 3, false, 0, 0);                    /* the ring holds something: dropped */
+    EXPECT(audio_queue_length(&audio->queues[0]) == 1);
+    static const int SOUNDS[6] = {0, 2, 3, 5, 6, 7};
+    for (int i = 0; i < 6; i++) audio_queue_voice(audio, SOUNDS[i], true, 0, 1);
+    EXPECT(audio_queue_length(&audio->queues[1]) == 4);          /* 0, 2, 3, 5: full with one slot free */
+    audio_queue_voice(audio, 3, true, 0, 0);                     /* 3 waits in the other ring only */
+    EXPECT(audio_queue_length(&audio->queues[0]) == 2);
+    audio_reset_voice_queues(audio);
+    EXPECT(!audio_speech_pending(audio) == !audio->channels[0].busy && audio_queue_length(&audio->queues[1]) == 0);
+    /* in the game speech plays at gSFXVolume */
+    audio->channels[0].busy = false;
+    audio->in_game = true;
+    audio->sfx_volume = 60;
+    audio_queue_voice(audio, 3, true, 0, 0);
+    audio_mix(audio, mix, 10);
+    EXPECT(audio->channels[0].sound == 3 && audio->channels[0].volume == 60);
+    /* positional: 7 x 5 tiles around the centre are on screen, the right pan stops at 0x70 */
+    audio->sfx_volume = 100;
+    audio->map_width = 64;
+    audio->view_centre_x = 10;
+    audio->view_centre_y = 10;
+    audio_play_effect_at(audio, 0, 17, 15);
+    EXPECT(audio->channels[1].pan == 0x40 && audio->channels[1].volume == 50);
+    audio_play_effect_at(audio, 0, 18, 10);
+    EXPECT(audio->channels[2].pan == 0x80 - (0x40 - 8 * 64 / 64) && audio->channels[2].volume == 35 - 8 * 35 / 64);
+    audio_play_effect_at(audio, 0, 63, 10);
+    EXPECT(audio->channels[3].pan == 0x70);
     audio_free(audio);
     free(audio);
     free(data);
@@ -182,5 +263,6 @@ int main(void)
     test_sound_rs();
     test_channels_and_queues();
     test_music();
+    test_voice_rings();
     return 0;
 }

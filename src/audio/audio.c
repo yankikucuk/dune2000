@@ -1,7 +1,9 @@
 #include "audio/audio.h"
 #include "data/file_bytes.h"
+#include "core/text.h"
 #include "data/uib.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,8 +27,7 @@ bool audio_init(Audio *audio, const GameData *data, const char *data_directory, 
     audio->enabled = true;
     audio->local_house = local_house;
     audio->map_width = 64;
-    audio->music_rotation_house = -1;
-    audio->music_random = 0x2545f491u;
+    audio->music_gain = 100;
     file_path_join(audio->music_directory, sizeof audio->music_directory, data_directory, "music");
     for (int c = 0; c < AUDIO_CHANNELS; c++) audio->channels[c].sound = -1;
     char path[1200];
@@ -115,33 +116,74 @@ int audio_play_sample(Audio *audio, int sound, int pan, int volume, int first_ch
 
 void audio_play_effect_at(Audio *audio, int sound, int tile_x, int tile_y)
 {
-    int dx = tile_x - audio->view_centre_x;
-    int dy = tile_y - audio->view_centre_y;
-    bool on_screen = abs(dx) <= VIEW_TILES_X / 2 + 1 && abs(dy) <= VIEW_TILES_Y / 2 + 1;
+    /* 0x458460: half the view is 240 >> 5 = 7 tiles across and 190 >> 5 = 5
+       down; a sound within that of the view centre is "on screen" */
+    int dx = abs(audio->view_centre_x - tile_x);
+    int dy = abs(audio->view_centre_y - tile_y);
     int width = audio->map_width > 0 ? audio->map_width : 64;
     int pan = PAN_CENTRE;
-    int volume = VOLUME_ON_SCREEN;
-    if (!on_screen) {
-        int shift = 64 * abs(dx) / width;
-        pan = dx < 0 ? PAN_CENTRE - shift : PAN_CENTRE + shift;
+    if (dx > VIEW_TILES_X / 2) {
+        pan = PAN_CENTRE - dx * 64 / width;
         if (pan < PAN_MINIMUM) pan = PAN_MINIMUM;
-        if (pan > 0x7f - PAN_MINIMUM) pan = 0x7f - PAN_MINIMUM;
-        int distance = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-        volume = 35 - 35 * distance / width;
+        if (tile_x > audio->view_centre_x) pan = 2 * PAN_CENTRE - pan;    /* mirrored: at most 0x70 */
+    }
+    int volume = VOLUME_ON_SCREEN;
+    if (dx > VIEW_TILES_X / 2 || dy > VIEW_TILES_Y / 2) {
+        int distance = dx > dy ? dx : dy;
+        volume = distance < width ? 35 - distance * 35 / width : 5;
         if (volume < 5) volume = 5;
     }
     volume = volume * audio->sfx_volume / 100;
     audio_play_sample(audio, sound, pan, volume, 1, AUDIO_CHANNELS - 1, POLICY_STEAL_QUIETER);
 }
 
-static bool voice_queued_or_playing(const Audio *audio, int sound)
+/* 0x4585e0: a ring is empty when its read and write indexes meet. */
+static bool queue_empty(const VoiceQueue *queue)
 {
-    for (int q = 0; q < 2; q++) {
-        for (int i = 0; i < audio->queues[q].count; i++) {
-            if (audio->queues[q].sounds[i] == sound) return true;
-        }
+    return queue->head == queue->tail;
+}
+
+int audio_queue_length(const VoiceQueue *queue)
+{
+    return (queue->head - queue->tail + VOICE_QUEUE_SLOTS) % VOICE_QUEUE_SLOTS;
+}
+
+bool audio_speech_pending(const Audio *audio)
+{
+    return audio->channels[0].busy || !queue_empty(&audio->queues[0]) || !queue_empty(&audio->queues[1]);
+}
+
+void audio_reset_voice_queues(Audio *audio)
+{
+    for (int q = 0; q < 2; q++) audio->queues[q].head = audio->queues[q].tail = 0;
+}
+
+/* 0x458640: the request already waits in the ring of its own priority. */
+static bool queued_in_ring(const VoiceQueue *queue, int sound)
+{
+    for (int i = queue->tail; i != queue->head; i = (i + 1) % VOICE_QUEUE_SLOTS) {
+        if (queue->sounds[i] == sound) return true;
     }
-    return audio->channels[0].busy && audio->channels[0].sound == sound;
+    return false;
+}
+
+/* 0x4586b0: appends unless the ring is full (the slot before the read
+   index stays free, so a ring holds four). */
+static void enqueue(VoiceQueue *queue, int sound)
+{
+    int next = (queue->head + 1) % VOICE_QUEUE_SLOTS;
+    if (next == queue->tail) return;
+    queue->sounds[queue->head] = sound;
+    queue->head = next;
+}
+
+/* 0x4587c2 .. 0x4587ed: while channel 0 speaks, S_MONEYTICK neither
+   queues behind it nor lets anything queue behind itself. */
+static bool money_tick_blocks(const Audio *audio, int sound)
+{
+    if (!audio->channels[0].busy) return false;
+    int money_tick = audio_sound_id(audio, "S_MONEYTICK");
+    return sound == money_tick || audio->channels[0].sound == money_tick;
 }
 
 void audio_queue_voice(Audio *audio, int sound, bool unique, int interval, int priority)
@@ -150,30 +192,33 @@ void audio_queue_voice(Audio *audio, int sound, bool unique, int interval, int p
     if (interval > 0) {
         /* 0x45879a: the time stamp moves before the duplicate check, so a
            request dropped as a duplicate still restarts the interval */
-        if (audio->last_played[sound] != 0 && audio->tick - audio->last_played[sound] < (uint32_t)interval) return;
+        if (audio->last_played[sound] != 0 && audio->last_played[sound] + (uint32_t)interval > audio->tick) return;
         audio->last_played[sound] = audio->tick;
     }
-    if (!unique) {
-        if (audio->queues[0].count > 0 || audio->queues[1].count > 0 || audio->channels[0].busy) return;
-    } else if (voice_queued_or_playing(audio, sound)) {
-        return;
-    }
     VoiceQueue *queue = &audio->queues[priority ? 1 : 0];
-    if (queue->count >= VOICE_QUEUE_SLOTS) return;
-    queue->sounds[queue->count++] = sound;
+    if (!unique) {
+        /* 0x4587a5: only into empty rings, also while channel 0 speaks */
+        if (!queue_empty(&audio->queues[0]) || !queue_empty(&audio->queues[1]) || money_tick_blocks(audio, sound)) return;
+    } else {
+        /* 0x458800: not while the same sound speaks, nor twice in its ring */
+        if (audio->channels[0].busy && audio->channels[0].sound == sound) return;
+        if (queued_in_ring(queue, sound)) return;
+    }
+    enqueue(queue, sound);
 }
 
-/* The driver of the voice queues (0x4589e0): one speech sample on channel 0 at a time. */
+/* The driver of the voice queues (0x4589e0): one speech sample on channel 0
+   at a time, the high ring first (0x458710), at gSFXVolume in game and
+   100 in the menus on the mixer's 0..127 scale (0x458b1f .. 0x458b33). */
 static void drive_voice_queue(Audio *audio)
 {
     if (audio->channels[0].busy) return;
     for (int q = 1; q >= 0; q--) {
         VoiceQueue *queue = &audio->queues[q];
-        if (queue->count == 0) continue;
-        int sound = queue->sounds[0];
-        memmove(queue->sounds, queue->sounds + 1, sizeof(int) * (size_t)(queue->count - 1));
-        queue->count--;
-        audio_play_sample(audio, sound, PAN_CENTRE, 127 * audio->sfx_volume / 100, 0, 0, POLICY_ALWAYS_STEAL);
+        if (queue_empty(queue)) continue;
+        int sound = queue->sounds[queue->tail];
+        queue->tail = (queue->tail + 1) % VOICE_QUEUE_SLOTS;
+        audio_play_sample(audio, sound, PAN_CENTRE, audio->in_game ? audio->sfx_volume : 100, 0, 0, POLICY_ALWAYS_STEAL);
         return;
     }
 }
@@ -318,6 +363,8 @@ void audio_play_music(Audio *audio, const char *stem)
     snprintf(name, sizeof name, "%s.aud", stem);
     if (!file_find_nocase(audio->music_directory, name, path, sizeof path)) return;
     audio->music_loaded = aud_load(path, &audio->music);
+    /* PlayMusic (0x459088): gCDVolume in the game, 100 elsewhere */
+    audio->music_gain = audio->in_game ? audio->music_volume : 100;
 }
 
 void audio_set_music_directory(Audio *audio, const char *directory)
@@ -325,9 +372,10 @@ void audio_set_music_directory(Audio *audio, const char *directory)
     snprintf(audio->music_directory, sizeof audio->music_directory, "%s", directory != NULL ? directory : "");
 }
 
-void audio_set_music_rotation(Audio *audio, int house)
+void audio_set_campaign_music(Audio *audio, bool campaign)
 {
-    audio->music_rotation_house = house;
+    audio->music_campaign = campaign;
+    audio->music_track_ended = false;
 }
 
 void audio_stop_music(Audio *audio)
@@ -340,33 +388,101 @@ void audio_stop_music(Audio *audio)
     audio->music_position = 0;
 }
 
-/* TrackForHouse (0x469b10): the shared tracks, plus the house's own ones. */
-static bool track_for_house(const char *stem, int house)
+/* TrackForHouse (0x469b10, names compared ignoring case): the house's own
+   tracks for gSideId 0 / 1 / 2, plus the shared ones for every side. */
+static bool track_for_house(const char *name, int side)
 {
-    static const char *const SHARED[] = {"arakatak", "fightpwr", "fremen", "landsand", "robotix", "spicesct",
-                                         "undercon", "waitgame", "soldappr", "plotting", "ambush"};
-    for (size_t i = 0; i < sizeof SHARED / sizeof SHARED[0]; i++) if (strcmp(stem, SHARED[i]) == 0) return true;
-    if (house == 0) return strcmp(stem, "atregain") == 0;
-    if (house == 1) return strcmp(stem, "hark_bat") == 0 || strcmp(stem, "risehark") == 0;
-    if (house == 2) return strcmp(stem, "entordos") == 0;
+    static const char *const SHARED[] = {"arakatak.aud", "fightpwr.aud", "fremen.aud", "landsand.aud", "robotix.aud",
+                                         "spicesct.aud", "undercon.aud", "waitgame.aud", "soldappr.aud", "plotting.aud",
+                                         "ambush.aud"};
+    if (side == 0 && text_compare_nocase(name, "atregain.aud") == 0) return true;
+    if (side == 1 && (text_compare_nocase(name, "hark_bat.aud") == 0 || text_compare_nocase(name, "risehark.aud") == 0)) return true;
+    if (side == 2 && text_compare_nocase(name, "entordos.aud") == 0) return true;
+    for (size_t i = 0; i < sizeof SHARED / sizeof SHARED[0]; i++) {
+        if (text_compare_nocase(name, SHARED[i]) == 0) return true;
+    }
     return false;
 }
 
-/* 0x469870: a random accepted track other than the one that ended. */
-static void next_track(Audio *audio)
+#define MUSIC_LIST_ENTRIES 50           /* the 0x500-byte stack list holds 50 names of 15 bytes */
+#define MUSIC_NAME_SIZE 16
+
+typedef struct TrackList {
+    char names[MUSIC_LIST_ENTRIES][MUSIC_NAME_SIZE];
+    int count;
+    int side;
+} TrackList;
+
+static bool collect_track(const char *name, void *context)
 {
-    static const char *const ALL[] = {"arakatak", "fightpwr", "fremen", "landsand", "robotix", "spicesct", "undercon",
-                                      "waitgame", "soldappr", "plotting", "ambush", "atregain", "hark_bat", "risehark",
-                                      "entordos"};
-    const int count = (int)(sizeof ALL / sizeof ALL[0]);
-    for (int attempt = 0; attempt < 64; attempt++) {
-        audio->music_random = audio->music_random * 1103515245u + 12345u;
-        const char *stem = ALL[(audio->music_random >> 16) % (unsigned)count];
-        if (strcmp(stem, audio->music_stem) == 0 || !track_for_house(stem, audio->music_rotation_house)) continue;
-        audio_play_music(audio, stem);
-        if (audio->music_loaded) return;
+    TrackList *list = context;
+    if (strlen(name) >= MUSIC_NAME_SIZE || !track_for_house(name, list->side)) return true;
+    snprintf(list->names[list->count], MUSIC_NAME_SIZE, "%s", name);
+    list->count++;
+    return list->count < MUSIC_LIST_ENTRIES;
+}
+
+static int compare_names(const void *a, const void *b)
+{
+    return text_compare_nocase((const char *)a, (const char *)b);
+}
+
+/* strnicmp(candidate, current, strlen(current)) == 0 (0x469a52). */
+static bool starts_with_current(const char *candidate, const char *current)
+{
+    size_t length = strlen(current);
+    for (size_t i = 0; i < length; i++) {
+        if (tolower((unsigned char)candidate[i]) != tolower((unsigned char)current[i])) return false;
     }
-    audio->music_position = 0;    /* nothing else found: replay */
+    return true;
+}
+
+void audio_next_track(Audio *audio, Rng *rng, int side)
+{
+    if (!audio->music_track_ended) return;
+    audio->music_track_ended = false;
+    static TrackList list;
+    list.count = 0;
+    list.side = side;
+    if (audio->music_directory[0] == 0 || !file_list_directory(audio->music_directory, ".aud", collect_track, &list)) return;
+    if (list.count == 0) return;    /* "No music tracks found" */
+    qsort(list.names, (size_t)list.count, sizeof list.names[0], compare_names);
+    bool any_other = false;
+    for (int i = 0; i < list.count; i++) any_other |= !starts_with_current(list.names[i], audio->music_stem);
+    if (!any_other) return;         /* the original would draw forever here */
+    const char *pick;
+    do {
+        pick = list.names[rng_next(rng) % (uint32_t)list.count];
+    } while (starts_with_current(pick, audio->music_stem));
+    char stem[MUSIC_NAME_SIZE];
+    snprintf(stem, sizeof stem, "%.*s", (int)strlen(pick) - 4, pick);
+    for (char *c = stem; *c; c++) *c = (char)tolower((unsigned char)*c);
+    audio_play_music(audio, stem);
+}
+
+/* The music through the channel law at the centre pan, at music_gain. */
+static void mix_music(Audio *audio, int16_t *out, int frames)
+{
+    if (!audio->music_loaded || audio->music.frame_count == 0) return;
+    if (audio->in_game) audio->music_gain = audio->music_volume;    /* the game loop follows gCDVolume (0x430d7f) */
+    int left_gain = audio->music_gain * (0x7f - PAN_CENTRE) * 2 / 0x7f;
+    int right_gain = audio->music_gain * PAN_CENTRE * 2 / 0x7f;
+    for (int f = 0; f < frames; f++) {
+        if (audio->music_position >= audio->music.frame_count) {
+            /* RefillMusic (0x458f24): the track starts over; in a running
+               campaign game it also asks for another one (0x458f8c) */
+            audio->music_position = 0;
+            if (audio->in_game && audio->music_campaign) audio->music_track_ended = true;
+        }
+        size_t frame = audio->music_position;
+        int32_t left = audio->music.samples[frame * (size_t)audio->music.channels];
+        int32_t right = audio->music.channels > 1 ? audio->music.samples[frame * 2 + 1] : left;
+        audio->music_position++;
+        int32_t l = out[f * 2] + left * left_gain / 254;
+        int32_t r = out[f * 2 + 1] + right * right_gain / 254;
+        out[f * 2] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+        out[f * 2 + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+    }
 }
 
 void audio_mix(Audio *audio, int16_t *out, int frames)
@@ -400,21 +516,5 @@ void audio_mix(Audio *audio, int16_t *out, int frames)
             out[f * 2 + 1] = (int16_t)(right > 32767 ? 32767 : right < -32768 ? -32768 : right);
         }
     }
-    if (audio->music_loaded && audio->music.frame_count > 0) {
-        for (int f = 0; f < frames; f++) {
-            if (audio->music_position >= audio->music.frame_count) {
-                if (audio->music_rotation_house >= 0) next_track(audio);
-                else audio->music_position = 0;
-                if (!audio->music_loaded || audio->music.frame_count == 0) break;
-            }
-            size_t frame = audio->music_position;
-            int32_t left = audio->music.samples[frame * (size_t)audio->music.channels];
-            int32_t right = audio->music.channels > 1 ? audio->music.samples[frame * 2 + 1] : left;
-            audio->music_position++;
-            int32_t l = out[f * 2] + left * audio->music_volume / 100;
-            int32_t r = out[f * 2 + 1] + right * audio->music_volume / 100;
-            out[f * 2] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
-            out[f * 2 + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-        }
-    }
+    mix_music(audio, out, frames);
 }

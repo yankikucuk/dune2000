@@ -874,8 +874,11 @@ static void enter_game(Session *session)
     game_clock_rebuild_schedule(&session->clock);
     session->pending_speed = 0;
     session->audio.local_house = session->world.sides[session->world.local_side].house;
-    /* campaign missions move on to another track when one ends; skirmish loops arakatak */
-    audio_set_music_rotation(&session->audio, session->house ? house_index(session->house) : -1);
+    /* campaign games move on to another track when one ends (0x458f7a); the
+       voice rings start empty (ResetSoundQueues 0x43098e) */
+    session->audio.in_game = true;
+    audio_reset_voice_queues(&session->audio);
+    audio_set_campaign_music(&session->audio, session->house != 0);
     audio_play_music(&session->audio, mission_music(session));
 }
 
@@ -931,6 +934,7 @@ static void leave_game(Session *session)
 {
     MenuSystem *menu = &session->menu;
     session->in_game = false;
+    audio_reset_voice_queues(&session->audio);    /* the game ends (0x431ef1) */
     menu_close_all(menu);
     menu->over_game = false;
     menu_open(menu, "ABORTING");
@@ -1063,7 +1067,7 @@ static void run_speed_order(Session *session)
    or playing on the speech channel. */
 static bool speech_playing(const Audio *audio)
 {
-    return audio->channels[0].busy || audio->queues[0].count > 0 || audio->queues[1].count > 0;
+    return audio_speech_pending(audio);
 }
 
 /* The cursor of the menu loop (0x42a62a -> 0x40b2b0): the one the page asks
@@ -1136,7 +1140,6 @@ static bool handle_requests(Session *session, bool *quit)
             start_movie(session, request->text);
             break;
         case MENU_REQUEST_MUSIC:
-            audio_set_music_rotation(&session->audio, -1);    /* menu tracks loop */
             audio_play_music(&session->audio, request->text);
             break;
         case MENU_REQUEST_PLAY_TRACK:
@@ -1254,7 +1257,8 @@ static int run_game(Session *session)
     MenuSystem *menu = &session->menu;
     game_clock_init(&session->clock);
     if (session->in_game) {
-        audio_set_music_rotation(&session->audio, session->house ? house_index(session->house) : -1);
+        session->audio.in_game = true;
+        audio_set_campaign_music(&session->audio, session->house != 0);
         audio_play_music(&session->audio, mission_music(session));
     }
     else open_start_pages(session);
@@ -1270,6 +1274,9 @@ static int run_game(Session *session)
         if (elapsed < FRAME_MILLISECONDS) platform_sleep_ms(FRAME_MILLISECONDS - elapsed);
         frame_start = platform_ticks_ms();
         platform_poll(platform, &input);
+        /* 0x4d9ce8 == 2: the option volumes apply; 0x469870 once per frame */
+        session->audio.in_game = session->in_game;
+        if (session->in_game) audio_next_track(&session->audio, &session->world.rng, session->world.local_side);
         unsigned now = platform_ticks_ms();
         if (session->movie_playing) {
             play_movie(session, platform, &input, sound);
