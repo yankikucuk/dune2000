@@ -4,6 +4,7 @@
 #include "core/credits.h"
 #include "core/delivery.h"
 #include "core/explosion.h"
+#include "core/movement.h"
 #include "core/production.h"
 #include "core/shroud.h"
 #include "core/unit.h"
@@ -265,6 +266,35 @@ static void lay_skirt(World *world, const BuildingTemplate *template, int x, int
     }
 }
 
+/* GetNextUnitOnTile (0x4a20a0): a unit standing on (x, y) or bound for
+   it, sandworms, aircraft, carried and consumed units left out. */
+static bool unit_on_cell(const World *world, const Unit *unit, int x, int y)
+{
+    if (world->data->templates.units[unit->template_index].special_kind == KIND_SANDWORM) return false;
+    if (unit->flags & (UNIT_AIR | UNIT_CARRIED | UNIT_CONSUMED)) return false;
+    return (unit->next_tile_x == x && unit->next_tile_y == y) || (unit->tile_x == x && unit->tile_y == y);
+}
+
+/* 0x43592d..0x435a14: when UnitOnTile (0x4a1e70) finds a unit on a solid
+   cell the building claims, every unit of that cell's occupant side on
+   the cell (0x4a20a0) that is not the new owner's is counted as lost by
+   its side and handed to the owner (0x456200 with keep_state 0). */
+static void take_over_units_on_cell(World *world, int new_side, int x, int y)
+{
+    uint32_t flags = map_cell(&world->map, x, y)->flags;
+    int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
+    if (!(flags & OCCUPANCY_MASK) || occupant == new_side) return;
+    if (movement_unit_on_tile(world, occupant, x, y) == NULL) return;
+    Side *owner = &world->sides[occupant];
+    for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
+        const Unit *unit = &side_object(owner, i)->as.unit;
+        if (!unit_on_cell(world, unit, x, y)) continue;
+        owner->units_lost++;
+        owner->units_lost_per_template[unit->template_index]++;
+        unit_transfer_side(world, occupant, i, new_side, false);
+    }
+}
+
 /* 0x435880: write the footprint into the cell flags. */
 static void claim_cells(World *world, Side *side, GameObject *object)
 {
@@ -280,7 +310,7 @@ static void claim_cells(World *world, Side *side, GameObject *object)
                 cell->flags &= ~(uint32_t)CELL_BUILD_ON;
             }
             if (!footprint_bit(template->solid_mask, column, row)) continue;
-            /* foreign units standing here are handed over by the combat milestone */
+            take_over_units_on_cell(world, side->index, cx, cy);
             cell->flags = (cell->flags & ~0x8007u) | (uint32_t)side->index | CELL_BUILDING;
             bool drive_on = false;
             if (template->kind == BUILDING_KIND_REPAIR_PAD) drive_on = !(column == 1 && row == 1);

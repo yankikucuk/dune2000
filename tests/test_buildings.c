@@ -677,6 +677,25 @@ static void test_money_rules(void)
     free(data);
 }
 
+/* 0x435880: a new building takes over the foreign units standing on its
+   solid cells, counted as lost by their side (0x456200). */
+static void test_take_over_units(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    uint16_t trike = unit_spawn(world, 1, TRIKE, 3, 3, 3, 3, 0, 0);
+    unit_spawn(world, 0, TRIKE, 10, 10, 10, 10, 0, 0);
+    EXPECT(trike != NO_OBJECT && world->sides[0].lists[OBJECT_UNIT].count == 1);
+    building_spawn(world, 0, WINDTRAP, 2, 2, true, false, true);
+    EXPECT(world->sides[1].units_lost == 1 && world->sides[1].units_lost_per_template[TRIKE] == 1);
+    EXPECT(world->sides[0].lists[OBJECT_UNIT].count == 2);
+    const Unit *old = &side_object(&world->sides[1], trike)->as.unit;
+    EXPECT(old->state == UNIT_STATE_DYING && (old->flags & UNIT_CONSUMED));
+    EXPECT((map_cell(&world->map, 3, 3)->flags & CELL_OCCUPANT_SIDE_MASK) == 0);
+    free(world);
+    free(data);
+}
+
 /* The end of a sale (0x483cc7, 0x432fb0): state 17 and 0x20000, and the
    tick ends; the building goes in the next tick, or, when it was
    destroyed during the sale, when its death countdown runs out. State 4
@@ -727,6 +746,7 @@ int main(void)
     test_buildable_set();
     test_money_rules();
     test_sale_end_and_attack_states();
+    test_take_over_units();
     test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();
