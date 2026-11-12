@@ -44,8 +44,8 @@ uint16_t explosion_spawn_audible(World *world, int side_index, int type, int32_t
 
 static int32_t decay_velocity(int32_t velocity)
 {
-    /* velocity *= 0.92 (constant 0x4d40c8), truncated towards zero */
-    return (int32_t)((float)velocity * 0.92f);
+    /* velocity *= 0.92 (double constant 0x4d40c8), truncated towards zero by _ftol */
+    return (int32_t)((double)velocity * 0.92);
 }
 
 bool explosion_tick(World *world, Side *side, GameObject *object)
@@ -66,18 +66,17 @@ bool explosion_tick(World *world, Side *side, GameObject *object)
         explosion->velocity_y = decay_velocity(explosion->velocity_y);
     }
     if (explosion->flags & EXPLOSION_MUZZLE_PATTERN) {
-        /* The frame never changes: bit `tick` of the template byte +0x01
-           switches the flash on or off for eight ticks. */
+        /* 0x486065: the frame never changes; bit `tick` of the template
+           byte +0x01 shows the flash (0x800 cleared), a clear bit hides it,
+           for eight ticks, and the flash never rises */
         uint8_t pattern = world->data->templates.explosions[explosion->type].frame_mask;
         if (pattern & (1u << explosion->delay)) {
-            explosion->flags |= EXPLOSION_MUZZLE_VISIBLE;
+            explosion->flags &= ~(uint32_t)EXPLOSION_MUZZLE_HIDDEN;
         } else {
-            explosion->flags &= ~(uint32_t)EXPLOSION_MUZZLE_VISIBLE;
+            explosion->flags |= EXPLOSION_MUZZLE_HIDDEN;
         }
         explosion->delay++;
-        if (explosion->delay >= MUZZLE_PATTERN_TICKS) {
-            return false;
-        }
+        return explosion->delay != MUZZLE_PATTERN_TICKS;
     } else if (explosion->delay > 0) {
         explosion->delay--;
     } else {

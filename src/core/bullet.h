@@ -1,5 +1,6 @@
-/* Bullets (spec 8.3, 8.5). This milestone covers creation and straight
-   flight with landing; damage and homing arrive with the combat milestone. */
+/* Bullets (spec 8.3, 8.5): creation (ModelAddBullet) and the per-tick
+   flight of straight, ballistic, dropped, sound-wave and homing bullets
+   with their landing, damage and hit explosions (0x4840f0). */
 #ifndef DUNE2000_CORE_BULLET_H
 #define DUNE2000_CORE_BULLET_H
 

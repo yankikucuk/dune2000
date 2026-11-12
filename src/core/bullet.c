@@ -1,4 +1,5 @@
 #include "core/bullet.h"
+#include "core/building.h"
 #include "core/combat.h"
 #include "core/explosion.h"
 #include "core/shroud.h"
@@ -85,15 +86,16 @@ static bool cell_has_spice(const Map *map, int x, int y)
     return map_contains(map, x, y) && (map_cell((Map *)map, x, y)->flags & CELL_SPICE_MASK) != 0;
 }
 
-/* Spice landing of the SpiceExpl bullet (0x4849e0..0x484b2a). */
+/* Spice landing of the SpiceExpl bullet (0x4849c7..0x484b4b): the cell
+   becomes tile 0x31a with its wear cleared, thick spice when it and its
+   eight neighbours all hold spice, else thin spice with its radar pixel
+   repainted; then the spice tiles of the 3 x 3 block are fitted anew
+   (0x4368e0). "Spice falling onto non-sandy surface" is a warning only. */
 static void seed_spice(World *world, int tile_x, int tile_y)
 {
     Map *map = &world->map;
-    if (!map_contains(map, tile_x, tile_y)) {
-        return;
-    }
+    if (!map_contains(map, tile_x, tile_y)) return;
     MapCell *cell = map_cell(map, tile_x, tile_y);
-    /* "Spice falling onto non-sandy surface" is a warning only */
     bool surrounded = cell_has_spice(map, tile_x, tile_y);
     for (int dy = -1; dy <= 1 && surrounded; dy++) {
         for (int dx = -1; dx <= 1 && surrounded; dx++) {
@@ -106,158 +108,212 @@ static void seed_spice(World *world, int tile_x, int tile_y)
         cell->flags = (cell->flags & ~0x300000u) | SPICE_THICK_FLAGS;
     } else {
         cell->flags = (cell->flags & ~0x500000u) | SPICE_THIN_FLAGS;
+        radar_set_pixel(&world->radar, map, tile_x, tile_y);
     }
-    radar_set_pixel(&world->radar, map, tile_x, tile_y);
+    spice_redraw_tiles(world, tile_x - 1, tile_y - 1, tile_x + 1, tile_y + 1);
 }
 
-static bool outside_map(const World *world, const Bullet *bullet);
+static bool outside_map(const World *world, int32_t x, int32_t y)
+{
+    return x < 0 || y < 0 || (x / 65536) / TILE_PIXELS >= world->map.width || (y / 65536) / TILE_PIXELS >= world->map.height;
+}
 
+/* The hit explosion of a bullet with its template's sound at the
+   explosion's tile; false when the template has none. */
+static void hit_explosion(World *world, int side, const Bullet *bullet, int x, int y, int32_t height)
+{
+    int hit = world->data->templates.bullets[bullet->type].hit_explosion;
+    if (hit < 0) return;
+    world_sound_at(world, world->data->templates.explosions[hit].sound, x / TILE_PIXELS, y / TILE_PIXELS);
+    explosion_spawn(world, side, hit, x << 16, y << 16, height, 0, 0, 0, 0);
+}
+
+/* A burst at the bullet's own position (the wall path 0x48421c and the
+   homing hit 0x4847c8): the damage carries the Deviator bit and the hit
+   explosion keeps the bullet's 16.16 height. */
+static void burst_here(World *world, Side *side, const Bullet *bullet)
+{
+    int x = bullet->x / 65536, y = bullet->y / 65536;
+    combat_damage_tiles_deviating(world, x, y, bullet->height, bullet->type, side->index, bullet->firer_index,
+                                  (bullet->flags & BULLET_DEVIATES) != 0);
+    hit_explosion(world, side->index, bullet, x, y, bullet->height);
+}
+
+/* The landing of a straight or dropped bullet (0x48494f..0x484c08). Off
+   the map it vanishes silently; spice bullets seed spice at the target;
+   the damage applies only when the target tile lies on the map; the hit
+   explosion goes to the target with the height in pixels passed as a
+   16.16 value, so it sits at about height 0 (kept as in the original). */
 static void land(World *world, Side *side, Bullet *bullet)
 {
+    if (outside_map(world, bullet->x, bullet->y)) return;
     const Templates *templates = &world->data->templates;
     if (bullet->type == templates->special_ids[SPECIAL_ID_SPICE_BULLET]) {
         seed_spice(world, bullet->target_x / TILE_PIXELS, bullet->target_y / TILE_PIXELS);
     }
-    combat_damage_tiles_deviating(world, bullet->target_x, bullet->target_y, bullet->height, bullet->type, side->index,
-                                  bullet->firer_index, (bullet->flags & BULLET_DEVIATES) != 0);
-    int hit = templates->bullets[bullet->type].hit_explosion;
-    if (hit >= 0) {
-        explosion_spawn_audible(world, side->index, hit, (int32_t)bullet->target_x << 16, (int32_t)bullet->target_y << 16,
-                        bullet->height, 0, 0, 0, 0);
+    if (bullet->target_x / TILE_PIXELS < world->map.width && bullet->target_y / TILE_PIXELS < world->map.height) {
+        combat_damage_tiles_deviating(world, bullet->target_x, bullet->target_y, bullet->height, bullet->type, side->index,
+                                      bullet->firer_index, (bullet->flags & BULLET_DEVIATES) != 0);
     }
+    hit_explosion(world, side->index, bullet, bullet->target_x, bullet->target_y, bullet->height / 65536);
 }
 
-/* Homing missiles (spec 8.5 step 4): follow the target, turn by a facing
-   allowance that shrinks with the distance, hit on the target's 8-pixel block. */
+/* 0x4845ba: `allowance` single steps towards the wanted facing, each the
+   shorter way round and counter-clockwise on a tie. */
+static int turn_missile(int current, int wanted, int frames, int allowance)
+{
+    for (int i = 0; i < allowance; i++) {
+        if (current == wanted) continue;
+        int clockwise = (wanted + frames - current) % frames;
+        int counter = (current - wanted + frames) % frames;
+        current = clockwise < counter ? (current + frames + 1) % frames : (current + frames - 1) % frames;
+    }
+    return current;
+}
+
+/* The 8-pixel block of a 16.16 coordinate as 0x484743 forms it. */
+static int32_t block_of(int32_t fixed)
+{
+    return ((fixed + 4) / 8) / 65536;
+}
+
+/* Homing missiles (0x484379..0x48488e, spec 8.5 step 4). A living target
+   lends its position and altitude (a target found dying is copied once
+   more and then let go). The missile turns towards it by an allowance
+   that shrinks with the squared tile distance, flies one step, leaves
+   when it is off the map, climbs or sinks half-way to a non-zero target
+   altitude (at most 2 pixels), and bursts where it is once its steps are
+   used up or it reaches the target's 8-pixel block. */
 static bool homing_tick(World *world, Side *side, Bullet *bullet)
 {
-    int32_t frames = world->data->templates.bullet_facing_frames[bullet->type];
-    if (frames <= 0) frames = 1;
+    const Templates *templates = &world->data->templates;
     int32_t target_altitude = 0;
-    if (bullet->target_index != NO_OBJECT && bullet->target_side < SIDE_COUNT) {
-        GameObject *target = side_object(&world->sides[bullet->target_side], bullet->target_index);
-        if (target->kind == OBJECT_UNIT && target->as.unit.state != UNIT_STATE_DYING) {
-            bullet->target_x = (uint16_t)(target->as.unit.x >> 16);
-            bullet->target_y = (uint16_t)(target->as.unit.y >> 16);
+    if (bullet->target_index != NO_OBJECT && bullet->target_side != NO_SIDE && bullet->target_side < SIDE_COUNT) {
+        const GameObject *target = side_object(&world->sides[bullet->target_side], bullet->target_index);
+        if (target->kind == OBJECT_UNIT) {
+            bullet->target_x = (uint16_t)(target->as.unit.x / 65536);
+            bullet->target_y = (uint16_t)(target->as.unit.y / 65536);
             target_altitude = target->as.unit.altitude;
-        } else {
-            bullet->target_index = NO_OBJECT;
+            if (target->as.unit.state == UNIT_STATE_DYING) {
+                bullet->target_index = NO_OBJECT;
+                bullet->target_side = NO_SIDE;
+            }
         }
     }
-    int x = bullet->x >> 16, y = bullet->y >> 16;
-    int dx = (bullet->target_x - x) / TILE_PIXELS, dy = (bullet->target_y - y) / TILE_PIXELS;
+    int frames = templates->bullet_facing_frames[bullet->type];
+    if (frames <= 0) frames = 1;
+    bullet->speed = templates->bullets[bullet->type].speed;
+    int32_t target_x = (int32_t)bullet->target_x << 16, target_y = (int32_t)bullet->target_y << 16;
+    int dx = (target_x / 65536) / TILE_PIXELS - (bullet->x / 65536) / TILE_PIXELS;
+    int dy = (target_y / 65536) / TILE_PIXELS - (bullet->y / 65536) / TILE_PIXELS;
     int distance = dx * dx + dy * dy;
     int allowance = distance > 16 ? 1 : distance > 14 ? 2 : distance > 12 ? 3 : distance > 10 ? 4 : distance > 8 ? 6 : distance > 6 ? 8 : 32;
-    int wanted = (trig_angle(x - bullet->target_x, bullet->target_y - y) * frames / 4096) % frames;
-    int current = bullet->facing % frames;
-    int diff = ((wanted - current) % frames + frames) % frames;
-    if (diff > frames / 2) diff -= frames;
-    if (abs(diff) == frames / 2 && current == bullet->previous_facing) {
-        bullet->steps = 1;    /* a 180 degree flip */
-    }
-    if (diff > allowance) diff = allowance;
-    if (diff < -allowance) diff = -allowance;
-    bullet->previous_facing = bullet->facing;
-    bullet->facing = (uint8_t)(((current + diff) % frames + frames) % frames);
-    bullet->frame = bullet->facing;
-    int facing32 = bullet->facing * 32 / frames;
+    int angle = trig_angle((bullet->x - target_x) / 65536, (target_y - bullet->y) / 65536);
+    int wanted = angle / (0x1000 / frames);
+    int current = turn_missile(bullet->facing, wanted, frames, allowance);
+    /* 0x48460b: a half turn against last tick's facing (constant 16)
+       makes the missile burst on its next step */
+    if (abs(bullet->previous_facing - current) == 16 && bullet->steps != 0) bullet->steps = 1;
+    bullet->facing = bullet->previous_facing = (uint8_t)current;
+    bullet->frame = (uint8_t)((bullet->flags & BULLET_SPINS) ? (bullet->frame + 1) % frames : current);
     int radius = (bullet->speed >> 11) & 511;
+    int facing32 = (32 / frames) * current;
     bullet->x += world->trig.sine[facing32 & 31][radius];
     bullet->y -= world->trig.cosine[facing32 & 31][radius];
-    int32_t climb = (target_altitude - bullet->height) / 2;
-    if (climb > 2 << 16) climb = 2 << 16;
-    if (climb < -(2 << 16)) climb = -(2 << 16);
-    bullet->height += climb;
-    bool arrived = bullet->steps <= 0
-                || (((bullet->x >> 16) >> 3) == (bullet->target_x >> 3) && ((bullet->y >> 16) >> 3) == (bullet->target_y >> 3));
-    bullet->steps--;
-    if (arrived) {
-        bullet->target_x = (uint16_t)(bullet->x >> 16);
-        bullet->target_y = (uint16_t)(bullet->y >> 16);
-        land(world, side, bullet);
-        return false;
+    if (outside_map(world, bullet->x, bullet->y)) return false;
+    if (target_altitude != 0) {
+        int32_t climb = (target_altitude - bullet->height) / 2;
+        if (climb > 2 << 16) climb = 2 << 16;
+        if (climb < -(2 << 16)) climb = -(2 << 16);
+        bullet->height += climb;
     }
-    return !outside_map(world, bullet);
+    int32_t steps = bullet->steps--;
+    if (steps != 0 && (block_of(target_x) != block_of(bullet->x) || block_of(target_y) != block_of(bullet->y))) return true;
+    burst_here(world, side, bullet);
+    return false;
 }
 
-static bool outside_map(const World *world, const Bullet *bullet)
+/* 0x48410d: the firer is forgotten once its record is dying or holds
+   anything but a unit or a building. */
+static void forget_dead_firer(Side *side, Bullet *bullet)
 {
-    int x = bullet->x >> 16;
-    int y = bullet->y >> 16;
-    return x < 0 || y < 0 || x >= world->map.width * TILE_PIXELS || y >= world->map.height * TILE_PIXELS;
+    if (bullet->firer_index == NO_OBJECT) return;
+    const GameObject *firer = side_object(side, bullet->firer_index);
+    bool alive = (firer->kind == OBJECT_UNIT && firer->as.unit.state != UNIT_STATE_DYING)
+              || (firer->kind == OBJECT_BUILDING && firer->as.building.state != BUILDING_STATE_DYING);
+    if (!alive) bullet->firer_index = NO_OBJECT;
+}
+
+/* A dropped bullet (bit 8, 0x4848b3..0x48494a) falls under gravity onto
+   its own position. On the ground a bouncing one (bit 10) draws a number
+   first and bounces back up with half its speed when that number & 3 is
+   not 1 and it falls faster than 6553.6, its height staying below 0;
+   otherwise it lands at height 0. True when it landed. */
+static bool fall(World *world, Bullet *bullet)
+{
+    bullet->vertical_velocity += GRAVITY;
+    bullet->target_x = (uint16_t)(bullet->x / 65536);
+    bullet->target_y = (uint16_t)(bullet->y / 65536);
+    bullet->height -= bullet->vertical_velocity;
+    if (bullet->height > 0) return false;
+    if (bullet->flags & BULLET_BOUNCES) {
+        uint32_t roll = rng_next(&world->rng);
+        if ((roll & 3) != 1 && (double)bullet->vertical_velocity > 6553.6) {
+            bullet->vertical_velocity = -(bullet->vertical_velocity / 2);
+            return false;
+        }
+    }
+    bullet->height = 0;
+    return true;
 }
 
 bool bullet_tick(World *world, Side *side, GameObject *object)
 {
     Bullet *bullet = &object->as.bullet;
-    if (bullet->firer_index != NO_OBJECT) {
-        const GameObject *firer = side_object(side, bullet->firer_index);
-        bool dead = (firer->kind == OBJECT_UNIT && firer->as.unit.state == 17)
-                 || (firer->kind == OBJECT_BUILDING && firer->as.building.state == 17)
-                 || firer->kind == OBJECT_FREE;
-        if (dead) {
-            bullet->firer_index = NO_OBJECT;
-        }
-    }
+    forget_dead_firer(side, bullet);
     if (bullet->start_delay > 0) {
         bullet->start_delay--;
         return true;
     }
-    if (outside_map(world, bullet)) {
+    if (outside_map(world, bullet->x, bullet->y)) return false;
+    const BulletTemplate *template = &world->data->templates.bullets[bullet->type];
+    if ((bullet->flags & BULLET_DETONATES_ON_WALL)
+        && (map_cell(&world->map, (bullet->x / 65536) / TILE_PIXELS, (bullet->y / 65536) / TILE_PIXELS)->flags & CELL_WALL_ORIGIN)) {
+        burst_here(world, side, bullet);
         return false;
     }
-    const BulletTemplate *template = &world->data->templates.bullets[bullet->type];
-    if (bullet->flags & BULLET_DETONATES_ON_WALL) {
-        const MapCell *cell = map_cell(&world->map, (bullet->x >> 16) / TILE_PIXELS, (bullet->y >> 16) / TILE_PIXELS);
-        if (cell->flags & CELL_WALL_ORIGIN) {
-            bullet->target_x = (uint16_t)(bullet->x >> 16);
-            bullet->target_y = (uint16_t)(bullet->y >> 16);
-            land(world, side, bullet);
-            return false;
-        }
+    /* a sound wave damages along the second half of its range, without
+       the Deviator bit (0x4842d9) */
+    if ((bullet->flags & BULLET_SOUND)
+        && (uint32_t)bullet->steps * 2 < (uint32_t)(((int64_t)template->range << 16) / (template->speed > 0 ? template->speed : 1))) {
+        combat_damage_tiles(world, bullet->x / 65536, bullet->y / 65536, bullet->height, bullet->type, side->index,
+                            bullet->firer_index);
     }
     if (bullet->flags & BULLET_TRAIL) {
         explosion_spawn(world, side->index, template->trail_explosion, bullet->x, bullet->y, bullet->height, 0, 0, 0, 0);
     }
-    if ((bullet->flags & BULLET_SOUND) && bullet->steps * 2 < ((int64_t)template->range << 16) / (bullet->speed > 0 ? bullet->speed : 1)) {
-        combat_damage_tiles(world, bullet->x >> 16, bullet->y >> 16, bullet->height, bullet->type, side->index, bullet->firer_index);
-    }
-    if (bullet->flags & BULLET_HOMING) {
-        return homing_tick(world, side, bullet);
-    }
+    if (bullet->flags & BULLET_HOMING) return homing_tick(world, side, bullet);
     if (bullet->flags & BULLET_SPINS) {
         int32_t frames = world->data->templates.bullet_facing_frames[bullet->type];
         bullet->frame = (uint8_t)(frames > 0 ? (bullet->frame + 1) % frames : 0);
     }
-    bool landed = false;
+    bool landed;
     if (bullet->flags & BULLET_DROPPED) {
-        bullet->vertical_velocity += GRAVITY;
-        bullet->height -= bullet->vertical_velocity;
-        bullet->target_x = (uint16_t)(bullet->x >> 16);
-        bullet->target_y = (uint16_t)(bullet->y >> 16);
-        if (bullet->height <= 0) {
-            bullet->height = 0;
-            if ((bullet->flags & BULLET_BOUNCES) && bullet->vertical_velocity > 6553 && (rng_next(&world->rng) & 3) != 0) {
-                bullet->vertical_velocity = -bullet->vertical_velocity / 2;
-            } else {
-                landed = true;
-            }
-        }
+        landed = fall(world, bullet);
     } else {
-        if (bullet->flags & BULLET_BALLISTIC) {
-            bullet->vertical_velocity += GRAVITY;
-            bullet->height -= bullet->vertical_velocity;
-        }
-        bullet->steps--;
-        if (bullet->steps <= 0) {
-            landed = true;
-        }
+        /* 0x484c57: a straight bullet lands on the tick after its last step, without moving */
+        landed = bullet->steps == 0;
+        if (!landed) bullet->steps--;
     }
-    bullet->x += bullet->velocity_x;
-    bullet->y += bullet->velocity_y;
     if (landed) {
         land(world, side, bullet);
         return false;
     }
-    return !outside_map(world, bullet);
+    if (bullet->flags & BULLET_BALLISTIC) {
+        bullet->vertical_velocity += GRAVITY;
+        bullet->height -= bullet->vertical_velocity;
+    }
+    bullet->x += bullet->velocity_x;
+    bullet->y += bullet->velocity_y;
+    return true;
 }

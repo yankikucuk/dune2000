@@ -1,6 +1,8 @@
 /* Combat (spec 8): weapon choice, target search, firing, damage, deaths,
    turrets, homing missiles, crushing and cloaking. */
 #include "core/building.h"
+#include "core/bullet.h"
+#include "core/explosion.h"
 #include "core/combat.h"
 #include "core/shroud.h"
 #include "core/unit.h"
@@ -447,6 +449,48 @@ static void test_worm_pass(void)
     free(data);
 }
 
+/* The bullet tick (0x4840f0): a straight bullet with N steps lands on tick
+   N + 1 without moving that tick, its hit explosion at about height 0
+   (the height in pixels passed as 16.16); a homing missile against a
+   ground target keeps its 6 pixels (0x484701). The muzzle flash shows
+   on the set bits of its pattern (0x486065). */
+static void test_bullet_timing_and_heights(void)
+{
+    GameData *data = make_data();
+    data->templates.bullets[GUN].hit_explosion = 0;
+    data->templates.explosion_frames[0] = 4;
+    World *world = make_world(data, 24);
+    Side *side = &world->sides[0];
+    uint16_t index = bullet_spawn(world, 0, GUN, 0, NO_OBJECT, 100, 100, 100 + 32, 100, NO_OBJECT, NO_SIDE);
+    GameObject *object = side_object(side, index);
+    int32_t steps = object->as.bullet.steps;
+    EXPECT(steps == 4);    /* 32 pixels at 8 a tick */
+    int ticks = 0;
+    while (bullet_tick(world, side, object)) ticks++;
+    EXPECT(ticks == steps);    /* alive for N ticks, landing on tick N + 1 */
+    uint16_t blast = side_first(side, OBJECT_EXPLOSION);
+    EXPECT(blast != NO_OBJECT && side_object(side, blast)->as.explosion.height == 6);
+    /* a homing missile at a ground unit does not sink */
+    uint16_t target = unit_spawn(world, 1, TANK, 12, 3, 12, 3, 0, 0);
+    uint16_t missile = bullet_spawn(world, 0, MISSILE, 0, NO_OBJECT, 3 * 32 + 16, 3 * 32 + 16, 12 * 32 + 16, 3 * 32 + 16,
+                                    target, 1);
+    GameObject *missile_object = side_object(side, missile);
+    for (int i = 0; i < 3; i++) EXPECT(bullet_tick(world, side, missile_object));
+    EXPECT(missile_object->as.bullet.height == 6 << 16);
+    /* muzzle flash: pattern 0x05 shows on beats 0 and 2 */
+    data->templates.explosion_default_flags[1] = EXPLOSION_MUZZLE_PATTERN;
+    data->templates.explosions[1].frame_mask = 0x05;
+    uint16_t flash = explosion_spawn(world, 0, 1, 100 << 16, 100 << 16, 0, 0, 0, 0, 0);
+    GameObject *flash_object = side_object(side, flash);
+    EXPECT(explosion_tick(world, side, flash_object) && !(flash_object->as.explosion.flags & EXPLOSION_MUZZLE_HIDDEN));
+    EXPECT(explosion_tick(world, side, flash_object) && (flash_object->as.explosion.flags & EXPLOSION_MUZZLE_HIDDEN));
+    EXPECT(explosion_tick(world, side, flash_object) && !(flash_object->as.explosion.flags & EXPLOSION_MUZZLE_HIDDEN));
+    for (int i = 3; i < 7; i++) EXPECT(explosion_tick(world, side, flash_object));
+    EXPECT(!explosion_tick(world, side, flash_object));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_weapon_choice_and_range();
@@ -462,5 +506,6 @@ int main(void)
     test_burst_on_bloom();
     test_neutral_becomes_hostile();
     test_worm_pass();
+    test_bullet_timing_and_heights();
     return 0;
 }

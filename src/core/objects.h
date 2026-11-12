@@ -207,7 +207,7 @@ enum ExplosionFlag {
     EXPLOSION_RISES = 0x1,
     EXPLOSION_FRAME_HOLD = 0x20,
     EXPLOSION_MUZZLE_PATTERN = 0x400,
-    EXPLOSION_MUZZLE_VISIBLE = 0x800,
+    EXPLOSION_MUZZLE_HIDDEN = 0x800,        /* the flash is off this tick; drawing skips 0x820 (0x40fc74) */
     EXPLOSION_MOVES = 0x1000
 };
 
