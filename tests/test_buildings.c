@@ -677,12 +677,56 @@ static void test_money_rules(void)
     free(data);
 }
 
+/* The end of a sale (0x483cc7, 0x432fb0): state 17 and 0x20000, and the
+   tick ends; the building goes in the next tick, or, when it was
+   destroyed during the sale, when its death countdown runs out. State 4
+   and 5 fall back to state 2 once their target is gone (0x483f66). */
+static void test_sale_end_and_attack_states(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t trap = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    Building *building = &side_object(side, trap)->as.building;
+    building_sell(world, side, side_object(side, trap));    /* no sell frames: flag 8 at once */
+    run(world, 1);
+    EXPECT(side_object(side, trap)->kind == OBJECT_BUILDING && building->state == BUILDING_STATE_DYING
+           && (building->flags & BUILDING_SOLD));
+    run(world, 1);
+    EXPECT(side->buildings_of_type[TYPE_WINDTRAP] == 0);
+
+    uint16_t silo = building_spawn(world, 0, SILO, 14, 2, true, false, true);
+    building = &side_object(side, silo)->as.building;
+    building_destroy(world, 0, silo, true);
+    uint8_t countdown = building->death_countdown;
+    building_sell(world, side, side_object(side, silo));
+    building->flags |= BUILDING_REMOVE_NOW;    /* the sale ends while the countdown runs */
+    run(world, 3);
+    EXPECT(side->buildings_of_type[TYPE_SILO] == 1 && (building->flags & BUILDING_SOLD)
+           && building->death_countdown == countdown - 2);
+
+    uint16_t refinery = building_spawn(world, 0, REFINERY, 2, 8, true, true, true);
+    building = &side_object(side, refinery)->as.building;
+    building->state = BUILDING_STATE_ATTACK_UNIT;
+    building->target_index = NO_OBJECT;
+    run(world, 1);
+    EXPECT(building->state == BUILDING_STATE_IDLE);
+    building->state = BUILDING_STATE_ATTACK_BUILDING;
+    building->target_side = 0;
+    building->target_index = trap;             /* a free record by now */
+    run(world, 1);
+    EXPECT(building->state == BUILDING_STATE_IDLE && building->target_index == NO_OBJECT);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_survivors_walk_out();
     test_death_survivors_gate();
     test_buildable_set();
     test_money_rules();
+    test_sale_end_and_attack_states();
     test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();
