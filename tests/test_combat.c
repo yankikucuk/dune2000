@@ -423,6 +423,30 @@ static void test_neutral_becomes_hostile(void)
     free(data);
 }
 
+/* The sandworm pass of EnemyUnitInRange (0x4a1979): a surfaced hunting
+   worm of any side, friendly or not, is found without an explicit range
+   and only then. */
+static void test_worm_pass(void)
+{
+    GameData *data = make_data();
+    data->templates.units[LAUNCHER].special_kind = KIND_SANDWORM;
+    World *world = make_world(data, 24);
+    world->diplomacy[0][1] = world->diplomacy[1][0] = 0;
+    uint16_t worm = unit_spawn(world, 1, LAUNCHER, 8, 5, 8, 5, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], worm)->as.unit;
+    unit->state = UNIT_STATE_WORM_HUNT;
+    unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+    map_cell(&world->map, 8, 5)->flags |= CELL_SANDWORM;    /* as MoveUnit marks a moving worm */
+    TargetSearch found;
+    EXPECT(combat_find_enemy_unit(world, 0, 5 * 32 + 16, 5 * 32 + 16, 0, GUN, 0xff, true, &found));
+    EXPECT(found.index == worm && found.side == 1);
+    EXPECT(!combat_find_enemy_unit(world, 0, 5 * 32 + 16, 5 * 32 + 16, 0xc0, GUN, 0xff, true, &found));
+    unit->flags |= UNIT_HIDDEN;
+    EXPECT(!combat_find_enemy_unit(world, 0, 5 * 32 + 16, 5 * 32 + 16, 0, GUN, 0xff, true, &found));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_weapon_choice_and_range();
@@ -437,5 +461,6 @@ int main(void)
     test_worm_survives_damage();
     test_burst_on_bloom();
     test_neutral_becomes_hostile();
+    test_worm_pass();
     return 0;
 }

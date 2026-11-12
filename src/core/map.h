@@ -24,7 +24,7 @@ enum CellFlag {
     CELL_CONCRETE_SIDE_SHIFT = 17,
     CELL_SPICE_SHIFT = 20,
     CELL_SPICE_MASK = 0x700000,
-    CELL_DEATH_MARK = 1u << 23,
+    CELL_AIRCRAFT = 1u << 23,             /* an aircraft is over the cell (0x4875d0 / 0x487590) */
     CELL_SANDWORM = 1u << 24,
     CELL_INFANTRY_SIDE_SHIFT = 25,
     CELL_BUILDING_DRIVE_ON = 1u << 28,

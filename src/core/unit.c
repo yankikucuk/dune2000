@@ -1233,12 +1233,12 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
     unit->x += world->trig.sine[unit->facing & 31][radius];
     unit->y -= world->trig.cosine[unit->facing & 31][radius];
     if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
-        map_cell(&world->map, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_DEATH_MARK;
+        map_cell(&world->map, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_AIRCRAFT;
     }
     unit->tile_x = unit->next_tile_x = (uint8_t)tile_toward_zero(pixel_toward_zero(unit->x));
     unit->tile_y = unit->next_tile_y = (uint8_t)tile_toward_zero(pixel_toward_zero(unit->y));
     if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
-        map_cell(&world->map, unit->tile_x, unit->tile_y)->flags |= CELL_DEATH_MARK;
+        map_cell(&world->map, unit->tile_x, unit->tile_y)->flags |= CELL_AIRCRAFT;
     }
     return true;
 }
@@ -1689,158 +1689,211 @@ static void state_repairing(World *world, Side *side, GameObject *object)
 }
 
 /* States 27 .. 29: the sandworm (spec 7.1.2). */
-static bool thumper_active_at(World *world, int x, int y)
+
+/* 0x4351b0: the active thumper nearest to (x, y) by Manhattan tile
+   distance. The cells are scanned in row order; a sand cell with
+   infantry counts when UnitOnTile, probed at its top-left corner, answers
+   a thumper (kind 14) in state 32. The first one wins a tie, and only
+   distances below width + height count. */
+static bool worm_nearest_thumper(World *world, int x, int y, int *out_x, int *out_y)
 {
-    const MapCell *cell = map_cell(&world->map, x, y);
-    if (!(cell->flags & CELL_SAND)) return false;
-    for (int s = 0; s < SIDE_COUNT; s++) {
-        Side *side = &world->sides[s];
-        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
-            const Unit *unit = &side_object(side, i)->as.unit;
-            if (unit->tile_x == x && unit->tile_y == y && unit->state == UNIT_STATE_THUMPER) return true;
+    const Map *map = &world->map;
+    unsigned best = (unsigned)(map->width + map->height);
+    for (int cy = 0; cy < map->height; cy++) {
+        for (int cx = 0; cx < map->width; cx++) {
+            uint32_t flags = map_cell(&world->map, cx, cy)->flags;
+            if (!(flags & CELL_SAND) || !(flags & CELL_INFANTRY_SLOTS)) continue;
+            int side;
+            GameObject *object = combat_unit_on_tile(world, cx * TILE_PIXELS, cy * TILE_PIXELS, false, &side);
+            if (object == NULL || template_of(world, &object->as.unit)->special_kind != KIND_THUMPER
+                || object->as.unit.state != UNIT_STATE_THUMPER) continue;
+            unsigned distance = (unsigned)(abs(y - cy) + abs(x - cx)) & 0xffff;
+            if (distance >= best) continue;
+            best = distance;
+            *out_x = cx;
+            *out_y = cy;
         }
     }
-    return false;
+    return best < (unsigned)(map->width + map->height);
 }
 
-static bool worm_find_target(World *world, const Unit *worm, int *out_x, int *out_y)
+/* 0x4352e0: the vehicle nearest to (x, y): a vehicle cell at (x, y)
+   itself wins at once; otherwise the sand cells holding a vehicle (bits
+   16 and 3) are scanned in row order by Manhattan distance, the first
+   one winning a tie. */
+static bool worm_nearest_vehicle(World *world, int x, int y, int *out_x, int *out_y)
 {
-    const Templates *templates = &world->data->templates;
-    int64_t best = INT64_MAX;
-    bool found = false;
-    for (int s = 0; s < SIDE_COUNT; s++) {
-        Side *side = &world->sides[s];
-        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
-            const Unit *unit = &side_object(side, i)->as.unit;
-            const UnitTemplate *template = &templates->units[unit->template_index];
-            if (unit->state == UNIT_STATE_DYING || (unit->flags & (UNIT_AIR | UNIT_CARRIED)) || template->special_kind == KIND_SANDWORM) continue;
-            if (!map_contains(&world->map, unit->tile_x, unit->tile_y)) continue;
-            bool thumper = unit->state == UNIT_STATE_THUMPER && thumper_active_at(world, unit->tile_x, unit->tile_y);
-            bool vehicle_on_sand = !template->infantry && (map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_SAND);
-            if (!thumper && !vehicle_on_sand) continue;
-            int64_t dx = unit->tile_x - worm->tile_x, dy = unit->tile_y - worm->tile_y;
-            int64_t distance = thumper ? -1 : dx * dx + dy * dy;
-            if (distance < best) {
-                best = distance;
-                *out_x = unit->tile_x;
-                *out_y = unit->tile_y;
-                found = true;
-            }
+    const Map *map = &world->map;
+    if (map_contains(map, x, y) && (map_cell(&world->map, x, y)->flags & CELL_VEHICLE_OR_BUILDING)) {
+        *out_x = x;
+        *out_y = y;
+        return true;
+    }
+    unsigned best = (unsigned)(map->width + map->height);
+    for (int cy = 0; cy < map->height; cy++) {
+        for (int cx = 0; cx < map->width; cx++) {
+            uint32_t flags = map_cell(&world->map, cx, cy)->flags;
+            if (!(flags & CELL_SAND) || !(flags & CELL_VEHICLE_OR_BUILDING)) continue;
+            unsigned distance = (unsigned)(abs(x - cx) + abs(y - cy)) & 0xffff;
+            if (distance >= best) continue;
+            best = distance;
+            *out_x = cx;
+            *out_y = cy;
         }
     }
-    return found;
+    return best < (unsigned)(map->width + map->height);
 }
 
+/* 0x482d92..0x482f74: the worm arrived. UnitOnTile at the top-left corner
+   of its tile names the victim; a vehicle just turns dying (no death
+   explosion, its body shows for the dying delay) and its side books the
+   loss, the worm surfaces, waits 50 ticks, its two explosions go off with
+   one sound and the local victim hears WORMATTACK. With nothing to eat
+   the worm surfaces and chooses again on the next tick. */
+static void worm_arrived(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    const UnitTemplate *template = template_of(world, unit);
+    int victim_side;
+    GameObject *victim = combat_unit_on_tile(world, unit->tile_x * TILE_PIXELS, unit->tile_y * TILE_PIXELS, false,
+                                             &victim_side);
+    unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+    if (victim == NULL || template_of(world, &victim->as.unit)->infantry) {
+        unit->countdown = 0;
+        unit_set_state(world, object, UNIT_STATE_WORM_TARGET);
+        return;
+    }
+    Side *loser = &world->sides[victim_side];
+    unit_set_state(world, victim, UNIT_STATE_DYING);
+    loser->units_lost++;
+    loser->units_lost_per_template[victim->as.unit.template_index]++;
+    unit->countdown = 50;
+    unit_set_state(world, object, UNIT_STATE_WORM_TARGET);
+    int death = (int8_t)template->death_explosion;
+    if (death >= 0) {
+        world_sound_at(world, world->data->templates.explosions[death].sound, (unit->x / 65536) / TILE_PIXELS,
+                       (unit->y / 65536) / TILE_PIXELS);
+    }
+    if (victim_side == world->local_side) world_announce(world, victim_side, MESSAGE_WORM_ATTACK);
+    explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
+    explosion_spawn(world, side->index, death + 1, unit->x, unit->y, 0, 0, 0, 0, 0);
+    unit->cargo++;
+}
+
+/* 0x482f96..0x482ff5: a worm whose route got stuck (route mode set)
+   surfaces and heads for a free neighbour, or goes to sleep when there
+   is none. */
+static void worm_blocked(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+    unit->route_mode = 0;
+    unit->countdown = 0;
+    int x, y;
+    if (find_free_neighbour(world, object, side->index, &x, &y)) {
+        unit->destination_x = (uint8_t)x;
+        unit->destination_y = (uint8_t)y;
+        return;
+    }
+    unit_set_state(world, object, UNIT_STATE_WORM_SLEEP);
+    unit->countdown = world->data->vars.sandworm_shot_sleep;
+}
+
+/* 0x483004..0x4831dd: a surfaced worm on the move throws up sand when it
+   has no step or less than two half steps are left, and one tick in 80
+   shows a worm sign; seen by the player it says WORMSIGN and plays the
+   sign's sound unless that is already playing. */
+static void worm_sand_and_sign(World *world, Side *side, Unit *unit)
+{
+    if (unit->half_step != 0 && unit->steps_left >= unit->half_step * 2) return;
+    particles_spawn_sand(&world->particles, &world->rng, &world->map, unit->x / 65536, unit->y / 65536);
+    if ((rng_next(&world->rng) % 80) != 0) return;
+    int sign = world->data->templates.special_ids[73 + rng_next(&world->rng) % 6];   /* EX_WORMSN1..6 0x6cec61 */
+    explosion_spawn(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
+    if (sign == 0xff) return;
+    world_voice_if_seen(world, 88, unit->tile_x, unit->tile_y, 2000);   /* S_WORMSIGN */
+    world_sound_if_seen(world, world->data->templates.explosions[sign].sound, unit->tile_x, unit->tile_y);
+}
+
+/* State 27 (0x482d63): hunt. Below half its hit points the worm dives for
+   the shot sleep; otherwise it moves, eats on arrival, recovers from a
+   stuck route, and while surfaced stirs the sand. A worm still hidden
+   after waking (flag 4 is kept) shows no sand and no sign. */
 static void state_worm_hunt(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
-    if (unit->hit_points < template->hit_points / 2) {
-        unit->countdown = world->data->vars.sandworm_shot_sleep;
+    if ((uint32_t)unit->hit_points < (uint32_t)template->hit_points / 2) {
         unit_set_state(world, object, UNIT_STATE_WORM_SLEEP);
+        unit->countdown = world->data->vars.sandworm_shot_sleep;
         return;
     }
     if (!move_unit(world, side, object)) {
-        /* arrived: eat a non-infantry unit on the tile */
-        for (int s = 0; s < SIDE_COUNT; s++) {
-            Side *victim_side = &world->sides[s];
-            for (uint16_t i = side_first(victim_side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(victim_side, i)->next) {
-                Unit *victim = &side_object(victim_side, i)->as.unit;
-                if (i == object->index && s == side->index) continue;
-                const UnitTemplate *victim_template = template_of(world, victim);
-                if (victim->tile_x != unit->tile_x || victim->tile_y != unit->tile_y || victim_template->infantry
-                    || (victim->flags & UNIT_AIR) || victim->state == UNIT_STATE_DYING) continue;
-                /* 0x482def: the victim just goes to the dying state (no death
-                   explosion, its body shows for the death delay), the worm
-                   surfaces, its two explosions go off with one sound and the
-                   local victim's player hears WORMATTACK */
-                unit_set_state(world, side_object(victim_side, i), UNIT_STATE_DYING);
-                victim_side->units_lost++;
-                victim_side->units_lost_per_template[victim->template_index]++;
-                unit->flags &= ~(uint32_t)UNIT_HIDDEN;
-                int death = (int8_t)template->death_explosion;
-                if (death >= 0) {
-                    world_sound_at(world, world->data->templates.explosions[death].sound, unit->tile_x, unit->tile_y);
-                }
-                if (s == world->local_side) world_announce(world, s, MESSAGE_WORM_ATTACK);
-                if (death >= 0) {
-                    explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
-                    explosion_spawn(world, side->index, death + 1, unit->x, unit->y, 0, 0, 0, 0, 0);
-                }
-                unit->cargo++;
-                break;
-            }
-        }
-        unit->countdown = 50;
-        unit_set_state(world, object, UNIT_STATE_WORM_TARGET);
+        worm_arrived(world, side, object);
         return;
     }
-    if (unit->route_blocked) {
-        int x, y;
-        if (worm_find_target(world, unit, &x, &y)) {
-            unit->destination_x = (uint8_t)x;
-            unit->destination_y = (uint8_t)y;
-        }
+    if (unit->route_mode != 0) {
+        worm_blocked(world, side, object);
+        return;
     }
-    /* sand thrown up while the worm moves (0x483004): when it has no step or
-       less than two half steps are left */
-    if (unit->half_step == 0 || unit->steps_left < unit->half_step * 2) {
-        particles_spawn_sand(&world->particles, &world->rng, &world->map, unit->x >> 16, unit->y >> 16);
-    }
-    if ((rng_next(&world->rng) % 80) == 0) {
-        /* a worm sign; seen by the player it says WORMSIGN and plays the
-           sign's sound unless that is already playing (0x4830c0) */
-        int sign = world->data->templates.special_ids[73 + rng_next(&world->rng) % 6];   /* EX_WORMSN1..6 */
-        if (sign != 0xff) {
-            explosion_spawn(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
-            world_voice_if_seen(world, 88, unit->tile_x, unit->tile_y, 2000);   /* S_WORMSIGN */
-            world_sound_if_seen(world, world->data->templates.explosions[sign].sound, unit->tile_x, unit->tile_y);
-        }
-    }
+    if (unit->flags & UNIT_HIDDEN) return;
+    worm_sand_and_sign(world, side, unit);
 }
 
+/* State 28 (0x4831e2): choose. After the countdown the worm makes for
+   the nearest active thumper, or for the vehicle nearest to that thumper
+   when it is within 4 tiles of it on both axes; without a thumper it
+   makes for the nearest vehicle, unless it has eaten its fill, then it
+   sleeps (the meal count is never reset, so a fed worm sleeps whenever
+   it sees a vehicle again); with nothing at all a random tile. */
 static void state_worm_target(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
+    (void)side;
     if (unit->countdown > 0) {
         unit->countdown--;
         return;
     }
-    (void)side;
-    int x, y;
-    if (unit->cargo >= world->data->vars.sandworm_appetite) {
-        unit->countdown = world->data->vars.sandworm_fed_sleep;
-        unit_set_state(world, object, UNIT_STATE_WORM_SLEEP);
-        return;
-    }
-    if (!worm_find_target(world, unit, &x, &y)) {
-        x = rng_next(&world->rng) % world->map.width;
-        y = rng_next(&world->rng) % world->map.height;
+    int x, y, vx, vy;
+    if (worm_nearest_thumper(world, unit->tile_x, unit->tile_y, &x, &y)) {
+        if (worm_nearest_vehicle(world, x, y, &vx, &vy) && abs(x - vx) < 5 && abs(y - vy) < 5) {
+            x = vx;
+            y = vy;
+        }
+    } else if (worm_nearest_vehicle(world, unit->tile_x, unit->tile_y, &x, &y)) {
+        if (unit->cargo >= world->data->vars.sandworm_appetite) {
+            unit_set_state(world, object, UNIT_STATE_WORM_SLEEP);
+            unit->countdown = world->data->vars.sandworm_fed_sleep;
+            return;
+        }
+    } else {
+        x = (int)(rng_next(&world->rng) % (uint32_t)world->map.width);
+        y = (int)(rng_next(&world->rng) % (uint32_t)world->map.height);
     }
     unit->destination_x = (uint8_t)x;
     unit->destination_y = (uint8_t)y;
-    unit->next_tile_x = unit->tile_x;
-    unit->next_tile_y = unit->tile_y;
-    unit->flags &= ~(uint32_t)UNIT_HIDDEN;
     unit_set_state(world, object, UNIT_STATE_WORM_HUNT);
 }
 
+/* State 29 (0x48334d): sleep. The worm stays hidden; every 101 ticks the
+   countdown drops by one, and on the tick after it reaches 0 the worm
+   wakes with full hit points for a random tile. Its meal count and its
+   hidden flag stay as they are. */
 static void state_worm_sleep(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     (void)side;
     unit->flags |= UNIT_HIDDEN;
-    if (++unit->turret_turn_countdown < 101) return;
-    unit->turret_turn_countdown = 0;
     if (unit->countdown > 0) {
-        unit->countdown--;
+        if (++unit->turret_turn_countdown > 100) {
+            unit->countdown--;
+            unit->turret_turn_countdown = 0;
+        }
         return;
     }
     unit->hit_points = template_of(world, unit)->hit_points;
-    unit->cargo = 0;
-    unit->destination_x = (uint8_t)(rng_next(&world->rng) % world->map.width);
-    unit->destination_y = (uint8_t)(rng_next(&world->rng) % world->map.height);
-    unit->flags &= ~(uint32_t)UNIT_HIDDEN;
+    unit->destination_x = (uint8_t)(rng_next(&world->rng) % (uint32_t)world->map.width);
+    unit->destination_y = (uint8_t)(rng_next(&world->rng) % (uint32_t)world->map.height);
     unit_set_state(world, object, UNIT_STATE_WORM_HUNT);
 }
 

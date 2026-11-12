@@ -708,7 +708,7 @@ void unit_release_cells(World *world, GameObject *object, int side)
     (void)side;
     if (unit->flags & UNIT_AIR) {
         if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
-            cell_at(world, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_DEATH_MARK;
+            cell_at(world, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_AIRCRAFT;
         }
         return;
     }

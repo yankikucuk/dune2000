@@ -30,11 +30,30 @@ bool unit_can_attack_tile(struct World *world, const GameObject *object, int til
 bool building_can_attack_tile(struct World *world, const GameObject *object, int tile_x, int tile_y, bool air_target);
 
 /* EnemyUnitInRange (0x4a14f0) and the building variant (0x4a1bd0):
-   spiral search around the pixel position; range 0 = the weapons' range. */
+   spiral search around the pixel position; range 0 = the weapons' range.
+   Units: the ground pass first; only without an explicit range and with
+   include_air (arguments 11 and 12, which every such caller sets
+   together) come the air pass and the sandworm pass. */
 bool combat_find_enemy_unit(struct World *world, int side, int x, int y, int range, int primary, int secondary,
                             bool include_air, TargetSearch *out);
 bool combat_find_enemy_building(struct World *world, int side, int x, int y, int range, int primary, int secondary,
                                 TargetSearch *out);
+
+/* UnitOnTile (0x4a1e70): what occupies the cell under the pixel (px, py).
+   On a vehicle cell the first unit of the cell's side standing on it or
+   reserving it (bit 28) that is no infantry, carryall, frigate,
+   ornithopter, Death Hand or sandworm and not used up, carried or
+   airborne; a cloaked one makes the answer NULL when skip_hidden is set.
+   On an infantry cell the soldier nearest to the probe point (Manhattan
+   pixel distance). *out_side receives the cell's side or NO_SIDE. */
+GameObject *combat_unit_on_tile(struct World *world, int px, int py, bool skip_hidden, int *out_side);
+
+/* 0x47f670: the solid cell of a building nearest to (from_x, from_y) by
+   squared distance, from the building's top-left tile rounded to the
+   nearest tile. While the best distance is 0 every later cell wins, so a
+   unit standing on a solid cell gets the building's last solid cell. */
+void combat_nearest_building_cell(const struct World *world, const Building *building, int from_x, int from_y,
+                                  int *out_x, int *out_y);
 
 /* ShootTarget for units (0x47deb0) and buildings (0x47e330): turn, then
    fire at the pixel target; target_kind 1 unit, 2 building, 0 tile. */

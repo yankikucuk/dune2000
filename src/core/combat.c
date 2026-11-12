@@ -124,16 +124,64 @@ int combat_best_bullet(World *world, int primary, int secondary, int64_t distanc
 
 /* ---- target search ---- */
 
-static GameObject *unit_on_tile(World *world, int side, int x, int y)
+/* The kinds UnitOnTile never answers for a vehicle cell: carryalls,
+   frigates, ornithopters, the Death Hand and sandworms (0x4a1f4b). */
+static bool is_vehicle_cell_occupant(const UnitTemplate *template)
 {
-    Side *owner = &world->sides[side];
+    int kind = template->special_kind;
+    return !template->infantry && kind != KIND_CARRYALL && kind != KIND_FRIGATE && kind != KIND_ORNITHOPTER
+        && kind != KIND_DEATH_HAND && kind != KIND_SANDWORM;
+}
+
+/* On the probed tile: its current tile, or its next tile while that one
+   is reserved (bit 28). */
+static bool stands_on(const Unit *unit, int x, int y)
+{
+    if (unit->tile_x == x && unit->tile_y == y) return true;
+    return (unit->flags & UNIT_BLOCK_TO_MARKED) && unit->next_tile_x == x && unit->next_tile_y == y;
+}
+
+GameObject *combat_unit_on_tile(World *world, int px, int py, bool skip_hidden, int *out_side)
+{
+    unsigned x = ((unsigned)px >> 5) & 0xff, y = ((unsigned)py >> 5) & 0xff;
+    if (x > 127) x = 127;
+    if (y > 127) y = 127;
+    *out_side = NO_SIDE;
+    if (!map_contains(&world->map, (int)x, (int)y)) return NULL;
+    uint32_t flags = map_cell(&world->map, (int)x, (int)y)->flags;
+    int side_index = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
+    if (!(flags & 0x3f8u)) return NULL;
+    Side *owner = &world->sides[side_index];
+    const uint32_t gone = UNIT_CONSUMED | UNIT_CARRIED | UNIT_AIR;
+    if (flags & CELL_VEHICLE_OR_BUILDING) {
+        for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
+            GameObject *object = side_object(owner, i);
+            const Unit *unit = &object->as.unit;
+            if (!stands_on(unit, (int)x, (int)y) || !is_vehicle_cell_occupant(unit_template(world, unit))
+                || (unit->flags & gone)) continue;
+            if (skip_hidden && (unit->flags & UNIT_HIDDEN)) return NULL;
+            *out_side = side_index;
+            return object;
+        }
+        return NULL;
+    }
+    if (!(flags & INFANTRY_SLOT_MASK)) return NULL;
+    /* infantry cells answer the soldier nearest to the probe point by
+       Manhattan pixel distance, the first one on a tie (0x4a1fa8) */
+    GameObject *nearest = NULL;
+    unsigned best = 0x800;
     for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
         GameObject *object = side_object(owner, i);
         const Unit *unit = &object->as.unit;
-        if (unit->flags & UNIT_AIR) continue;
-        if ((unit->tile_x == x && unit->tile_y == y) || (unit->next_tile_x == x && unit->next_tile_y == y)) return object;
+        if (!unit_template(world, unit)->infantry || (skip_hidden && (unit->flags & UNIT_HIDDEN))) continue;
+        if (!stands_on(unit, (int)x, (int)y) || (unit->flags & gone)) continue;
+        unsigned distance = (unsigned)(abs(unit->y / 65536 - py) + abs(unit->x / 65536 - px));
+        if (distance >= best) continue;
+        best = distance;
+        nearest = object;
     }
-    return NULL;
+    if (nearest != NULL) *out_side = side_index;
+    return nearest;
 }
 
 /* Square spiral around a tile (tables 0x4e710c..), as in EnemyUnitInRange
@@ -165,11 +213,22 @@ typedef struct UnitSearch {
     int side;
     int x, y;
     int range;
-    bool air;
-    bool air_capable;
     TargetSearch *out;
 } UnitSearch;
 
+static bool found_unit(UnitSearch *search, const Unit *unit, uint16_t index, int side)
+{
+    search->out->x = unit->x / 65536;
+    search->out->y = unit->y / 65536;
+    search->out->index = index;
+    search->out->side = (uint8_t)side;
+    search->out->kind = OBJECT_UNIT;
+    return true;
+}
+
+/* The ground pass (0x4a161c..0x4a16e5): an occupied cell of a hostile
+   side whose UnitOnTile answer (probed at the cell centre, cloaked units
+   skipped) is not dying and lies in range. */
 static bool visit_ground_unit(World *world, int x, int y, void *context)
 {
     UnitSearch *search = context;
@@ -177,67 +236,100 @@ static bool visit_ground_unit(World *world, int x, int y, void *context)
     if (!(cell->flags & OCCUPANCY_MASK)) return false;
     int occupant = (int)(cell->flags & CELL_OCCUPANT_SIDE_MASK);
     if (world->diplomacy[search->side][occupant] != 1) return false;
-    GameObject *object = unit_on_tile(world, occupant, x, y);
-    if (object == NULL || object->as.unit.state == UNIT_STATE_DYING) return false;
-    /* 0x4a1f8e: only a fully cloaked unit (bit 2) is skipped; one that is
-       fading in can be targeted */
-    if (object->as.unit.flags & UNIT_HIDDEN) return false;
     int px = x * TILE_PIXELS + 16, py = y * TILE_PIXELS + 16;
+    int found_side;
+    GameObject *object = combat_unit_on_tile(world, px, py, true, &found_side);
+    if (object == NULL || object->as.unit.state == UNIT_STATE_DYING) return false;
     if (!combat_in_range(search->x, search->y, px, py, search->range)) return false;
-    search->out->x = object->as.unit.x >> 16;
-    search->out->y = object->as.unit.y >> 16;
-    search->out->index = object->index;
-    search->out->side = (uint8_t)occupant;
-    search->out->kind = OBJECT_UNIT;
-    return true;
+    return found_unit(search, &object->as.unit, object->index, found_side);
 }
 
+/* The air pass (0x4a182c..0x4a18f6): a cell with the aircraft bit 23, an
+   aircraft of a hostile side other than the frigate on it or heading for
+   it (current or next tile on each axis), in range. */
 static bool visit_air_unit(World *world, int x, int y, void *context)
 {
     UnitSearch *search = context;
     const MapCell *cell = map_cell(&world->map, x, y);
-    if (!(cell->flags & CELL_DEATH_MARK)) return false;
-    const Templates *templates = templates_of(world);
-    int frigate = templates->special_ids[14];
+    if (!(cell->flags & CELL_AIRCRAFT)) return false;
+    int frigate = templates_of(world)->special_ids[14];
     for (int s = 0; s < SIDE_COUNT; s++) {
         if (world->diplomacy[search->side][s] != 1) continue;
         Side *owner = &world->sides[s];
         for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
             const Unit *unit = &side_object(owner, i)->as.unit;
             if (!(unit->flags & UNIT_AIR) || unit->template_index == frigate) continue;
-            if (!((unit->next_tile_x == x || unit->tile_x == x) && (unit->next_tile_y == y || unit->tile_y == y))) continue;
+            if (!((unit->next_tile_x == x || unit->tile_x == x) && (unit->tile_y == y || unit->next_tile_y == y))) continue;
             if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, search->range)) continue;
-            search->out->x = unit->x >> 16;
-            search->out->y = unit->y >> 16;
-            search->out->index = i;
-            search->out->side = (uint8_t)s;
-            search->out->kind = OBJECT_UNIT;
-            return true;
+            return found_unit(search, unit, i, s);
         }
     }
     return false;
+}
+
+/* The sandworm pass (0x4a1a3e..0x4a1aee): a cell with the worm bit 24
+   and a hunting (state 27), surfaced worm of any side standing on it,
+   in range. The diplomacy is not consulted. */
+static bool visit_sandworm(World *world, int x, int y, void *context)
+{
+    UnitSearch *search = context;
+    if (!(map_cell(&world->map, x, y)->flags & CELL_SANDWORM)) return false;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *owner = &world->sides[s];
+        for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
+            const Unit *unit = &side_object(owner, i)->as.unit;
+            if (unit->state != UNIT_STATE_WORM_HUNT || (unit->flags & UNIT_HIDDEN)) continue;
+            if (unit->tile_x != x || unit->tile_y != y) continue;
+            if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, search->range)) continue;
+            return found_unit(search, unit, i, s);
+        }
+    }
+    return false;
+}
+
+/* The air pass range (0x4a171d..0x4a17a5): both weapons anti-air, the
+   larger range; only the primary, its range; only the secondary, the
+   ground search range (the larger of both) is kept. False when neither
+   weapon reaches aircraft. */
+static bool air_search_range(const World *world, int primary, int secondary, int ground_range, int *range)
+{
+    bool aa1 = weapon_anti_air(world, primary), aa2 = weapon_anti_air(world, secondary);
+    if (!aa1 && !aa2) return false;
+    if (aa1 && aa2) {
+        int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+        *range = r1 > r2 ? r1 : r2;
+    } else {
+        *range = aa1 ? weapon_range(world, primary) : ground_range;
+    }
+    return true;
+}
+
+static int spiral_legs(int range)
+{
+    /* the walk stops once the leg length reaches 2r / 32 + 2 (0x4a16f9) */
+    return (2 * range / TILE_PIXELS + 1) * 2;
 }
 
 bool combat_find_enemy_unit(World *world, int side, int x, int y, int range, int primary, int secondary,
                             bool include_air, TargetSearch *out)
 {
     out->index = NO_OBJECT;
+    /* "Primary bullet invalid" only warns in the original, which then
+       reads the range of bullet -1 before its table; the port stops */
     if (primary == NO_WEAPON && range == 0) return false;
-    UnitSearch search = {side, x, y, range, false, false, out};
-    if (range == 0) {
-        int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
-        search.range = r1 > r2 ? r1 : r2;
+    int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+    int ground_range = range != 0 ? range : (r1 > r2 ? r1 : r2);
+    UnitSearch search = {side, x, y, ground_range, out};
+    int centre_x = x / TILE_PIXELS, centre_y = y / TILE_PIXELS;
+    if (spiral_search(world, centre_x, centre_y, spiral_legs(ground_range), visit_ground_unit, &search)) return true;
+    /* the air and sandworm passes run only without an explicit range (0x4a1709) */
+    if (range != 0 || !include_air) return false;
+    if (air_search_range(world, primary, secondary, ground_range, &search.range)
+        && spiral_search(world, centre_x, centre_y, spiral_legs(search.range), visit_air_unit, &search)) {
+        return true;
     }
-    /* the walk stops once the leg length reaches 2r / 32 + 2 (0x4a16f9) */
-    int legs = (2 * search.range / TILE_PIXELS + 1) * 2;
-    if (spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, legs, visit_ground_unit, &search)) return true;
-    if (!include_air) return false;
-    bool aa1 = weapon_anti_air(world, primary), aa2 = weapon_anti_air(world, secondary);
-    if (!aa1 && !aa2) return false;
-    int r1 = aa1 ? weapon_range(world, primary) : 0, r2 = aa2 ? weapon_range(world, secondary) : 0;
     search.range = r1 > r2 ? r1 : r2;
-    legs = (2 * search.range / TILE_PIXELS + 1) * 2;
-    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, legs, visit_air_unit, &search);
+    return spiral_search(world, centre_x, centre_y, spiral_legs(search.range), visit_sandworm, &search);
 }
 
 static bool visit_building(World *world, int x, int y, void *context)
@@ -264,7 +356,7 @@ bool combat_find_enemy_building(World *world, int side, int x, int y, int range,
 {
     out->index = NO_OBJECT;
     if (primary == NO_WEAPON && range == 0) return false;
-    UnitSearch search = {side, x, y, range, false, false, out};
+    UnitSearch search = {side, x, y, range, out};
     if (range == 0) {
         int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
         search.range = r1 > r2 ? r1 : r2;
@@ -419,40 +511,78 @@ void building_shoot(World *world, Side *side, GameObject *object, int target_x, 
     building->reload_countdown = template->rate_of_fire;
 }
 
+void combat_nearest_building_cell(const World *world, const Building *building, int from_x, int from_y, int *out_x,
+                                  int *out_y)
+{
+    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
+    int left = (building->x / 65536 + 16) / TILE_PIXELS;
+    int top = (building->y / 65536 - template->height_px + 16) / TILE_PIXELS;
+    unsigned best = 0;
+    *out_x = left;
+    *out_y = top;
+    for (int row = 0; row < 4; row++) {
+        for (int column = 0; column < 4; column++) {
+            if (!(template->solid_mask & (1u << (row * 4 + column)))) continue;
+            int dx = left + column - from_x, dy = top + row - from_y;
+            unsigned distance = (unsigned)(dx * dx) + (unsigned)(dy * dy);
+            /* 0x47f72c: while the best is 0 every later cell wins */
+            if (distance >= best && best != 0) continue;
+            best = distance;
+            *out_x = left + column;
+            *out_y = top + row;
+        }
+    }
+}
+
+/* GuardFire's kept target (0x47e7a5..0x47e8ec): a unit is shot at while
+   it is in ground range (CanUnitAttackTile with air 0, whatever the
+   target is); a building only when it is a turret, aimed at its cell
+   nearest to the guard's tile (0x47f670). */
+static bool fire_at_kept_target(World *world, Side *side, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    GameObject *target = object_of(world, unit->target_side, unit->target_index);
+    if (target == NULL) return false;
+    if (target->kind == OBJECT_UNIT) {
+        int tx = target->as.unit.x / 65536, ty = target->as.unit.y / 65536;
+        if (!unit_can_attack_tile(world, object, tx / TILE_PIXELS, ty / TILE_PIXELS, false)) return false;
+        unit_shoot(world, side, object, tx, ty, unit->target_index, unit->target_side, OBJECT_UNIT);
+        return true;
+    }
+    if (target->kind != OBJECT_BUILDING
+        || templates_of(world)->buildings[target->as.building.template_index].kind != BUILDING_KIND_TURRET) {
+        return false;
+    }
+    int cx, cy;
+    combat_nearest_building_cell(world, &target->as.building, unit->tile_x, unit->tile_y, &cx, &cy);
+    if (!unit_can_attack_tile(world, object, cx, cy, false)) return false;
+    unit_shoot(world, side, object, cx * TILE_PIXELS + 16, cy * TILE_PIXELS + 16, unit->target_index, unit->target_side,
+               OBJECT_BUILDING);
+    return true;
+}
+
 bool unit_guard_fire(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = unit_template(world, unit);
     if (unit->reload_countdown > 0) return true;
     if (template->primary_weapon == NO_WEAPON && template->secondary_weapon == NO_WEAPON) return false;
-    if (unit->target_index != NO_OBJECT && unit->target_side != side->index) {
-        GameObject *target = object_of(world, unit->target_side, unit->target_index);
-        if (target != NULL && target->kind == OBJECT_UNIT) {
-            int tx = target->as.unit.x >> 16, ty = target->as.unit.y >> 16;
-            if (unit_can_attack_tile(world, object, tx / TILE_PIXELS, ty / TILE_PIXELS, (target->as.unit.flags & UNIT_AIR) != 0)) {
-                unit_shoot(world, side, object, tx, ty, unit->target_index, unit->target_side, OBJECT_UNIT);
-                return true;
-            }
-        } else if (target != NULL && target->kind == OBJECT_BUILDING
-                   && templates_of(world)->buildings[target->as.building.template_index].kind == BUILDING_KIND_TURRET) {
-            int tx = target->as.building.origin_x, ty = target->as.building.origin_y;
-            if (unit_can_attack_tile(world, object, tx, ty, false)) {
-                unit_shoot(world, side, object, tx * TILE_PIXELS + 16, ty * TILE_PIXELS + 16, unit->target_index,
-                           unit->target_side, OBJECT_BUILDING);
-                return true;
-            }
-        }
+    if (unit->target_index != NO_OBJECT && unit->target_side != side->index && fire_at_kept_target(world, side, object)) {
+        return true;
     }
+    /* the searches start from the centre of the unit's tile (0x47e92e) */
+    int x = unit->tile_x * TILE_PIXELS + 16, y = unit->tile_y * TILE_PIXELS + 16;
     TargetSearch found;
-    int x = unit->x >> 16, y = unit->y >> 16;
     if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true, &found)) {
         unit->target_side = found.side;
         unit->target_index = found.index;
         GameObject *target = object_of(world, found.side, found.index);
-        if (target != NULL && unit_template(world, &target->as.unit)->special_kind == KIND_SANDWORM) {
-            for (int s = 0; s < SIDE_COUNT; s++) {
-                if (s != found.side && unit_on_tile(world, s, found.x / TILE_PIXELS, found.y / TILE_PIXELS) != NULL) return true;
-            }
+        if (target == NULL || target->kind != OBJECT_UNIT) return true;
+        /* a worm is not shot at while a unit shares its tile (0x47e9a8) */
+        int occupant;
+        if (unit_template(world, &target->as.unit)->special_kind == KIND_SANDWORM
+            && combat_unit_on_tile(world, found.x, found.y, false, &occupant) != NULL) {
+            return true;
         }
         unit_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_UNIT);
         return true;

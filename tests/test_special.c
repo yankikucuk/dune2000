@@ -564,6 +564,52 @@ static void test_crates(void)
     free(data);
 }
 
+/* Sandworm choice (state 28, 0x4831e2) and sleep (state 29, 0x48334d). */
+static void test_sandworm_rules(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    uint16_t worm = unit_spawn(world, 7, WORM, 2, 2, 2, 2, 0, 0);
+    GameObject *worm_object = side_object(&world->sides[7], worm);
+    Unit *worm_unit = &worm_object->as.unit;
+    uint16_t tank = unit_spawn(world, 0, TANK, 20, 20, 20, 20, 0, 0);
+    /* a fed worm that sees a vehicle sleeps; the meal count stays */
+    worm_unit->state = UNIT_STATE_WORM_TARGET;
+    worm_unit->countdown = 0;
+    worm_unit->cargo = data->vars.sandworm_appetite;
+    world_tick(world);
+    EXPECT(worm_unit->state == UNIT_STATE_WORM_SLEEP && worm_unit->countdown == data->vars.sandworm_fed_sleep);
+    /* the countdown drops every 101 ticks and the worm wakes on the tick
+       after it reaches 0, still hidden and still fed */
+    for (int i = 0; i < 2 * 101 && worm_unit->state == UNIT_STATE_WORM_SLEEP; i++) world_tick(world);
+    EXPECT(worm_unit->countdown == 0 && worm_unit->state == UNIT_STATE_WORM_SLEEP);
+    world_tick(world);
+    EXPECT(worm_unit->state == UNIT_STATE_WORM_HUNT && (worm_unit->flags & UNIT_HIDDEN)
+           && worm_unit->cargo == data->vars.sandworm_appetite);
+    /* a thumper wins, but a vehicle within 4 tiles of it on both axes is taken instead */
+    uint16_t thumper = unit_spawn(world, 0, THUMPER, 16, 16, 16, 16, 0, 0);
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SPECIAL_ACTION;
+    order.count = 1;
+    order.list[0] = (int16_t)thumper;
+    order_execute(world, &order);
+    world_tick(world);
+    worm_unit->state = UNIT_STATE_WORM_TARGET;
+    worm_unit->countdown = 0;
+    world_tick(world);
+    EXPECT(worm_unit->state == UNIT_STATE_WORM_HUNT && worm_unit->destination_x == 20 && worm_unit->destination_y == 20);
+    Unit *tank_unit = &side_object(&world->sides[0], tank)->as.unit;
+    unit_order_move(world, &world->sides[0], side_object(&world->sides[0], tank), 26, 20);
+    for (int i = 0; i < 300 && tank_unit->tile_x != 26; i++) world_tick(world);
+    worm_unit->state = UNIT_STATE_WORM_TARGET;
+    worm_unit->countdown = 0;
+    world_tick(world);
+    EXPECT(worm_unit->destination_x == 16 && worm_unit->destination_y == 16);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_carryall_lift();
@@ -579,5 +625,6 @@ int main(void)
     test_factory_lookup_by_type_id();
     test_death_hand_target_and_palace();
     test_crates();
+    test_sandworm_rules();
     return 0;
 }
