@@ -115,7 +115,8 @@ bool unit_order_attack(struct World *world, struct Side *side, GameObject *objec
                        ObjectKind kind);
 bool unit_order_guard(struct World *world, struct Side *side, GameObject *object);
 
-/* Order 19 (move): walk to a tile. */
+/* Order 19 (move, 0x43f344): travel to a tile; false when SetUnitState
+   refuses state 7. */
 bool unit_order_move(struct World *world, struct Side *side, GameObject *object, int x, int y);
 
 /* 0x456200: hand a unit to another side (deviation, capture). Returns the new index. */

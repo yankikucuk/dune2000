@@ -36,37 +36,43 @@ void orders_process(World *world)
     queue->count = kept;
 }
 
-/* 0x487700(unit, 1): units that cannot take an order right now. */
-static bool unit_accepts_orders(const World *world, const GameObject *object)
+/* ProcessOrder (0x43f2c6 and the like): only records holding a unit that
+   0x487700 lets take an order. Every unit order passes 1 for "a unit
+   waiting for a carryall too" except order 33 (repair, 0x43f4d6), so a
+   unit in state 18 still follows a move, stop or attack order. */
+static bool unit_accepts_orders(const World *world, const GameObject *object, bool waiting_too)
 {
-    (void)world;
     if (object->kind != OBJECT_UNIT) return false;
-    const Unit *unit = &object->as.unit;
-    if (unit->state == UNIT_STATE_MOVE_TO_TILE || unit->state == UNIT_STATE_WAIT_CARRYALL || unit->state == 20) return false;
-    return !(unit->flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_AIR));
+    return unit_can_be_displaced(world, object, waiting_too);
 }
 
-static void for_each_unit(World *world, const Order *order, void (*action)(World *, Side *, GameObject *, const Order *))
+static void for_each_unit(World *world, const Order *order, bool waiting_too,
+                          void (*action)(World *, Side *, GameObject *, const Order *))
 {
     Side *side = &world->sides[order->side];
     for (int i = 0; i < order->count && i < ORDER_MAX_ENTRIES; i++) {
         int index = order->list[i];
         if (index < 0 || index >= SIDE_POOL_SIZE) continue;      /* "fUnitArray index check failed" */
         GameObject *object = side_object(side, (uint16_t)index);
-        if (!unit_accepts_orders(world, object)) continue;
+        if (!unit_accepts_orders(world, object, waiting_too)) continue;
         action(world, side, object, order);
     }
 }
 
+/* Order 19 (0x43f253): a harvester sent onto spice takes the drive state
+   (11) with the tile as both its destination and its spice target; any
+   other unit travels (state 7). Either way the target is set only when
+   SetUnitState accepts, and the follow-up state +0x14 becomes 1 (idle on
+   arrival). Every unit of the selection gets the same tile; the original
+   spreads nothing. */
 static void do_move(World *world, Side *side, GameObject *object, const Order *order)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = &world->data->templates.units[unit->template_index];
     if (template->special_kind == KIND_HARVESTER && map_contains(&world->map, order->tile_x, order->tile_y)
         && map_spice_level(map_cell(&world->map, order->tile_x, order->tile_y)) > 0) {
-        /* the targets change only when the harvester takes the drive state
-           (0x43f318: not while docking or unloading) */
         if (unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE)) {
+            unit->previous_state = 1;
             unit->destination_x = unit->saved_destination_x = (uint8_t)order->tile_x;
             unit->destination_y = unit->saved_destination_y = (uint8_t)order->tile_y;
         }
@@ -155,11 +161,25 @@ static void do_scatter(World *world, Side *side, GameObject *object, const Order
     unit->destination_y = (uint8_t)y;
 }
 
+/* Order 28 (StopUnit 0x43f0d0): units repairing, leaving a pad, moving
+   to a tile, stepping aside, carried, entering a building (and state 19)
+   are left alone; any other unit is asked for state 7 (the answer is not
+   checked) and its destination becomes its next tile, so a unit half-way
+   through a step finishes it and stops there. */
 static void do_stop(World *world, Side *side, GameObject *object, const Order *order)
 {
     Unit *unit = &object->as.unit;
+    (void)side;
     (void)order;
-    unit_order_move(world, side, object, unit->tile_x, unit->tile_y);
+    int state = unit->state;
+    if (state == UNIT_STATE_REPAIRING || state == UNIT_STATE_LEAVE_PAD || state == UNIT_STATE_MOVE_TO_TILE
+        || state == UNIT_STATE_STEP_ASIDE || state == 20 || state == 19 || state == UNIT_STATE_ENTER_BUILDING) {
+        return;
+    }
+    unit_set_state(world, object, UNIT_STATE_TRAVEL);
+    unit->previous_state = 1;
+    unit->destination_x = unit->next_tile_x;
+    unit->destination_y = unit->next_tile_y;
 }
 
 static void do_retreat(World *world, Side *side, GameObject *object, const Order *order)
@@ -365,17 +385,17 @@ void order_execute(World *world, const Order *order)
     if (order->side >= SIDE_COUNT) return;    /* "Invalid side" */
     Side *side = &world->sides[order->side];
     switch (order->type) {
-    case ORDER_MOVE: for_each_unit(world, order, do_move); break;
-    case ORDER_ATTACK_UNIT: for_each_unit(world, order, do_attack_unit); break;
-    case ORDER_ATTACK_BUILDING: for_each_unit(world, order, do_attack_building); break;
-    case ORDER_ATTACK_TILE: for_each_unit(world, order, do_attack_tile); break;
-    case ORDER_HARVESTER_TO_REFINERY: for_each_unit(world, order, do_to_refinery); break;
-    case ORDER_GUARD: for_each_unit(world, order, do_guard); break;
-    case ORDER_SCATTER: for_each_unit(world, order, do_scatter); break;
-    case ORDER_RETREAT: for_each_unit(world, order, do_retreat); break;
-    case ORDER_STOP_UNITS: for_each_unit(world, order, do_stop); break;
-    case ORDER_REPAIR_UNIT: for_each_unit(world, order, do_repair_unit); break;
-    case ORDER_SPECIAL_ACTION: for_each_unit(world, order, do_special_action); break;
+    case ORDER_MOVE: for_each_unit(world, order, true, do_move); break;
+    case ORDER_ATTACK_UNIT: for_each_unit(world, order, true, do_attack_unit); break;
+    case ORDER_ATTACK_BUILDING: for_each_unit(world, order, true, do_attack_building); break;
+    case ORDER_ATTACK_TILE: for_each_unit(world, order, true, do_attack_tile); break;
+    case ORDER_HARVESTER_TO_REFINERY: for_each_unit(world, order, true, do_to_refinery); break;
+    case ORDER_GUARD: for_each_unit(world, order, true, do_guard); break;
+    case ORDER_SCATTER: for_each_unit(world, order, true, do_scatter); break;
+    case ORDER_RETREAT: for_each_unit(world, order, true, do_retreat); break;
+    case ORDER_STOP_UNITS: for_each_unit(world, order, true, do_stop); break;
+    case ORDER_REPAIR_UNIT: for_each_unit(world, order, false, do_repair_unit); break;
+    case ORDER_SPECIAL_ACTION: for_each_unit(world, order, true, do_special_action); break;
     case ORDER_ALLY:
         if (order->target_side < SIDE_COUNT && order->target_side != order->side) {
             uint8_t *mine = &world->diplomacy[order->side][order->target_side];

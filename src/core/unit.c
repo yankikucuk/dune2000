@@ -2226,19 +2226,17 @@ uint16_t unit_transfer_side(World *world, int side_index, uint16_t index, int ne
 
 bool unit_order_move(World *world, Side *side, GameObject *object, int x, int y)
 {
+    /* order 19 (0x43f344): state 7, and only once it is accepted the
+       follow-up state 1 and the destination; the next tile stays as it is,
+       so a unit half-way into a reserved cell finishes that step first,
+       and the saved destination (+0x50) is not touched */
     Unit *unit = &object->as.unit;
     (void)side;
-    if (!map_contains(&world->map, x, y)) {
-        return false;
-    }
-    unit->destination_x = unit->saved_destination_x = (uint8_t)x;
-    unit->destination_y = unit->saved_destination_y = (uint8_t)y;
-    /* the next tile stays as it is (order 19, 0x43f344): a unit half-way into
-       a reserved cell finishes that step first. Resetting it here dropped the
-       reservation without releasing the cell, which then stayed occupied for
-       good and refused buildings and concrete. */
-    unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
-    return unit_set_state(world, object, UNIT_STATE_TRAVEL);
+    if (!unit_set_state(world, object, UNIT_STATE_TRAVEL)) return false;
+    unit->previous_state = 1;
+    unit->destination_x = (uint8_t)x;
+    unit->destination_y = (uint8_t)y;
+    return true;
 }
 
 bool unit_order_attack(World *world, Side *side, GameObject *object, int target_side, uint16_t target_index, ObjectKind kind)
