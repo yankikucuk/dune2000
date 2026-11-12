@@ -11,7 +11,6 @@
 
 #define OPPONENT_GROUPS 32
 #define OPPONENT_INITIAL_BUILDINGS 150    /* +0x5ac, 16-byte records up to the count byte +0xf0c (0x405555) */
-#define OPPONENT_DEFEND_AREAS 8
 #define OPPONENT_PURPOSES 19
 
 /* Group purposes (names at 0x4dbcc0). */
@@ -69,30 +68,38 @@ typedef struct InitialBuilding {
     bool alive;                 /* +0xd */
 } InitialBuilding;
 
-typedef struct DefendArea {
-    uint8_t x1, x2, y1, y2;
-    int32_t required_strength;
-    int32_t period;
-    int32_t third_value;        /* +0x10: -1 for the base area, 25000 in the missions; not read by the port yet */
-    uint8_t group;              /* NO_GROUP none */
-} DefendArea;
-
 #define NO_GROUP 0xff
 
+/* One computer side. The original keeps everything in one 7608-byte
+   record (0x4ec3e0 + side * 0x1db8) that the mission file overwrites as a
+   whole, working fields included (spec 3.5 / 9.5). The port keeps that
+   record in `params` and mirrors the working fields it uses as named
+   members; opponent_load_parameters copies them out of the record, so they
+   start with the mission's values as in the original. The defend areas
+   (+0x1d51 count, +0x1d52 base area, +0x1d54 records) stay in the record,
+   because MonitorGroups rewrites them there. */
 typedef struct Opponent {
     bool active;                        /* record byte +1 */
     uint8_t side;
     uint8_t params[OPPONENT_RECORD_SIZE];   /* the mission record (3.5), or the defaults of Init 0x401a30 */
     OpponentGroup groups[OPPONENT_GROUPS];
     uint8_t base_group, guard_group;    /* +0x1d3c, +0x1d3d */
+    uint8_t defend_group;               /* +0x1d07: the base defend area's group, NO_GROUP none */
     int32_t attack_timer;               /* +0xf18 */
     int32_t unit_build_counter;         /* +0x1d28 */
     int32_t empty_slot_passes;          /* +0x0c */
+    int32_t repair_pass_counter;        /* +0x10: DoRepairUnits runs when it reaches UnitRepairTicks */
     uint8_t cached_target_side;         /* +0x02 */
-    int32_t cached_target_age;          /* +0x18 */
-    bool broke, storage_full, pressure, emergency, has_sidebar, berserk;
+    int32_t cached_target_age;          /* +0x18: calls of GetBestSideToAttack left before a new choice */
+    bool broke;                         /* +0x06 */
+    bool ignore_stash;                  /* +0x08: storage full, or a building hit recently (DoDefence) */
+    bool pressure;                      /* +0x09 */
+    bool emergency;                     /* +0x1d1d: hostiles inside the base defend area */
+    bool has_sidebar;                   /* +0x19ec: set by DoMCVs while the side has building icons */
+    bool need_harvesters;               /* +0xf54: fewer harvesters than refineries x HarvestersPerRefinery */
+    uint16_t saved_selection;           /* +0x1d40: the human's selected unit of this side, kept across DoAI */
     int base_x, base_y;                 /* +0xf57 / +0xf58 */
-    int remembered_x, remembered_y;     /* +0x24 / +0x28 */
+    int remembered_x, remembered_y;     /* +0x24 / +0x28, -1 until GetBestBasePosition first finds a spot */
     int pending_x, pending_y;           /* +0x1d47 / +0x1d48 */
     bool placement_pending;             /* +0x1d49 */
     bool pick_next;                     /* +0x1f: a slab or the building was placed, pick the next item */
@@ -102,10 +109,7 @@ typedef struct Opponent {
     InitialBuilding initial[OPPONENT_INITIAL_BUILDINGS];
     int initial_count;
     float starport_factor;              /* +0xf68 */
-    DefendArea areas[OPPONENT_DEFEND_AREAS];
-    int area_count;
-    uint8_t base_area;                  /* +0x1d52 */
-    int repair_pad_type;                /* +0x1d46 */
+    int repair_pad_type;               /* +0x1d46 */
     int box_x1, box_y1, box_x2, box_y2; /* +0xf2c.. the pending building's box, kept free of own units */
 } Opponent;
 
@@ -116,6 +120,11 @@ void opponent_init(Opponent *opponent, uint8_t side);
 
 /* Copy the mission's parameter record. */
 void opponent_load_parameters(Opponent *opponent, const MissionFile *mission);
+
+/* The skirmish set-up (0x452cb5): the whole record of `from` - working
+   fields included - becomes the record of `to`, whose side byte (+0)
+   stays its own. */
+void opponent_copy_record(Opponent *to, const Opponent *from);
 
 /* ActivateAI (0x401d30). */
 void opponent_activate(struct World *world, Opponent *opponent);

@@ -210,6 +210,7 @@ static void test_base_building_and_production(void)
     World *world = make_world(data, 9000);
     Opponent *opponent = &world->opponents[1];
     opponent->params[0x03] = 1;        /* EnablePractice: build without a dead initial building */
+    opponent->params[0x1d45] = 1;      /* RebuildBuildings: Init (0x401bc7) leaves it off, the missions set it */
     building_spawn(world, 1, YARD, 20, 20, true, false, true);
     building_spawn(world, 1, WINDTRAP, 24, 20, true, false, true);
     for (int type = 0; type < TYPE_COUNT; type++) {
@@ -296,9 +297,11 @@ static void test_special_weapons_and_protection(void)
     side->buildable_unit[24] = 3;
     side->unit_queue[0].type = 3;
     side->unit_queue[0].progress = PROGRESS_COMPLETE;
-    /* phase ((tick + side) >> 5) & 7 == 4 at tick 128 for side 1, every 256
-       ticks; GetBestTarget picks at random, so a pass may find no target */
-    uint32_t pass = 127;
+    /* DoSpecialWeapons runs when (tick + side) & 31 is 0 (0x408d7f) and phase
+       ((tick + side) >> 5) & 7 == 4 is the Death Hand: the opponent sees
+       tick 127 for side 1 (world_tick counts first), every 256 ticks;
+       GetBestTarget picks at random, so a pass may find no target */
+    uint32_t pass = 126;
     int launches = 0;
     for (int attempt = 0; attempt < 32 && launches == 0; attempt++, pass += 256) {
         side->unit_queue[0].type = 3;        /* re-armed: without a palace the slot is dropped */
@@ -380,6 +383,7 @@ static void test_fremen_and_saboteur_raids(void)
 static World *make_rebuild_world(GameData *data, int32_t cash)
 {
     World *world = make_world_of(data, cash, GAME_CAMPAIGN);
+    world->opponents[1].params[0x1d45] = 1;    /* RebuildBuildings, as every mission sets it */
     building_spawn(world, 1, YARD, 20, 20, true, false, true);
     building_spawn(world, 1, WINDTRAP, 23, 20, true, false, true);
     building_spawn(world, 1, WINDTRAP, 24, 24, true, false, true);
@@ -497,17 +501,18 @@ static void test_attack_without_port_gates(void)
     world_activate_opponent(world, 1);
     opponent->params[0xf42] = 0;                        /* MaxAttackBuildingGroups */
     put_param_i32(opponent, 0xf48, 100000);             /* MinBaseStrength */
-    int before = 0;
-    for (int g = 1; g < OPPONENT_GROUPS; g++) before += opponent->groups[g].active;
     opponent->attack_timer = 0;
     world_tick(world);
-    int after = 0, attack = -1;
+    int attack_groups = 0, attack = -1;
     for (int g = 1; g < OPPONENT_GROUPS; g++) {
-        after += opponent->groups[g].active;
-        if (opponent->groups[g].active && opponent->groups[g].purpose == PURPOSE_ATTACK_BUILDING) attack = g;
+        if (opponent->groups[g].active && opponent->groups[g].purpose == PURPOSE_ATTACK_BUILDING) {
+            attack = g;
+            attack_groups++;
+        }
     }
-    EXPECT(after == before + 1 && attack >= 0);
-    EXPECT(opponent->groups[attack].target_side == 0 && opponent->attack_timer > 0);
+    EXPECT(attack_groups == 1 && attack >= 0);
+    /* reloaded: the unsigned spread (0x40345e) may wrap to any 32-bit value */
+    EXPECT(opponent->groups[attack].target_side == 0 && opponent->attack_timer != -1);
     free(world);
     free(data);
 }
@@ -531,6 +536,254 @@ static void test_saved_difficulty(void)
     free(data);
 }
 
+/* Count the queued orders of `type` given by `side`. */
+static int queued_orders_of(const World *world, int side, int type)
+{
+    int count = 0;
+    for (int i = 0; i < world->orders.count; i++) {
+        count += world->orders.orders[i].type == type && world->orders.orders[i].side == side;
+    }
+    return count;
+}
+
+/* Run until the opponent of side 1 has seen a tick for which `phase`
+   holds, at most `limit` ticks; world_tick counts the tick first. */
+static void run_to_phase(World *world, uint32_t modulus, uint32_t phase, int limit)
+{
+    for (int i = 0; i < limit && (world->ticks + 1) % modulus != phase; i++) world_tick(world);
+    world_tick(world);
+}
+
+/* GetSelected / ClearUnits / ResetSelected (0x403700, 0x403890, 0x403770):
+   the marks DoAI sets on its units are gone after the pass, while a unit
+   the human selected keeps its selection. */
+static void test_marks_and_human_selection(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 4, 4, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    uint16_t watched = unit_spawn(world, 1, TANK, 26, 34, 26, 34, 0, 0);
+    for (int i = 0; i < 4; i++) unit_spawn(world, 1, TANK, 27 + i, 34, 27 + i, 34, 0, 0);
+    side_object(side, watched)->as.unit.selected = 1;
+    for (int t = 0; t < 200; t++) {
+        world_tick(world);
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            EXPECT(side_object(side, i)->as.unit.selected == (i == watched));
+        }
+    }
+    free(world);
+    free(data);
+}
+
+/* DoDefence (0x402d50): a building hit within DefendTicks only lifts the
+   cash stash (+0x08); it does not raise the emergency build rate and,
+   without DefendArea, orders nobody to attack. */
+static void test_defence_lifts_the_stash(void)
+{
+    GameData *data = make_data();
+    World *world = make_world_of(data, 5000, GAME_CAMPAIGN);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d] = 0;                         /* DefendArea off */
+    uint16_t yard = building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    uint16_t raider = unit_spawn(world, 0, TANK, 26, 30, 26, 30, 0, 0);
+    world_activate_opponent(world, 1);
+    Building *building = &side_object(&world->sides[1], yard)->as.building;
+    bool lifted = false;
+    for (int t = 0; t < 30 && !lifted; t++) {
+        building->age = 0;
+        building->attacker_side = 0;
+        building->attacker_index = raider;
+        world->orders.count = 0;
+        world_tick(world);
+        lifted = opponent->ignore_stash;
+        EXPECT(!opponent->emergency && queued_orders_of(world, 1, ORDER_ATTACK_UNIT) == 0);
+    }
+    EXPECT(lifted);
+    free(world);
+    free(data);
+}
+
+/* MonitorHarvesters (0x408a80): on the side's own 32nd of the ticks an
+   idle harvester is put to work (state 11) and one hit recently below a
+   quarter of its hit points heads home (state 13). */
+static void test_monitor_harvesters(void)
+{
+    GameData *data = make_data();
+    World *world = make_world_of(data, 5000, GAME_CAMPAIGN);
+    world->opponents[1].params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 1, REFINERY, 24, 30, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    uint16_t idle = unit_spawn(world, 1, HARVESTER, 20, 20, 20, 20, 0, 0);
+    uint16_t hurt = unit_spawn(world, 1, HARVESTER, 22, 20, 22, 20, 0, 0);
+    Unit *worker = &side_object(side, idle)->as.unit;
+    Unit *wounded = &side_object(side, hurt)->as.unit;
+    unit_set_state(world, side_object(side, idle), UNIT_STATE_IDLE);
+    unit_set_state(world, side_object(side, hurt), UNIT_STATE_IDLE);
+    run_to_phase(world, 32, 31, 64);                    /* (tick + 1) & 31 == 0 for side 1 */
+    wounded->hit_points = 20;
+    wounded->ticks_since_hit = 0;
+    run_to_phase(world, 32, 31, 64);
+    EXPECT(worker->state != UNIT_STATE_IDLE);
+    EXPECT(wounded->state == UNIT_STATE_RETURN_TO_REFINERY);
+    free(world);
+    free(data);
+}
+
+/* DoRepairUnits (0x405130): with RepairUnits and a repair pad, a damaged
+   idle vehicle of the base group that has neither been hit nor fired for
+   more than 12 counts joins a Repair group, which gets order 33. */
+static void test_repair_units(void)
+{
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->building_count = 7;
+    define_building(t, 6, BUILDING_KIND_REPAIR_PAD, 20, 700, 20, 0x0033, -1);
+    World *world = make_world(data, 9000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    opponent->params[0x1d14] = 1;                       /* RepairUnits */
+    opponent->params[0x1d15] = 1;                       /* RepairGuardingUnits: the guard order made it hunt */
+    put_param_i32(opponent, 0x1d10, 1);                 /* UnitRepairTicks */
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 1, 6, 26, 26, true, false, true);
+    world_activate_opponent(world, 1);
+    uint16_t tank = unit_spawn(world, 1, TANK, 20, 34, 20, 34, 0, 0);
+    run(world, 40);                                     /* GroupNewUnits: the tank joins the base group */
+    Unit *unit = &side_object(&world->sides[1], tank)->as.unit;
+    EXPECT(unit->group == opponent->base_group);
+    unit->hit_points = 50;
+    unit->ticks_since_hit = 20;
+    unit->ticks_since_shot = 20;
+    world->orders.count = 0;
+    world_tick(world);
+    EXPECT(unit->group != opponent->base_group && opponent->groups[unit->group].purpose == PURPOSE_REPAIR);
+    EXPECT(queued_orders_of(world, 1, ORDER_REPAIR_UNIT) == 1);
+    free(world);
+    free(data);
+}
+
+/* ActivateAI appends the base box as a defend area (0x401fd1) and
+   DoDefendChecks (0x407f80) gives it a DefendArea group (purpose 15) of
+   base-group units on its period of 100 ticks. */
+static void test_base_defend_area(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    world_activate_opponent(world, 1);
+    EXPECT(opponent_param_u8(opponent, 0x1d51) == 1 && opponent_param_u8(opponent, 0x1d52) == 0);
+    EXPECT(opponent_param_i32(opponent, 0x1d54 + 8) == 1000 && opponent_param_i32(opponent, 0x1d54 + 12) == 100);
+    for (int i = 0; i < 6; i++) unit_spawn(world, 1, TANK, 24 + i, 36, 24 + i, 36, 0, 0);
+    run(world, 40);
+    run_to_phase(world, 100, 0, 200);
+    int defenders = 0;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        const OpponentGroup *record = &opponent->groups[g];
+        if (record->active && record->purpose == PURPOSE_DEFEND_AREA && record->defend_area == 0) defenders++;
+    }
+    EXPECT(defenders == 1);
+    free(world);
+    free(data);
+}
+
+/* MonitorGroups, Returning (0x40436e): units inside the side's base box
+   leave the group; a unit one cell outside it stays (no margin). */
+static void test_returning_release(void)
+{
+    GameData *data = make_data();
+    World *world = make_world_of(data, 5000, GAME_CAMPAIGN);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    opponent->params[0x1d] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);   /* 3 x 3: box 30..32 */
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    uint16_t inside = unit_spawn(world, 1, TANK, 32, 33, 32, 33, 0, 0);
+    uint16_t outside = unit_spawn(world, 1, TANK, 33, 33, 33, 33, 0, 0);
+    int g = 5;
+    OpponentGroup *record = &opponent->groups[g];
+    memset(record, 0, sizeof *record);
+    record->active = true;
+    record->purpose = PURPOSE_RETURNING;
+    record->stage = STAGE_AT_BASE;
+    record->strength = 100;
+    record->target_index = NO_OBJECT;
+    Unit *in_unit = &side_object(side, inside)->as.unit;
+    Unit *out_unit = &side_object(side, outside)->as.unit;
+    int x1 = 99, x2 = -1;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Building *b = &side_object(side, i)->as.building;
+        if (b->origin_x < x1) x1 = b->origin_x;
+        if (b->far_x > x2) x2 = b->far_x;
+    }
+    in_unit->tile_x = (uint8_t)x2;
+    in_unit->tile_y = 31;
+    out_unit->tile_x = (uint8_t)(x2 + 1);
+    out_unit->tile_y = 31;
+    in_unit->group = (uint8_t)g;
+    out_unit->group = (uint8_t)g;
+    run_to_phase(world, 32, (uint32_t)g, 64);
+    EXPECT(in_unit->group == NO_GROUP && out_unit->group == g);
+    free(world);
+    free(data);
+}
+
+/* DoSpecialWeapons (0x408d50) does nothing while the side is berserk. */
+static void test_special_weapons_berserk_gate(void)
+{
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->unit_count = 4;
+    t->units[3] = t->units[TANK];
+    t->units[3].special_kind = KIND_DEATH_HAND;
+    t->units[3].type_id = 24;
+    t->units[3].primary_weapon = 0xff;
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 4, 4, true, false, true);
+    world_activate_opponent(world, 1);
+    opponent->params[0x1e] = 2;                         /* BESERK */
+    Side *side = &world->sides[1];
+    side->buildable_unit[24] = 3;
+    int launches = 0;
+    for (uint32_t pass = 126; pass < 126 + 256 * 16; pass += 256) {
+        side->unit_queue[0].type = 3;
+        side->unit_queue[0].progress = PROGRESS_COMPLETE;
+        world->ticks = pass;
+        world->orders.count = 0;
+        world_tick(world);
+        launches += queued_orders_of(world, 1, ORDER_SPECIAL_WEAPON);
+    }
+    EXPECT(launches == 0);
+    free(world);
+    free(data);
+}
+
+/* The skirmish set-up (0x452cb5): every computer side runs on a copy of
+   record 0 of _PRAC.MIS whose side byte is its own. */
+static void test_opponent_record_copy(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *source = &world->opponents[0];
+    put_param_i32(source, 0x24, 7);                     /* a working field travels with the record */
+    source->params[0xf6c] = 33;
+    opponent_copy_record(&world->opponents[3], source);
+    EXPECT(world->opponents[3].params[0] == 3 && world->opponents[3].params[0xf6c] == 33);
+    EXPECT(world->opponents[3].remembered_x == 7);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -542,5 +795,13 @@ int main(void)
     test_harvester_replacement();
     test_attack_without_port_gates();
     test_saved_difficulty();
+    test_marks_and_human_selection();
+    test_defence_lifts_the_stash();
+    test_monitor_harvesters();
+    test_repair_units();
+    test_base_defend_area();
+    test_returning_release();
+    test_special_weapons_berserk_gate();
+    test_opponent_record_copy();
     return 0;
 }
