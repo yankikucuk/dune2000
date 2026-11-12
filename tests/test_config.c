@@ -13,6 +13,17 @@ int main(void)
     config_defaults(&config);
     EXPECT(config.first_run == 1 && config.unit_count == 6 && config.tech_level == 7 && config.starting_credits == 4000);
     EXPECT(config.opponents == 0 && config.game_speed == 75 && config.scroll_size == 20 && config.bits_per_pixel == 16);
+    EXPECT(config.player_name[0] == 0);
+
+    /* the name of a new file: the text of key NONAME, found whatever its case (0x4599a5) */
+    static UibEntry texts[] = {{"BreakAlly", "declares war on", {0, 0}}, {"NoName", "NONAME", {0, 0}}};
+    UibTable text = {NULL, texts, 2};
+    config_default_player_name(&config, &text);
+    EXPECT(strcmp(config.player_name, "NONAME") == 0);
+    UibTable no_text = {NULL, texts, 1};
+    config_default_player_name(&config, &no_text);
+    EXPECT(config.player_name[0] == 0);
+    config_default_player_name(&config, &text);
 
     /* a round trip is 334 bytes in file order */
     config.first_run = 0;

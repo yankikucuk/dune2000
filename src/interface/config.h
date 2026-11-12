@@ -6,6 +6,7 @@
 #ifndef DUNE2000_INTERFACE_CONFIG_H
 #define DUNE2000_INTERFACE_CONFIG_H
 
+#include "data/uib.h"
 #include "interface/menu.h"
 
 #include <stdbool.h>
@@ -39,6 +40,12 @@ typedef struct GameConfig {
 /* The values before any file is read: the .data initial values and the
    ones the CUIManager constructor sets (0x45971c..0x459789). */
 void config_defaults(GameConfig *config);
+/* The player's name before dune2000.cfg is read: the CUIManager
+   constructor copies the text of key NONAME (text.uib's "NoName",
+   "NONAME" in the English data; the lookup 0x475f90 ignores case) into
+   gNetPlayerName (0x45993d..0x4599b4), and LoadConfig replaces it only
+   when the file exists. Without that text the name stays empty. */
+void config_default_player_name(GameConfig *config, const UibTable *text);
 /* Read and check the file like LoadConfig: every field is read in turn,
    then out-of-range values are reset (0x460f98..0x461073). False when
    the file cannot be opened (the defaults stay). */

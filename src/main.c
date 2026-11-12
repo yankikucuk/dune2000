@@ -544,6 +544,7 @@ static bool load_session(Session *session)
        for the original's 8-bit / 16-bit command-line flags (0x794144, 0x794148),
        which override the file */
     config_defaults(&session->config);
+    config_default_player_name(&session->config, &session->data.text);
     /* the headless skirmish test starts from a new file's values, whatever was saved */
     if (options->skirmish_test == NULL) config_read(session->config_path, &session->config);
     if (options->depth != 0) session->config.bits_per_pixel = options->depth;
@@ -1460,8 +1461,8 @@ static bool headless_click(Session *session, int x, int y, unsigned *now, int *f
    the values of a new dune2000.cfg (or the opponents given on top), the
    first map of the list, Start, then the loop's own frames: LOADING, the
    deferred start and SKIRMISH_TEST_FRAMES frames of play. Passes when the
-   world is still running with the computer sides the page asked for and
-   nothing has decided the game. */
+   world is still running with the computer sides the page asked for,
+   nothing has decided the game and the player carries the new file's name. */
 static int run_skirmish_test(Session *session)
 {
     MenuSystem *menu = &session->menu;
@@ -1495,7 +1496,9 @@ static int run_skirmish_test(Session *session)
            SKIRMISH_TEST_FRAMES, running ? "running" : "not running", (int)world->ticks, computer_sides, expected,
            world->won, world->lost, menu->player_name);
     if (!running && menu->page_count > 0) printf("top page: %s\n", menu_top(menu)->name);
-    return running && opponents >= 1 && computer_sides == expected && world->ticks > 0 ? 0 : 1;
+    /* a new file's name (NONAME) fills the edit box and names the player in the game */
+    bool named = name_box->text[0] != 0 && strcmp(menu->player_name, session->config.player_name) == 0;
+    return running && named && opponents >= 1 && computer_sides == expected && world->ticks > 0 ? 0 : 1;
 }
 
 int main(int argc, char **argv)

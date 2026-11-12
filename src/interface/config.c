@@ -21,6 +21,13 @@ void config_defaults(GameConfig *config)
     config->network_tail[1] = 1;
 }
 
+void config_default_player_name(GameConfig *config, const UibTable *text)
+{
+    int id = uib_find_key_nocase(text, "NONAME");
+    const char *name = id >= 0 && text->entries[id].value != NULL ? text->entries[id].value : "";
+    snprintf(config->player_name, sizeof config->player_name, "%s", name);
+}
+
 void config_check(GameConfig *config)
 {
     if (config->first_run > 1) config->first_run = 1;
