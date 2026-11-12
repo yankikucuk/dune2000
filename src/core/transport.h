@@ -15,6 +15,7 @@ struct Side;
 #define REQUEST_PENDING 1
 #define REQUEST_ASSIGNED 2
 #define REQUEST_CANCELLED 3
+#define REQUEST_PICKED_UP 4     /* set at the pick-up (0x480d72); neither aged nor called off by the manager */
 #define REQUEST_TIMEOUT_PASSES 80
 #define NO_REQUEST 0xff
 

@@ -359,6 +359,26 @@ static void occupy_infantry_slot(World *world, Unit *unit, int side_index, int x
     unit->y += (SPAWN_SLOT_Y[slot] - 16) << 16;
 }
 
+/* ModelAddUnit's carryall branch (0x43d63a..0x43d6a9): a new carryall
+   starts on the map edge nearest to its destination argument, at the
+   corner of that edge tile, facing into the map, and flies (state 7) to
+   the tile it was added at. The arguments are bytes, so an edge tile of
+   -4 passed in again reads as 252. */
+static void carryall_enters_from_edge(World *world, GameObject *object, int x, int y, int destination_x, int destination_y)
+{
+    Unit *unit = &object->as.unit;
+    int edge_x = (uint8_t)destination_x, edge_y = (uint8_t)destination_y;
+    int facing = delivery_map_edge(world, &edge_x, &edge_y, 0);
+    unit->facing = unit->turret_facing = (uint8_t)facing;
+    unit->x = (int32_t)edge_x * (1 << 21);
+    unit->y = (int32_t)edge_y * (1 << 21);
+    unit->tile_x = unit->next_tile_x = unit->saved_destination_x = (uint8_t)edge_x;
+    unit->tile_y = unit->next_tile_y = unit->saved_destination_y = (uint8_t)edge_y;
+    unit->destination_x = (uint8_t)x;
+    unit->destination_y = (uint8_t)y;
+    unit_set_state(world, object, UNIT_STATE_TRAVEL);
+}
+
 uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int y, int destination_x,
                     int destination_y, int offset_x, int offset_y)
 {
@@ -436,8 +456,10 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
     case KIND_CARRYALL:
         side->live_carryalls++;
         if (side->request_count < CARRYALL_REQUEST_SLOTS) side->request_count++;
+        side->carryalls_in_requests++;
         unit->flags |= UNIT_AIR;
         unit->altitude = AIR_ALTITUDE;
+        carryall_enters_from_edge(world, side_object(side, index), x, y, destination_x, destination_y);
         break;
     case KIND_SANDWORM:
         unit->flags |= UNIT_NOT_DRAWN;
@@ -703,11 +725,9 @@ static void state_travel(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     if (unit->flags & UNIT_DEATH_HAND_FLIGHT) {
-        if (!death_hand_flight(world, side, object)) {
-            unit->flags |= UNIT_CONSUMED;
-            unit->death_delay = 0;
-            unit->state = UNIT_STATE_DYING;
-        }
+        /* 0x481138: after the burst the missile turns dying through
+           SetUnitState and flies on for its dying delay */
+        if (!death_hand_flight(world, side, object)) unit_set_state(world, object, UNIT_STATE_DYING);
         return;
     }
     if (unit->flags & UNIT_AIR) {
@@ -731,12 +751,11 @@ static void state_travel(World *world, Side *side, GameObject *object)
         }
         return;
     }
+    /* 0x481213: on arrival the follow-up state +0x14 is set as it is, and
+       1, 7 and 18 become op 2, which itself restores a saved +0x14 */
     if (!move_unit(world, side, object)) {
         int next = unit->previous_state;
-        if (next == 1 || next == UNIT_STATE_TRAVEL || next == UNIT_STATE_WAIT_CARRYALL) {
-            next = UNIT_STATE_IDLE;
-        }
-        unit->previous_state = 1;
+        if (next == 1 || next == UNIT_STATE_TRAVEL || next == UNIT_STATE_WAIT_CARRYALL) next = UNIT_STATE_IDLE;
         unit_set_state(world, object, next);
     }
 }
@@ -1084,8 +1103,12 @@ static bool state_dying(World *world, Side *side, GameObject *object)
     Unit *unit = &object->as.unit;
     if (unit->death_delay > 0) {
         unit->death_delay--;
-        if (unit->flags & UNIT_AIR) {
-            unit_fly_to_target(world, side, object, true);
+        /* 0x48231d: a dying aircraft flies on; the Death Hand keeps its
+           smoke trail going south through DeathHandFlight (0x47cff0) */
+        if (unit->flags & UNIT_DEATH_HAND_FLIGHT) {
+            death_hand_flight(world, side, object);
+        } else if (unit->flags & UNIT_AIR) {
+            unit_fly_to_target(world, side, object, false);
         }
         return true;
     }
@@ -1109,8 +1132,8 @@ static void state_rise(World *world, GameObject *object)
     unit->altitude += 1 << 16;
 }
 
-/* 0x47d7d0: one facing step per delay for aircraft; true when facing. */
-static bool air_turn(World *world, Unit *unit, int wanted)
+/* 0x47d7d0: see unit.h. */
+bool unit_turn_aircraft(World *world, Unit *unit, int wanted)
 {
     if (unit->facing == wanted) return true;
     if (unit->body_turn_countdown > 0) {
@@ -1118,7 +1141,10 @@ static bool air_turn(World *world, Unit *unit, int wanted)
         return false;
     }
     unit->body_turn_countdown = template_of(world, unit)->body_turn_delay;
-    unit->facing = (uint8_t)step_facing(unit->facing, wanted);
+    int clockwise = (wanted - unit->facing + 32) % 32;
+    int counter = (unit->facing - wanted + 32) % 32;
+    /* 0x47d83a: a tie (16 steps both ways) turns counter-clockwise */
+    unit->facing = (uint8_t)((clockwise < counter ? unit->facing + 1 : unit->facing - 1) & 31);
     return false;
 }
 
@@ -1171,8 +1197,12 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
             unit_set_state(world, object, UNIT_STATE_DYING);
             return true;
         }
-        int32_t target_x = ((int32_t)(int8_t)unit->destination_x << 21) + 0x100000;
-        int32_t target_y = ((int32_t)(int8_t)unit->destination_y << 21) + 0x100000;
+        /* 0x47d3cf: the destination bytes are zero-extended, so a map-edge
+           exit of -4 (stored as 252) lies 252 tiles to the east or south:
+           a carrier leaving towards the west or north edge crosses the
+           whole map and dies once it passes width + 4 / height + 4 */
+        int32_t target_x = ((int32_t)unit->destination_x << 21) + 0x100000;
+        int32_t target_y = ((int32_t)unit->destination_y << 21) + 0x100000;
         int32_t px = pixel_toward_zero(unit->x), tx = pixel_toward_zero(target_x);
         int32_t py = pixel_toward_zero(unit->y), ty = pixel_toward_zero(target_y);
         int tile_x = tile_toward_zero(px), tile_y = tile_toward_zero(py);
@@ -1199,7 +1229,9 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
                below 16; with the bombs gone it stops steering anywhere and
                leaves along its heading (0x47d641) */
             if (distance < 32) {
-                if (distance < 16 && (world->ticks & 7) == 0 && unit->cargo > 0 && template->primary_weapon != 0xff) {
+                /* the bomb is used up even when the primary weapon is
+                   missing and no bullet is made (0x47d637) */
+                if (distance < 16 && (world->ticks & 7) == 0 && unit->cargo > 0) {
                     bullet_spawn(world, side->index, template->primary_weapon, 0, object->index, unit->x >> 16, unit->y >> 16,
                                  unit->x >> 16, unit->y >> 16, NO_OBJECT, NO_SIDE);
                     unit->cargo--;
@@ -1214,7 +1246,9 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
         if (tile_x == target_tile_x || tile_y == target_tile_y) {
             unit->flags &= ~(uint32_t)UNIT_ON_COURSE;
         }
-        unit->turret_facing = (uint8_t)(trig_angle((unit->x - target_x) >> 16, (target_y - unit->y) >> 16) >> 7);
+        /* 0x47d6aa: both differences are divided toward zero */
+        unit->turret_facing = (uint8_t)(trig_angle(pixel_toward_zero(unit->x - target_x),
+                                                   pixel_toward_zero(target_y - unit->y)) / 128);
         unit->flags |= UNIT_ON_COURSE;
         turn = !done;
     } else if (!dying) {
@@ -1222,7 +1256,7 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
     }
     unit->step = speed;
     if (turn) {
-        air_turn(world, unit, unit->turret_facing);
+        unit_turn_aircraft(world, unit, unit->turret_facing);
     }
     int radius = (speed >> 11) & 511;
     unit->x += world->trig.sine[unit->facing & 31][radius];
@@ -1235,6 +1269,7 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
     if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
         map_cell(&world->map, unit->tile_x, unit->tile_y)->flags |= CELL_AIRCRAFT;
     }
+    unit->steps_left = 0;    /* 0x47d7aa */
     return true;
 }
 
@@ -1599,59 +1634,73 @@ static void state_wait_carryall(World *world, Side *side, GameObject *object)
 }
 
 /* States 24 .. 26: the repair pad (spec 7.1.2). */
-static GameObject *find_repair_pad(World *world, Side *side, const Unit *unit, uint16_t *index)
+/* 0x4a2b80: the side's building of a kind nearest to (x, y) by Manhattan
+   distance from its far corner (+0x18 / +0x19), below 0x4000, the first
+   one on a tie; NO_OBJECT when there is none. */
+static uint16_t nearest_building_of_kind(World *world, Side *side, int x, int y, int kind)
 {
-    if (unit->repair_pad_index != NO_OBJECT && unit->repair_pad_index < SIDE_POOL_SIZE) {
-        GameObject *pad = side_object(side, unit->repair_pad_index);
-        if (pad->kind == OBJECT_BUILDING && world->data->templates.buildings[pad->as.building.template_index].kind == BUILDING_KIND_REPAIR_PAD) {
-            *index = unit->repair_pad_index;
-            return pad;
-        }
-    }
-    int64_t best = INT64_MAX;
-    GameObject *found = NULL;
+    uint16_t best = NO_OBJECT;
+    int best_distance = 0x4000;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-        GameObject *object = side_object(side, i);
-        if (world->data->templates.buildings[object->as.building.template_index].kind != BUILDING_KIND_REPAIR_PAD) continue;
-        int64_t dx = object->as.building.origin_x - unit->tile_x, dy = object->as.building.origin_y - unit->tile_y;
-        if (dx * dx + dy * dy < best) {
-            best = dx * dx + dy * dy;
-            found = object;
-            *index = i;
+        const Building *building = &side_object(side, i)->as.building;
+        if (world->data->templates.buildings[building->template_index].kind != kind) continue;
+        int distance = abs(building->far_x - x) + abs(building->far_y - y);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = i;
         }
     }
-    return found;
+    return best;
 }
 
-/* State 24 (0x482725): drive to the repair pad's dock. Arrived - the move
-   ends or the unit stands on (or has reserved) the dock - it says "repair
-   unit" ("low money" without credits) and is repaired (state 25). With no
-   pad left a moving unit finishes its step, a standing one idles. On the
-   way, between steps and without a marked reservation, a unit still
-   farther than RepairDriveDistance (squared) from its destination asks
-   for a carryall (0x4829b9 -> 0x482a04); nothing is scattered at the dock. */
+/* The arrival at the pad's dock (0x4828ed): "repair unit" and, without
+   any credits, "low money" for the local side, then state 25. */
+static void arrive_at_repair_pad(World *world, Side *side, GameObject *object)
+{
+    if (side->index == world->local_side) {
+        world_announce(world, side->index, MESSAGE_REPAIR_UNIT);
+        if (side->cash + side->spice == 0) world_announce(world, side->index, MESSAGE_LOW_MONEY);
+    }
+    unit_set_state(world, object, UNIT_STATE_REPAIRING);
+}
+
+/* State 24 (0x482725): drive to the repair pad's dock. The stored pad
+   (+0x5a) is used while it is a repair pad: the unit arrives when the move
+   ends or it stands on (or has reserved) the dock. Otherwise the nearest
+   pad is taken (0x4a2b80) and only the end of the move counts. With no
+   pad a moving unit finishes its step, a standing one idles. Between steps
+   and without a marked reservation, a unit still farther than
+   RepairDriveDistance (squared) from its destination asks for a carryall
+   (0x4829b9 -> 0x482a04). */
 static void state_go_to_repair(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
-    uint16_t index = NO_OBJECT;
-    GameObject *pad = find_repair_pad(world, side, unit, &index);
-    if (pad == NULL) {
-        if (unit->steps_left > 0) {
-            move_unit(world, side, object);
-        } else {
-            unit_set_state(world, object, UNIT_STATE_IDLE);
-        }
-    } else {
-        unit->repair_pad_index = index;
-        int dock_x, dock_y;
+    GameObject *pad = unit->repair_pad_index < SIDE_POOL_SIZE ? side_object(side, unit->repair_pad_index) : NULL;
+    int dock_x, dock_y;
+    if (pad != NULL && pad->kind == OBJECT_BUILDING
+        && world->data->templates.buildings[pad->as.building.template_index].kind == BUILDING_KIND_REPAIR_PAD) {
         building_dock(world, &pad->as.building, &dock_x, &dock_y);
         unit->destination_x = (uint8_t)dock_x;
         unit->destination_y = (uint8_t)dock_y;
         if (!move_unit(world, side, object) || at_dock(unit, dock_x, dock_y)) {
-            world_announce(world, side->index, MESSAGE_REPAIR_UNIT);
-            if (credits_total(side) <= 0) world_announce(world, side->index, MESSAGE_LOW_MONEY);
-            unit_set_state(world, object, UNIT_STATE_REPAIRING);
+            arrive_at_repair_pad(world, side, object);
             return;
+        }
+    } else {
+        uint16_t found = nearest_building_of_kind(world, side, unit->tile_x, unit->tile_y, BUILDING_KIND_REPAIR_PAD);
+        if (found != NO_OBJECT) {
+            building_dock(world, &side_object(side, found)->as.building, &dock_x, &dock_y);
+            unit->destination_x = (uint8_t)dock_x;
+            unit->destination_y = (uint8_t)dock_y;
+            unit->repair_pad_index = found;
+            if (!move_unit(world, side, object)) {
+                arrive_at_repair_pad(world, side, object);
+                return;
+            }
+        } else if (unit->steps_left > 0) {
+            move_unit(world, side, object);
+        } else {
+            unit_set_state(world, object, UNIT_STATE_IDLE);
         }
     }
     if (unit->steps_left > 0 || (unit->flags & UNIT_BLOCK_TO_MARKED)) return;
@@ -1661,34 +1710,54 @@ static void state_go_to_repair(World *world, Side *side, GameObject *object)
     }
 }
 
+/* State 25 (0x482a5a): repair on the pad. A step in progress is finished
+   first. Fully repaired, the unit says "unit repaired" (local side) and
+   leaves (26) with +0x14 = 2. The pad is the building under the unit's
+   own tile (0x4a2240) and must belong to its side, else it leaves. Each
+   tick costs cost * RepairValue / hp / 2 credits (at least 1); a failed
+   payment is silent. A paid tick animates the pad and adds RepairValue
+   hit points; below the maximum the local side hears "low money" once
+   when the credits run out, and the flag clears again at 100 credits. */
 static void state_repairing(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
-    GameObject *pad = unit->repair_pad_index != NO_OBJECT ? side_object(side, unit->repair_pad_index) : NULL;
-    if (pad == NULL || pad->kind != OBJECT_BUILDING || pad->as.building.owner_side != side->index) {
-        unit_set_state(world, object, UNIT_STATE_LEAVE_PAD);
+    if (unit->steps_left > 0) {
+        move_unit(world, side, object);
         return;
     }
-    if (unit->hit_points >= template->hit_points) {
+    if (unit->hit_points == template->hit_points) {
         unit->previous_state = 2;
         world_announce(world, side->index, MESSAGE_UNIT_REPAIRED);
         unit_set_state(world, object, UNIT_STATE_LEAVE_PAD);
         return;
     }
-    int32_t value = world->data->vars.unit_repair_value;
-    int32_t cost = production_unit_cost(world, side, unit->template_index) * value / (template->hit_points > 0 ? template->hit_points : 1) / 2;
-    if (cost < 1) cost = 1;
-    if (!credits_take(side, cost)) {
-        if (!side->low_money_announced) {
-            world_announce(world, side->index, MESSAGE_LOW_MONEY);
-            side->low_money_announced = true;
-        }
+    int owner;
+    GameObject *pad = building_on_cell(world, unit->tile_x, unit->tile_y, &owner);
+    if (pad == NULL || owner != side->index) {
+        unit_set_state(world, object, UNIT_STATE_LEAVE_PAD);
         return;
     }
+    uint32_t value = (uint32_t)world->data->vars.unit_repair_value;
+    uint32_t share = (uint32_t)production_unit_cost(world, side, unit->template_index) * value / (uint32_t)template->hit_points;
+    int32_t cost = (share & ~1u) < 2 ? 1 : (int32_t)(share >> 1);
+    if (!credits_take(side, cost)) return;
     pad->as.building.flags |= BUILDING_ONE_SHOT_ACTIVITY;
-    unit->hit_points += value;
-    if (unit->hit_points > template->hit_points) unit->hit_points = template->hit_points;
+    unit->hit_points += (int32_t)value;
+    if ((uint32_t)unit->hit_points > (uint32_t)template->hit_points) {
+        unit->hit_points = template->hit_points;
+        return;
+    }
+    if (side->index != world->local_side) return;
+    int32_t credits = side->cash + side->spice;
+    if (credits == 0) {
+        if (!side->low_money_announced) {
+            side->low_money_announced = true;
+            world_announce(world, side->index, MESSAGE_LOW_MONEY);
+        }
+    } else if ((uint32_t)credits >= 100) {
+        side->low_money_announced = false;
+    }
 }
 
 /* States 27 .. 29: the sandworm (spec 7.1.2). */
@@ -2281,12 +2350,16 @@ bool unit_update(World *world, Side *side, GameObject *object)
         GameObject *cargo = side_object(side, unit->target_index);
         if (cargo->kind == OBJECT_UNIT && (cargo->as.unit.flags & UNIT_CARRIED)) {
             Unit *load = &cargo->as.unit;
+            load->next_tile_x = unit->next_tile_x;
+            load->next_tile_y = unit->next_tile_y;
+            load->tile_x = unit->tile_x;
+            load->tile_y = unit->tile_y;
             load->x = unit->x;
+            load->steps_left = 0;
             load->y = unit->y;
-            load->tile_x = load->next_tile_x = unit->tile_x;
-            load->tile_y = load->next_tile_y = unit->tile_y;
-            load->facing = unit->facing;
             load->altitude = unit->altitude - (10 << 16);
+            load->facing = unit->facing;
+            load->turret_facing = unit->turret_facing;    /* 0x4839c7 */
         }
     }
     return true;

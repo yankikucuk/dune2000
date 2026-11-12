@@ -315,24 +315,88 @@ static void launch_death_hand(World *world, Side *side, const Order *order)
     world_announce_everyone(world, MESSAGE_DEATH_LAUNCHED);
 }
 
-/* Air strike: order handler 0x44049a (kind 9), 0x455e30 and 0x4869f0. */
+/* Centres a view of the world's view size on (x, y) and clamps it like
+   0x455f30: at least 0, below the map size minus the view size. */
+static void centred_view(const World *world, int x, int y, int *out_x, int *out_y)
+{
+    int left = x - world->view_width / 2, top = y - world->view_height / 2;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    int max_left = world->map.width * TILE_PIXELS - world->view_width - 1;
+    int max_top = world->map.height * TILE_PIXELS - world->view_height - 1;
+    *out_x = left < max_left ? left : max_left;
+    *out_y = top < max_top ? top : max_top;
+}
+
+/* 0x455e30 without its selection side effect: the top-left pixel of the
+   view centred on the side's home. The primary construction yard, else
+   the building with the lowest type id (the first one on a tie), centred
+   on its left edge and half its picture height above its bottom edge;
+   without buildings the last MCV, else the first unit; without either
+   the view stays where it is, which the core does not track (0, 0). */
+static void home_view_origin(const World *world, const Side *side, int *x, int *y)
+{
+    const Templates *templates = &world->data->templates;
+    uint16_t home = side->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
+    if (home == NO_OBJECT) {
+        /* 0x455e7d: a candidate replaces the best one only with a lower type id */
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            if (home == NO_OBJECT
+                || templates->buildings[side_object_const(side, i)->as.building.template_index].type_id
+                       < templates->buildings[side_object_const(side, home)->as.building.template_index].type_id) {
+                home = i;
+            }
+        }
+    }
+    if (home != NO_OBJECT) {
+        const Building *building = &side_object_const(side, home)->as.building;
+        const BuildingTemplate *template = &templates->buildings[building->template_index];
+        int height = 0;
+        if (template->element >= 0 && template->element < MAX_GRAPHICS_ELEMENTS) {
+            int sprite = world->data->sprite_index.building_frame[template->element][0];
+            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) height = world->data->sprites.images[sprite].height;
+        }
+        centred_view(world, building->x / 65536, building->y / 65536 - height / 2, x, y);
+        return;
+    }
+    uint16_t chosen = NO_OBJECT;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        if (chosen == NO_OBJECT || templates->units[side_object_const(side, i)->as.unit.template_index].special_kind == KIND_MCV) {
+            chosen = i;
+        }
+    }
+    if (chosen == NO_OBJECT) {
+        *x = *y = 0;
+        return;
+    }
+    const Unit *unit = &side_object_const(side, chosen)->as.unit;
+    centred_view(world, unit->x / 65536, unit->y / 65536, x, y);
+}
+
+/* Air strike: order handler 0x4405a0 (kind 9) and 0x4869f0. The three
+   ornithopters are added at tile (5, 5), then put on the map edge nearest
+   to the tile of the side's home view (0x455e30), 3 tiles further out
+   each, facing in, and fly to the target with twelve bombs. */
 static void launch_ornithopters(World *world, Side *side, const Order *order)
 {
     int template_index = special_template(world, SPECIAL_ID_ORNITHOPTER);
+    int view_x, view_y;
+    home_view_origin(world, side, &view_x, &view_y);
     for (int i = 0; i < 3; i++) {
-        int ex = order->building_x, ey = order->building_y;
-        int facing = delivery_map_edge(world, &ex, &ey, i * 3);    /* 3 tiles apart (0x486a62) */
-        uint16_t bird = unit_spawn(world, order->side, template_index, ex, ey, ex, ey, 0, 0);
+        uint16_t bird = unit_spawn(world, order->side, template_index, 5, 5, 5, 5, 0, 0);
         if (bird == NO_OBJECT) continue;
+        int ex = (uint16_t)(view_x / TILE_PIXELS), ey = (uint16_t)(view_y / TILE_PIXELS);
+        int facing = delivery_map_edge(world, &ex, &ey, i * 3);
         Unit *unit = &side_object(side, bird)->as.unit;
-        unit->x = ex << 21;
-        unit->y = ey << 21;
-        unit->facing = unit->turret_facing = (uint8_t)facing;
+        unit->x = (int32_t)(int16_t)ex * (1 << 21);
+        unit->y = (int32_t)(int16_t)ey * (1 << 21);
         unit->destination_x = order->building_x;
         unit->destination_y = order->building_y;
+        unit->altitude = 60 << 16;
         unit->cargo = 12;
         unit->flags |= UNIT_STRIKE | UNIT_DELIVERY_FLIGHT;
         unit_set_state(world, side_object(side, bird), UNIT_STATE_TRAVEL);
+        unit->facing = unit->turret_facing = (uint8_t)facing;
     }
 }
 

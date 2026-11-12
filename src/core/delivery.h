@@ -25,8 +25,9 @@ bool delivery_add(struct World *world, Side *side, int x, int y, int kind, int a
 /* 0x456e10: launch the deliveries that are due (one side per 8 ticks). */
 void delivery_tick(struct World *world, Side *side);
 
-/* 0x486930: move the target tile (x, y) to the nearest map edge, `margin`
-   tiles outside; returns the facing of an aircraft entering from there. */
+/* 0x486930: move the target tile (x, y) to the nearest map edge,
+   `margin` + 4 tiles outside; returns the facing of an aircraft entering
+   from there. The two edge distances are compared unsigned. */
 int delivery_map_edge(const struct World *world, int *x, int *y, int margin);
 
 /* The tile a frigate docks over: one right of the primary starport's

@@ -107,6 +107,10 @@ bool unit_update(struct World *world, struct Side *side, GameObject *object);
    false only when it is centred on that tile. */
 bool unit_fly_to_target(struct World *world, struct Side *side, GameObject *object, bool cruise);
 
+/* 0x47d7d0: an aircraft's body turn, one facing step per body turn delay
+   the shorter way round, counter-clockwise on a tie; true once facing. */
+bool unit_turn_aircraft(struct World *world, Unit *unit, int wanted);
+
 /* FindFreeNeighbour for a freshly dropped unit (0x486510 stand-in). */
 bool find_free_neighbour_of(struct World *world, const GameObject *object, int side, int *out_x, int *out_y);
 

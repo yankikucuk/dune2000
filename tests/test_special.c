@@ -648,6 +648,56 @@ static void test_forced_attack_and_mcv(void)
     free(data);
 }
 
+/* ModelAddUnit's carryall branch (0x43d5ed): a new carryall enters from
+   the map edge nearest to its destination argument and flies to its tile;
+   a leaving delivery carrier steers to its zero-extended exit (0x47d3cf),
+   so an exit of -4 (252) takes it east across the map until it passes
+   width + 4; an assigned request expires too (0x45618b). */
+static void test_carryall_edges_and_requests(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t carryall = unit_spawn(world, 0, CARRYALL, 16, 16, 16, 16, 0, 0);
+    Unit *unit = &side_object(side, carryall)->as.unit;
+    EXPECT(unit->state == UNIT_STATE_TRAVEL && unit->y == -4 * (1 << 21) && unit->x == 16 * (1 << 21));
+    EXPECT(unit->facing == 16 && unit->destination_x == 16 && unit->destination_y == 16);
+    EXPECT(side->carryalls_in_requests == 1);
+    /* a leaving delivery carrier near the west edge flies east */
+    unit->x = 3 * (1 << 21);
+    unit->y = 10 * (1 << 21);
+    unit->facing = unit->turret_facing = 8;
+    unit->tile_x = unit->next_tile_x = 3;
+    unit->tile_y = unit->next_tile_y = 10;
+    unit->flags |= UNIT_DELIVERY_FLIGHT | UNIT_LEAVING;
+    unit->destination_x = (uint8_t)-4;
+    unit->destination_y = 10;
+    int32_t start_x = unit->x;
+    for (int i = 0; i < 40; i++) world_tick(world);
+    EXPECT(unit->x > start_x);
+    for (int i = 0; i < 2000 && unit->state != UNIT_STATE_DYING; i++) world_tick(world);
+    EXPECT(unit->state == UNIT_STATE_DYING && unit->next_tile_x >= 32 + 4);
+    /* an assigned request expires after 80 passes and the unit resumes */
+    uint16_t second = unit_spawn(world, 0, CARRYALL, 16, 16, 16, 16, 0, 0);
+    uint16_t tank = unit_spawn(world, 0, TANK, 4, 4, 4, 4, 0, 0);
+    GameObject *tank_object = side_object(side, tank);
+    tank_object->as.unit.destination_x = 28;
+    tank_object->as.unit.destination_y = 28;
+    EXPECT(transport_request(world, side, tank_object, UNIT_STATE_TRAVEL));
+    CarryallRequest *request = NULL;
+    for (int i = 0; i < side->request_count; i++) {
+        if (side->requests[i].unit == tank && side->requests[i].status == REQUEST_PENDING) request = &side->requests[i];
+    }
+    EXPECT(request != NULL);
+    request->status = REQUEST_ASSIGNED;
+    request->carrier = second;
+    request->age = 79;
+    transport_manage_requests(world, side);
+    EXPECT(request->status == REQUEST_CANCELLED && tank_object->as.unit.state == UNIT_STATE_TRAVEL);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_carryall_lift();
@@ -665,5 +715,6 @@ int main(void)
     test_crates();
     test_sandworm_rules();
     test_forced_attack_and_mcv();
+    test_carryall_edges_and_requests();
     return 0;
 }

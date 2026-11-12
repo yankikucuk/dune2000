@@ -1,6 +1,7 @@
 #include "core/delivery.h"
 #include "core/transport.h"
 #include "core/building.h"
+#include "core/credits.h"
 #include "core/production.h"
 #include "core/unit.h"
 #include "core/world.h"
@@ -82,8 +83,10 @@ int delivery_map_edge(const World *world, int *x, int *y, int margin)
 {
     int width = world->map.width, height = world->map.height;
     int offset = margin + 4;
-    int distance_x = *x > width / 2 ? width - *x : *x;
-    int distance_y = *y > height / 2 ? height - *y : *y;
+    /* compared unsigned (0x486983): a coordinate already outside the map,
+       whose distance is negative, never counts as the nearer one */
+    uint32_t distance_x = (uint32_t)(*x > width / 2 ? width - *x : *x);
+    uint32_t distance_y = (uint32_t)(*y > height / 2 ? height - *y : *y);
     if (distance_x < distance_y) {
         if (*x > width / 2) {
             *x = width + offset;
@@ -195,9 +198,14 @@ void delivery_tick(World *world, Side *side)
             }
             int target_x, target_y;
             if (!delivery_starport_dock(world, side, &target_x, &target_y)) {
-                production_starport_refund(world, side);
-                delivery->active = 0;
-                continue;
+                /* 0x4572eb: no primary starport; 0x4579e0 pays the paid
+                   order total back and the pass ends here, the delivery
+                   staying launched and later slots waiting */
+                if (side->starport_order_total != 0) {
+                    credits_add_cash(side, side->starport_order_total);
+                    side->starport_order_total = 0;
+                }
+                return;
             }
             launch(world, side, delivery, slot, frigate, target_x, target_y);
             side->starport_order_pending = true;

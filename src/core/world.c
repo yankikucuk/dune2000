@@ -30,6 +30,9 @@ void world_init(World *world, const GameData *data, uint32_t random_seed)
 {
     memset(world, 0, sizeof *world);
     world->data = data;
+    /* the port's fixed 640 x 400 layout: a 480 x 380 map view (render/framebuffer.h) */
+    world->view_width = 480;
+    world->view_height = 380;
     rng_seed(&world->rng, random_seed);
     trig_init(&world->trig);
     for (int i = 0; i < SIDE_COUNT; i++) {
@@ -297,7 +300,9 @@ static void model_tick(World *world)
                         const Unit *unit = &object->as.unit;
                         int special = world->data->templates.units[unit->template_index].special_kind;
                         if (special == KIND_HARVESTER) side->live_harvesters--;
-                        if (special == KIND_CARRYALL && !(unit->flags & UNIT_DELIVERY_CARRIER)) side->live_carryalls--;
+                        /* 0x4408db: the delivery flag 0x800 decides; every carryall leaves +0x2688d */
+                        if (special == KIND_CARRYALL && !(unit->flags & UNIT_DELIVERY_FLIGHT)) side->live_carryalls--;
+                        if (special == KIND_CARRYALL) side->carryalls_in_requests--;
                         side->live_units_per_template[unit->template_index]--;
                     }
                 } else if (kind == OBJECT_BUILDING) {

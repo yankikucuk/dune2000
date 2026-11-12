@@ -56,6 +56,7 @@ typedef struct World {
     uint16_t measured_ticks_per_second;   /* MTPS word 0x6b2398: model ticks run in the last second, set by the front end */
     uint8_t diplomacy[SIDE_COUNT][SIDE_COUNT];  /* 0 friendly, 1 hostile, 2 neutral */
     uint8_t local_side;               /* gSideId */
+    int view_width, view_height;      /* 0x77f888 / 0x6d5078: map view size in pixels (the air strike's home view) */
     GameType game_type;
     int difficulty;                   /* 0 easy, 1 normal, 2 hard */
     int32_t mission_timer;            /* -1 none */
