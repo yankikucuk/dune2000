@@ -11,6 +11,60 @@ transport, D ground states / unit record / crates); their full tables follow
 in section 2. Veterancy: none in the original (the `Rank1..12` strings at
 0x428dxx belong to the score screen), so N/A.
 
+## 0. Fix status (2026-11-12, units-combat fix branch)
+
+Every finding of section 3 against the commits of the fix round. "Done"
+means ported from the binary with a synthetic test; anything else is
+listed in docs/KNOWN-DIFFERENCES.md with its status.
+
+| # | finding | status |
+|---|---|---|
+| 1 | splash shape and falloff (A1) | done: square pre-test, Euclidean `d < r`, `trunc(base*(r-d)/r)` |
+| 2 | ClosestBuildingTile 0x4853c0 (A2) | done |
+| 3 | crates (D10): explosive crate, crate explosions and sounds, house version 0x455490, five soldiers, hide re-reveal 0x487730, return value | done; the KNOWN-DIFFERENCES "unverified" entry is removed |
+| 4 | worm pass of EnemyUnitInRange (A4), worm hp floor (A5) | done; air and worm passes only without an explicit range |
+| 5 | spice bloom hit (A3) | done (`specials_hit_bloom`) |
+| 6 | consumed units keep their cells (D1) | done (0x4820f2) |
+| 7 | force-attack drop rule (A6, D3) | done |
+| 8 | sandworm (D7, D8, state 29) | done: 0x4351b0 / 0x4352e0 ported, UnitOnTile victim, wait 0, route-mode recovery or sleep, meal count kept, flag 4 kept |
+| 9 | carryalls from the map edge (D11) | done |
+| 10 | MCV deploy flags (D2) | done; endless yard search recorded as awaiting decision |
+| 11 | repair pad states 24 / 25 (D12) | done |
+| 12 | leaving carriers (C1) | done, kept as original defect (reasoned from the code) |
+| 13 | air strike home view (C2) | done (`World.view_width / view_height`, fallback awaiting decision) |
+| 14 | assigned requests expire (C3) | done, with the +0x2688d shrink counter and AddToQueue order |
+| 15 | landing height (B3), muzzle flash (E1), bloom retile (B2), homing height (B5) | done |
+| 16 | Devastator (D13) | done |
+| 17 | Deviator return (D4) | done (phase tick, hit cut, 0x487d80, returned flag, 0x456200 ported) |
+| 18 | NeutralBecomeHostile message (A7) | done |
+| 19 | paid starport refund (C4) | done (0x4579e0, pass ends) |
+| 20 | Death Hand after the burst (C5) | done |
+| 21 | debris bounce (B1) | done |
+| 22 | straight bullets land on tick N+1 (B4) | done |
+| 23 | trig tables (T1) | unverified: under the 53-bit control word the original matches the port; runtime dump advised |
+| 24 | smoke draw for infantry (A11) | done |
+| 25 | GuardFire tile centre and kept-target range (A9) | done; AttackUnit / AttackBuilding metric (A10) open |
+| 26 | Sardaukar blast credit (A8) | done |
+| 27 | harvester radar / dock push / state 16 | open |
+| 28 | MoveUnitSimple (D9) | open (entry extended) |
+| 29 | counters, building attacker, crush voice, KillUnit (A12-A15) | done; per-template destroyed tables +0x24c98 / +0x25418 are write-only in the binary, not kept |
+| 30 | prologue early return, regen, attacker record (D5) | done |
+
+Also done: idle state (D6), state 10 +0x14, state 7 arrival, request
+manager / pick-up / drop / state 18 (C part table), aircraft tie turn,
+FlyToTarget heading and +0x4f, ornithopter bomb without a weapon, carried
+unit turret, bullet firer clear (B9), homing details (B6, B7), landing
+gates (B8), explosion decay precision (E2), template flags copied whole,
+the port-only branches of section 4 except the guards recorded as
+awaiting decision. Renamed: `CELL_DEATH_MARK` -> `CELL_AIRCRAFT`,
+`EXPLOSION_MUZZLE_VISIBLE` -> `EXPLOSION_MUZZLE_HIDDEN`.
+
+Open (KNOWN-DIFFERENCES): ShootTarget same-pixel return and
+`(int)sqrt(d²)²`, NewBestBullet tie, AttackUnit / AttackBuilding ranges,
+building attack unit 0x47f8b0 (building.c), harvester details,
+MoveUnitSimple, the blocker callers of UnitOnTile, trig T1, the
+ReachedUnitLimit message and the hunt rule byte 0x794154 (unverified).
+
 ## 1. Summary
 
 | status | A combat | B bullets | C air | D ground | total | main bytes |

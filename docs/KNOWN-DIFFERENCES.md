@@ -282,7 +282,9 @@ or a port-only behaviour; the owner decides whether it stays),
 - **awaiting decision — lost delivery after a failed carrier spawn
   (original defect, not reproduced).** The original leaves the delivery
   marked launched, so it never arrives, and skips the remaining slots of
-  that pass (`je 0x4572f2`); the port retries.
+  that pass (`je 0x4572f2`); the port retries. The frigate path loses
+  its delivery the same way when `0x43d2e0` fails (`0x4571db ->
+  0x457274`) but goes on with the later slots.
 
 ## Movement and combat
 
@@ -332,16 +334,93 @@ or a port-only behaviour; the owner decides whether it stays),
   past its SPEED.BIN row for a movement class of 4 or more after a
   warning (`0x48769c`). No template has either; the port counts no steps
   and uses class 0.
-- **unverified — the return value of the crate pick-up `0x486e70`.**
-  `MoveUnit` drops the route and asks `GetNextSquare` again when the
-  pick-up returns non-zero (`0x47c7a8`). The function returns the crate
-  type byte on some paths; the port treats every crate or bloom that
-  `specials_enter_cell` handles as a pick-up. Compare per type.
 - **open — the MoveUnitSimple step (`0x47dc91..0x47de66`).** Its axis
   test compares the pixel with `(dest -+ step / 2) >> 16` (arithmetic
   shift, template speed), the port compares 16.16 values, and the port
   still snaps the position onto the destination when the count runs
-  out. Not re-verified with this round's MoveUnit work.
+  out. Not re-verified with this round's MoveUnit work. The coverage
+  audit adds (D9): the infantry branch is chosen by the infantry flag
+  (`0x47d95c` reads the overwritten argument slot), so soldiers use the
+  slot offsets of `0x4d4090` and divide by their current step `+0x00`
+  even without a reservation (state 23 walks onto a slot, the port to
+  the centre); vehicles divide by the template speed with no clamp (0
+  steps underflow to 255 at `0x47dd68`, the port clamps 1..100 / 1..255);
+  the tile is handed over only when `--steps < half` (never for a
+  one-step move), the port also at 0 steps.
+- **open — weapon choice and firing details (coverage A).** ShootTarget
+  (`0x47df4f`) returns without turning or firing when the unit's pixel
+  equals the target's, and passes NewBestBullet `(int)sqrt(d²)²` with
+  16-bit masks (`0x47e0f5`); with primary `0xff` it only warns and goes
+  on. NewBestBullet with equal ranges out of range returns the primary
+  (`0x486e07`), the port the secondary. The port leaves these as they
+  were.
+- **open — AttackUnit / AttackBuilding ranges (coverage A9, A10).**
+  AttackUnit tests the ground range (`air = 0`, `0x47eef1`) and treats a
+  target whose next tile is off the map as gone; AttackBuilding and
+  CanUnitAttackBuilding (`0x47f670`, `0x47f830`) measure the nearest cell
+  by squared distance from the unit's pixel tile. The port uses the air
+  flag and Manhattan distance from `tile_x / tile_y`. GuardFire already
+  follows the binary (`combat_nearest_building_cell` is ported).
+- **open — harvester details (coverage D).** State 12 sets the radar
+  pixel only for level 1 (`0x4817c0`) and finds the occupant of the
+  thicker cell with UnitOnTile; state 13 pushes the one unit UnitOnTile
+  names at the dock (`0x481bd0`); state 16 without spice uses `0x486510`
+  (3 x 3 free drive-on cell, last match). The port's harvester keeps its
+  own versions. `movement_unit_on_tile` (blocker tests of states 8 / 9 /
+  scatter) is not yet switched to the ported `combat_unit_on_tile`.
+- **unverified — trig tables at facings 16 and 24 (coverage T1).** If
+  the table builder `0x432e70` multiplied the extended `fcos` / `fsin`
+  results in 64-bit precision, `cos[16][r]` and `sin[24][r]` would be
+  `-2048 r + 1`. Under the MSVC start-up control word (53-bit precision
+  for `fmul`) the product rounds to `-2048 r`, as in the port. Dump
+  `0x6e2380` / `0x6fd5d8` from a running original before changing it.
+- **kept as original (original defect), awaiting decision — a soldier
+  crushed by itself.** The crush check (`0x487c90`) scans every unit of
+  the cell's occupant side, the soldier included, so a soldier standing
+  on a cell whose bit 3 is held by its own side dies at distance 0.
+- **kept as original (original defect), awaiting decision — carriers
+  leaving west or north cross the map.** FlyToTarget zero-extends the
+  destination bytes (`0x47d3cf`); the exit tile -4 of `0x486930` is
+  stored as 252, so such a carrier flies east or south over the whole
+  map before it passes width + 4 / height + 4. Reasoned from the code;
+  a runtime look at a carryall delivered near the west edge is advised.
+- **kept as original (original defect), awaiting decision — a fed worm
+  stays fed.** The meal count `+0x29` is never reset (`0x48334d`), so
+  once it reaches SandwormAppetite the worm sleeps whenever it sees a
+  vehicle; after waking it keeps flag 4 (no sand, no worm sign) until
+  its next arrival.
+- **kept as original (original defect), awaiting decision — landing
+  explosions at height 0.** The straight landing path passes the height
+  in pixels as a 16.16 value (`0x484bd8`).
+- **kept as original (original defect), awaiting decision — a failed
+  side transfer.** `0x456200` releases the old unit's cells before the
+  copy is added; when that fails the old unit stays with its cells
+  released. Carried soldiers are neither unmarked at the pick-up nor
+  given a slot at the drop (`0x480b35`, `0x480c9b`).
+- **awaiting decision — guards against out-of-table reads (original
+  defects, not reproduced).** A firer side of `0xff` makes DamageTiles and
+  the crate code bump counters of side 255 (`0x4a1250` warns and returns
+  a pointer past the side table); the port skips those writes.
+  EnemyUnitInRange with primary `0xff` and no range reads bullet -1
+  (`0x4a1509`); the port finds nothing. A warhead of 30 or more reads past
+  ARMOUR.BIN's rows; the port uses warhead 0. A unit crate draw whose type
+  id no template carries reads template 255 (`0x455536`); the port draws
+  again. A carrier slot byte above 127 indexes before the request table
+  (`movsx`, `0x4809ae`); the port treats it as no request. A homing
+  bullet with 0 facing frames divides by zero (`0x484567`); the port
+  uses 1, and masks the trig radius to the table.
+- **awaiting decision — a distance-0 bullet (original defect, not
+  reproduced).** ModelAddBullet takes a pool record and then returns
+  `0xffff` without linking it when the distance is 0 and bit 8 is clear
+  (`0x43e62f`), losing that record for good; the port refuses first.
+- **awaiting decision — the missing construction-yard template
+  (original defect, not reproduced).** The MCV deploy searches past the
+  template count without end when no yard template fits the house
+  (`0x483468`); the port gives up the deploy.
+- **awaiting decision — the strike's home view without buildings or
+  units.** `0x455e30` then answers the current view position, which the
+  core does not track; the port starts from tile (0, 0). The map view
+  size is the port's fixed 480 x 380 (`World.view_width / view_height`).
 - **kept as original (original defect), awaiting decision — unarmed
   unit blocked by an enemy in route mode 2 or 3.** GetNextSquare moves the
   destination to the blocked tile and parks the old one before asking
