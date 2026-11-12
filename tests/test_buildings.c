@@ -696,6 +696,41 @@ static void test_take_over_units(void)
     free(data);
 }
 
+/* Capture (0x4565f0): the victim's count goes at once (0x435b90), the
+   copy keeps the old target but gets its own index and owner, a yard
+   lays no concrete (no_extras, 0x43deb8), and a refinery's spice share
+   moves through AddSpice / TakeCredits after a drip step. */
+static void test_capture(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *victim = &world->sides[1];
+    uint16_t yard = building_spawn(world, 1, YARD, 4, 4, false, true, true);
+    uint16_t refinery = building_spawn(world, 1, REFINERY, 10, 4, true, true, true);
+    Building *old = &side_object(victim, yard)->as.building;
+    old->target_side = 0;
+    old->target_index = 7;
+    uint32_t concrete_before = map_cell(&world->map, 4, 4)->flags & CELL_CONCRETE;
+    EXPECT(building_capture(world, 1, 0, yard));
+    EXPECT(victim->buildings_of_type[TYPE_YARD] == 0 && world->sides[0].buildings_of_type[TYPE_YARD] == 1);
+    uint16_t copy = world->sides[0].lists[OBJECT_BUILDING].tail;
+    const Building *taken = &side_object(&world->sides[0], copy)->as.building;
+    EXPECT(taken->own_index == copy && taken->owner_side == 0 && taken->target_index == 7);
+    EXPECT(taken->state == BUILDING_STATE_IDLE && (taken->flags & BUILDING_CAPTURED));
+    EXPECT((map_cell(&world->map, 4, 4)->flags & CELL_CONCRETE) == concrete_before);
+    run(world, 3);
+    EXPECT(victim->buildings_of_type[TYPE_YARD] == 0);    /* not counted down twice */
+
+    victim->spice = 1000;
+    victim->spice_drip = 0;
+    world->sides[0].spice_drip = 0;
+    EXPECT(building_capture(world, 1, 0, refinery));
+    /* capacity 2000 with the old record still listed: 1000 x 2000 / 2000 */
+    EXPECT(world->sides[0].spice_drip == 1000 && victim->spice_drip == -1000);
+    free(world);
+    free(data);
+}
+
 /* The end of a sale (0x483cc7, 0x432fb0): state 17 and 0x20000, and the
    tick ends; the building goes in the next tick, or, when it was
    destroyed during the sale, when its death countdown runs out. State 4
@@ -747,6 +782,7 @@ int main(void)
     test_money_rules();
     test_sale_end_and_attack_states();
     test_take_over_units();
+    test_capture();
     test_survivor_rand_draws();
     test_skirt();
     test_placement_and_cells();

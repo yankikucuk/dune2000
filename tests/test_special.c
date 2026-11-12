@@ -296,7 +296,7 @@ static void test_engineer_and_saboteur(void)
     EXPECT(unit_order_attack(world, side, side_object(side, engineer), 1, refinery, OBJECT_BUILDING));
     run(world, 300);
     EXPECT(enemy->lists[OBJECT_BUILDING].count == 0 && side->lists[OBJECT_BUILDING].count == 1);
-    EXPECT(side->lists[OBJECT_UNIT].count == 0 && side->buildings_captured == 1 && enemy->buildings_lost == 1);
+    EXPECT(side->lists[OBJECT_UNIT].count == 0 && side->buildings_created == 2 && enemy->buildings_lost == 1);
     uint16_t pad = building_spawn(world, 1, PAD, 20, 20, true, false, true);
     uint16_t saboteur = unit_spawn(world, 0, SABOTEUR, 17, 21, 17, 21, 0, 0);
     EXPECT(unit_order_attack(world, side, side_object(side, saboteur), 1, pad, OBJECT_BUILDING));

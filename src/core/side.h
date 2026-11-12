@@ -96,7 +96,7 @@ typedef struct Side {
     int32_t units_created_per_template[MAX_UNIT_TEMPLATES]; /* +0x24788 */
     int32_t buildings_created_per_template[MAX_BUILDING_TEMPLATES]; /* +0x24878 */
     int32_t spice_harvested;      /* +0x2477c */
-    int32_t buildings_captured;   /* +0x24784 */
+    int32_t buildings_created;    /* +0x24784: buildings ever created, counted again by a capture (0x482509); read only by the debug overlay */
     int32_t units_lost;           /* +0x24a08 */
     int32_t buildings_lost;       /* +0x24a0c */
     int32_t units_lost_per_template[MAX_UNIT_TEMPLATES];    /* +0x24a10 */

@@ -134,6 +134,11 @@ void world_resolve_specials(World *world);
    buildings (0x487730) and every side's status is refreshed (0x437390). */
 void world_begin_mission(World *world);
 
+/* 0x4329c0: the cash drip step (0x4556f0, S_MONEYTICK for the local
+   side) and the silo capacity of every side; part of ModelTickAll and of
+   a capture (0x456773). */
+void world_update_credits(World *world);
+
 /* One model tick in the order of GameLoop 0x43183c..0x431e59 (spec 6.2). */
 void world_tick(World *world);
 

@@ -376,6 +376,7 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
     if (!side->active) return NO_OBJECT;
     uint16_t index = side_allocate(side, OBJECT_BUILDING);
     if (index == NO_OBJECT) return NO_OBJECT;    /* "ReachedUnitLimit" */
+    side->buildings_created++;    /* 0x43de19 */
     side->buildings_created_per_template[template_index]++;
     GameObject *object = side_object(side, index);
     Building *building = &object->as.building;
@@ -407,8 +408,10 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
     building->far_x = (uint8_t)far_x;
     building->far_y = (uint8_t)far_y;
 
+    /* 0x43dea3: a pre-placed building, or a yard that is not captured
+       (no_extras), lays concrete under its footprint */
     if (!(template->initial_flags & BUILDING_NO_CONCRETE)
-        && (preplaced || template->kind == BUILDING_KIND_CONSTRUCTION_YARD)) {
+        && (preplaced || (template->kind == BUILDING_KIND_CONSTRUCTION_YARD && !no_extras))) {
         building_lay_concrete(world, side_index, template_index, template->footprint, x, y);
     }
     building->flags = template->initial_flags;
@@ -624,7 +627,8 @@ static void remove_building(World *world, Side *side, GameObject *object)
 {
     Building *building = &object->as.building;
     const BuildingTemplate *template = template_of(world, building);
-    side->buildings_of_type[template->type_id]--;
+    /* 0x435b90 (count and cells) ran already for a captured building */
+    if (!(building->flags & BUILDING_SILENT_REMOVAL)) side->buildings_of_type[template->type_id]--;
     if (building->flags & BUILDING_PRIMARY) {
         building->flags &= ~(uint32_t)BUILDING_PRIMARY;
         building_reelect_primary(world, side, template->kind);
@@ -966,46 +970,46 @@ void building_sell(World *world, Side *side, GameObject *object)
 
 bool building_capture(World *world, int victim_side, int new_side, uint16_t index)
 {
+    /* 0x4565f0 */
     Side *victim = &world->sides[victim_side];
     GameObject *old = side_object(victim, index);
     Building *old_building = &old->as.building;
     if (old_building->flags & (BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW)) return false;
     const BuildingTemplate *template = template_of(world, old_building);
-    int x = old_building->origin_x, y = old_building->origin_y;
-    int32_t hit_points = old_building->hit_points;
+    int x = building_tile_x(old_building), y = building_tile_y(world, old_building);
+    /* 0x435b90: the victim's count of the type and the cells go now */
+    victim->buildings_of_type[template->type_id]--;
     release_cells(world, old);
-    old_building->flags |= BUILDING_SILENT_REMOVAL;
     uint16_t copy = building_spawn(world, new_side, old_building->template_index, x, y, false, true, true);
     if (copy == NO_OBJECT) return false;
+    /* the old record's first 0x7c bytes cover the new one: flags,
+       counters, smoke, state, target, turret and animation carry over, so
+       the captured building does not replay its build-up; its own index
+       and owner are the new ones, the attacker is forgotten */
     Building *new_building = &side_object(&world->sides[new_side], copy)->as.building;
-    /* 0x4565f0 copies the old record's first 0x7c bytes over the new one:
-       flags, counters, smoke, turret facing and animation carry over, so the
-       captured building does not replay its build-up; the attacker is
-       forgotten. The primary bit stays as the new side's spawn decided it,
-       and the "being entered" mark of the capture is dropped so the
-       building can be sold later. */
-    uint8_t was_selected = old_building->selected;
     *new_building = *old_building;
-    new_building->hit_points = hit_points;
-    /* 0x4567eb: a primary loses that mark together with the busy flag; the
-       repair and "being entered" marks go, the captured mark comes */
-    uint32_t flags = old_building->flags & ~(uint32_t)BUILDING_SILENT_REMOVAL;
-    if (flags & BUILDING_PRIMARY) flags &= ~(uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY);
-    new_building->flags = (flags & ~(uint32_t)(BUILDING_REPAIR_ON | BUILDING_BEING_ENTERED)) | BUILDING_CAPTURED;
-    new_building->state = BUILDING_STATE_IDLE;
-    new_building->target_index = NO_OBJECT;
-    new_building->attacker_index = NO_OBJECT;
+    new_building->own_index = copy;
+    new_building->owner_side = (uint8_t)new_side;
     new_building->attacker_side = 0xff;
-    new_building->selected = was_selected;    /* 0x456752: selected only if it was */
+    new_building->attacker_index = NO_OBJECT;
+    world_update_credits(world);    /* 0x456773: a drip step and the silo capacity of every side */
     if (template->kind == BUILDING_KIND_REFINERY || template->kind == BUILDING_KIND_SILO) {
-        int32_t capacity = victim->spice_capacity > 0 ? victim->spice_capacity : 1;
-        int32_t moved = victim->spice * 2000 / capacity;
-        victim->spice -= moved;
-        credits_add_spice(&world->sides[new_side], moved);
+        /* the spice share of a storage building: AddSpice for the captor,
+           TakeCredits from the victim (refused as a whole when it cannot
+           pay); the original divides by a capacity of 0 */
+        uint32_t capacity = (uint32_t)victim->spice_capacity;
+        uint32_t moved = capacity != 0 ? (uint32_t)victim->spice * 2000u / capacity : 0;
+        credits_add_spice(&world->sides[new_side], (int32_t)moved);
+        credits_take(victim, (int32_t)moved);
     }
     old_building->death_countdown = 1;
     old_building->state = BUILDING_STATE_DYING;
-    old_building->flags |= BUILDING_NO_SURVIVORS | BUILDING_CAPTURE_MARK;    /* 0x4567e2: 0x110000 */
+    old_building->flags |= BUILDING_SILENT_REMOVAL | BUILDING_CAPTURE_MARK;    /* 0x4567e2: 0x110000 */
+    /* 0x4567eb: a primary loses that mark together with the busy flag; the
+       repair and "being entered" marks go, the captured mark comes */
+    uint32_t flags = new_building->flags;
+    if (flags & BUILDING_PRIMARY) flags &= ~(uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY);
+    new_building->flags = (flags & ~(uint32_t)(BUILDING_REPAIR_ON | BUILDING_BEING_ENTERED)) | BUILDING_CAPTURED;
     /* 0x456807: the victim's harvesters unloading at a captured refinery
        change sides with it and stay docked at the new record */
     for (uint16_t i = side_first(victim, OBJECT_UNIT); i != NO_OBJECT;) {
@@ -1020,5 +1024,7 @@ bool building_capture(World *world, int victim_side, int new_side, uint16_t inde
         }
         i = next;
     }
+    /* SetState 2 (0x4568a9), refused only by a dying record */
+    if (new_building->state != BUILDING_STATE_DYING) new_building->state = BUILDING_STATE_IDLE;
     return true;
 }

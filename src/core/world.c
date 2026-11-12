@@ -338,6 +338,17 @@ void world_begin_mission(World *world)
     campaign_refresh_all(world);
 }
 
+void world_update_credits(World *world)
+{
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        if (!side->active) continue;
+        int moved = credits_update_drip(side);
+        for (int i = 0; i < moved; i++) world_voice(world, s, 43, false, 15, 0);    /* S_MONEYTICK, local side only */
+        credits_update_capacity(side, &world->data->templates);
+    }
+}
+
 /* ModelTickAll (0x432a80): orders, ModelTick, DoRepairs, power, then the
    cash drip and silo capacity, each as a pass over the sides. */
 static void model_tick_all(World *world)
@@ -349,13 +360,7 @@ static void model_tick_all(World *world)
     for (int s = 0; s < SIDE_COUNT; s++) {
         if (world->sides[s].active) production_update_power(world, &world->sides[s]);
     }
-    for (int s = 0; s < SIDE_COUNT; s++) {
-        Side *side = &world->sides[s];
-        if (!side->active) continue;
-        int moved = credits_update_drip(side);
-        for (int i = 0; i < moved; i++) world_voice(world, s, 43, false, 15, 0);    /* S_MONEYTICK, local side only */
-        credits_update_capacity(side, &world->data->templates);
-    }
+    world_update_credits(world);
 }
 
 /* 0x42e500: while the shake runs the frame moves by rand % 5 - 2 rows. */

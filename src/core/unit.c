@@ -1979,7 +1979,7 @@ static void state_enter_building(World *world, Side *side, GameObject *object)
             if (building_capture(world, victim_side, side->index, unit->target_index)) {
                 victim->buildings_lost++;
                 side->enemy_buildings_destroyed++;
-                side->buildings_captured++;
+                side->buildings_created++;
                 combat_neutral_becomes_hostile(world, victim_side, side->index);
                 if (side->index == world->local_side) {
                     world_announce(world, side->index, MESSAGE_CAPTURE);
