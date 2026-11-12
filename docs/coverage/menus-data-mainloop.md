@@ -479,3 +479,39 @@ Ambiguous rows this area resolved:
 - `0x442610` and `0x4483b0` / `0x4485a3` / `0x4487a7` are the movie draw callback and its stretch blit, not network code.
 - `0x441e40` / `0x441f40` are a debug log writer.
 - `0x442ae0..0x445260` are the lock-step order queues and sync. In single player their only effect is the order latency `0x4ddca0` (owned by units-combat through `0x445370`) and the `SetGameSpeed` order (finding 9).
+
+## 7. Fix status (2026-11-12)
+
+Each finding of section 3 after the fix round, with the commits' subjects.
+Open items are also in `docs/KNOWN-DIFFERENCES.md`.
+
+| # | Finding | Status |
+|---|---|---|
+| 1 | End-of-mission flow, `QuitAndJumpToMenu` stack | **done** ("follow the original mission-end flow…", "show the LOADING and ABORTING pages…"). Correction to the finding: `QuitAndJumpToMenu LOADMISSION` does **not** open `SCORE_SINGLE`; `0x45c19b` jumps past the open, so a lost campaign mission returns to the globe without a score page. `QuitMenu` (`0xdb`) closes every page. |
+| 2 | Skirmish score screen | **done** ("build the practice score table…"); the unshown totals are left out (KNOWN-DIFFERENCES). |
+| 3 | `dune2000.cfg` | **done** (`src/interface/config.c`); `IntroSeen` removed. The CUIManager defaults are 6 units, tech 7, 4000 credits, no opponents. |
+| 4 | Menus always 16-bit | **done**; ADR 0004 revised, median-cut palette removed, the globe draws 16-bit only. |
+| 5 | `INGAME_SKIRMISH` | **done**; in-game pages also close on a click outside them (`0x45a370`). |
+| 6 | `LOADING` / `ABORTING` | **done**; pages with `+0x28` clear keep the queued navigation (`0x41dca8`). Both pages are black in retail: their `.uil` lost the `TEXTBOX` headers. |
+| 7 | Page transitions | **done** (`src/interface/menu_transition.c`). |
+| 8 | Edit-box and page keys | **done**; the edit cursor is a steady two-pixel underline (no blink). |
+| 9 | Frame pacing and game clock | tick cap and the speed order **done**; score count one point per frame **done**; the fixed 60 fps loop stays (awaiting decision). |
+| 10 | Menu music | **open**, owned by the in-game interface / audio work. |
+| 11 | `LoadMission` list path | **done**. |
+| 12 | Button look | **done** (pressed and inside, `ForceButtonDown` flag, text one pixel down); the `+0x774` condition unverified. |
+| 13 | Button box set to the picture size | **done** (override removed). |
+| 14 | Save slots / restart points | **open**. |
+| 15 | Movie playback (inactive window, stretch blit) | **open**. |
+| 16 | `SetLanguageTo` | **open** (retail never shows the page). |
+| 17 | `aiBar` maximum | **open, unverified**. |
+| – | Credits scroller (`0x425380`, `0x425630`) | **done** (`src/interface/credits_page.c`). |
+| – | High-score widgets (`0x427da0`) | **done**: built from widgets after the count, six rows (the scratch record), an edit box for the new row's name stored through `gHighScore<n>` and saved when the page closes (`0x425d70`). |
+| – | PARTIAL / DESCRIBED widget engine and data readers (section 2) | **open** beyond the functions above: the remaining rows were not re-ported in this round. |
+
+Port-only behaviour of section 4 resolved: `IntroSeen`, the 8-bit menu
+palette, the button box override, `QuitAndJumpToMenu`'s unconditional
+`MAINMENU`, `LoadMission`'s immediate start, the edit cursor blink and
+the score's 40 ms tick and click-to-finish, and the port's own
+high-score and credits positions. Still port-only (awaiting decision):
+the 60 fps loop, the data discovery, the film skip keys, `menu_constant`'s
+`ON` / `OFF` / numbers and the development options.

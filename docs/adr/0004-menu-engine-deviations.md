@@ -43,9 +43,10 @@ the port does not have, the substitution is explicit:
 - **Animations without a mode.** (Revised 2026-11-12.) The constructor
   leaves `AnimStopped`; the main menu's eyes and logo are started by the
   update loop with mode 4 (`0x45a612`), as the port does.
-- **Code-built page parts.** The high score table on the score page and
-  the credits page are drawn at positions chosen by the port; the rank
-  thresholds, the formulas and the `hs.dat` layout follow 11.6 exactly.
+- **Code-built page parts.** (Revised 2026-11-12.) The high score table
+  (`0x427da0`), the practice score table (`0x425dc0`) and the credits
+  (`0x425380`, `0x425630`) are built at the positions in the code, no
+  longer at positions chosen by the port.
 - **Saved games.** The `GameSave` directory is created under the current
   working directory and holds `S<n>.SAV` / `P<n>.SAV` in the port's own
   save format (ADR 0002) plus `hs.dat` in the original layout.

@@ -58,9 +58,6 @@ or a port-only behaviour; the owner decides whether it stays),
   F7 / F8 paging (internet games), A alliance (`0x42d94a`,
   `0x42de8e..0x42e10e`); in multiplayer Escape after the end opens
   `ABORT_VM`. Waits for network play.
-- **unverified — menu widget keys.** The widget engine's special keys
-  (`0x424ed0`: arrows in list boxes, Backspace, Delete, Tab focus
-  cycling) were not compared with `src/interface/menu.c`.
 - **no difference — debug keys.** W and L win / lose a mission only when
   the debug byte `0x794160` is set; retail never sets it (`0x4319a6`,
   `0x431bd3`), and the port has no such keys either.
@@ -75,6 +72,78 @@ or a port-only behaviour; the owner decides whether it stays),
   build lists tracks in FindFirstFile order (alphabetical on NTFS); the
   port sorts them so every file system shows that order. The skirmish map
   list is not sorted and follows the file system's order.
+
+## Menus: pages, score and start-up
+
+- **kept as original (original defect), awaiting decision — pages opened
+  from a page over the game are lost.** A `QuitAndJumpToMenu` run by a
+  page over the running game (the in-game Abort's `ABORT_MP_GAME`, the
+  skirmish `REPLAY_MISSION` page's No) builds its stack at once, and the
+  `GameLoop` epilogue then closes every page and shows `ABORTING`
+  (`0x432219..0x432261`); with no navigation pending the menu loop starts
+  over with the start-up film page `MVE_INTRO3` (`0x42a5e3`). So an
+  aborted mission plays `mve_fast` before the main menu, and a lost
+  skirmish answered with No never shows its score. Reproduced
+  (`src/main.c` `leave_game`, `enter_menu_loop`).
+- **kept as original (original defect), awaiting decision — buttons
+  narrower than their pictures.** The in-game "Briefing" and "Resume
+  Mission" buttons are 70 pixels wide on 140-pixel art, so their text is
+  centred in the left half and "Resume Mission" runs out to the left
+  (`InGame.uil`, `CButton::Draw` `0x46dae0`); the hit area is also the
+  70-pixel box. Reproduced.
+- **kept as original (original defect) — the practice score's rows.**
+  The table counts the shown records (the player and every computer
+  player) but lists record indexes `0..n-1` (`0x426061..0x426571`),
+  whichever sides were counted. Reproduced; the shipped skirmish set-up
+  always uses the first sides.
+- **no difference — the practice score's totals.** `0x425f21..0x426043`
+  computes per-player totals with a 20 % survival bonus that nothing
+  shows or saves; the port leaves them out. They divide by
+  `players − 1`, which would fault with a single counted player.
+- **awaiting decision — finishing the score count holds the frame
+  (original defect, not reproduced).** Escape or Tab finishes the count
+  through `0x427c70`, which calls the count until it ends; inside a
+  phase pause that loop busy-waits up to two seconds per remaining phase
+  (`0x427cf2`). The port finishes at once.
+- **awaiting decision — enemy bars after the last mission (original
+  defect, not reproduced).** `CreateScore` (`0x42597d`) takes the enemy
+  from the campaign record of the player's house and `gMissionNumber`,
+  which the win of mission 9 has set to 10: the next house's first
+  record, and for Ordos one record past the 30-record table. The port
+  reads the record when it exists and loads no enemy bars otherwise.
+- **unverified — the practice score's house icons.** The icon comes
+  from `0x8c9198`, which the skirmish set-up (`0x43231f`) fills only for
+  the player; the computer players would show `mp_at`. The port shows
+  each side's house.
+- **unverified — the pressed button's text.** `CButton::Draw` moves the
+  text of a pressed picture down a pixel unless byte `+0x774` is set and
+  both picture names are equal (`0x46dc86`); the meaning of `+0x774` was
+  not traced, the port compares the pictures only.
+- **open — saved-game restart points.** `UISaveGame` outside the game
+  writes a header-only save (`0x45d386`); `GetGameSaves` (`0x45db60`)
+  lists them in the default colour and `UILoadGame` (`0x45d8b0`) restores
+  their mission and jumps to the globe. The port lists every slot as a
+  full save.
+- **open — film playback details.** The VQA player waits while the
+  window is inactive (`0x489f4b`) and draws through the stretch blit
+  `0x442610` / `0x4483b0`; the port keeps playing and scales in SDL.
+  Which keys skip a film besides Escape (`0x79403b`) was not traced; the
+  port also takes Enter and a click (port-only, awaiting decision).
+- **open — menu music.** The per-frame track rotation `0x469870` in the
+  menus and the game's `rand` for the next track (`0x4698a0`) belong to
+  the in-game interface and audio work.
+- **open — `SetLanguageTo` and the `aiBar` limit.** `0x468f50` is parsed
+  but ignored (retail never shows the `LANGUAGE` page); the list-box draw
+  limits the skirmish `aiBar` by the selected map (`0x472c33`,
+  unverified).
+- **awaiting decision — the frame pacing (port only).** The original's
+  loops are paced by `Flip(DDFLIP_WAIT)`; the port runs a fixed 60 frames
+  per second, which the tick schedule, the score count (one point per
+  frame) and the transitions follow.
+- **awaiting decision — where dune2000.cfg lives (port only).** The
+  original keeps it in the working directory; the port does the same
+  unless it runs from the macOS bundle, where it uses the per-user
+  directory next to `GameSave`.
 
 ## Menus: map-selection screen
 
@@ -99,14 +168,14 @@ or a port-only behaviour; the owner decides whether it stays),
   something, or when `0x510414` is set and `0x4d9ce8 == 2` (`0x45a83b..
   0x45a855`); then the original would show the widgets again part way
   through the region stage. Not modelled.
-- **open — the input gate elsewhere.** `0x459610` / `0x459640` are
-  modelled (`menu_set_input_enabled`, `menu_input_allowed`) but only the
-  globe's reveal drives them. The original also switches them in page
-  transitions and movies (`0x424690`, `0x424721`, `0x425389`, `0x425621`,
-  `0x459a2f`, `0x45a8f3`, `0x45a9b5`, `0x45b24e`, `0x475cc4` and others),
-  which blocks input for about ten checks after every page change; and
-  the mouse handlers accept events regardless when `0x4d9ce8 == 2`
-  (`0x41f997`, `0x41f757`, `0x41fc3e`).
+- **open — the input gate elsewhere.** `0x459610` / `0x459640` now
+  follow the globe's reveal, page transitions (`0x41e582`, `0x41f58c`,
+  `0x45a9e0`), film jumps (`0x45bb3e`, `0x45c1f5`) and their end
+  (`0x475cc4`), and the credits page (`0x425389`, `0x424685`,
+  `0x425621`). Still missing: the mouse handlers accepting events
+  regardless when `0x4d9ce8 == 2` (`0x41f997`, `0x41f757`, `0x41fc3e`)
+  and the `GAMEMESSAGE` / `PAGE_INGAME` gate of `0x42471f` (network
+  pages).
 - **unverified — keys during the reveal.** Only mouse events are gated by
   `0x459640`; whether a key can close the globe page mid-reveal was not
   checked. The original's reveal counter `0x50c568` is not reset by
