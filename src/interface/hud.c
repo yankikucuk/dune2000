@@ -57,9 +57,11 @@ void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, i
     }
 }
 
-/* The pulsing green of "Ready" and its frame: the blink counter 0x50b7c8
-   runs 0..40, (R, G, B) = (c + 20, c + 210, c + 20); 8-bit mode takes the
-   nearest palette entry, 16-bit mode the exact colour (0x40e747). */
+/* The pulsing green of "READY" / "HOLD" and the ready frame (0x40e700 ..
+   0x40e7cd): the build page's blink counter 0x50b7c8 runs 0..40, stepped
+   each time the page is drawn; (R, G, B) = (c + 20, c + 210, c + 20),
+   in 8-bit mode the nearest of palette entries 2..255 (0x419d90 with
+   0, 0, 1), in 16-bit mode the exact colour (0x4174f0). */
 typedef struct ReadyGreen {
     uint8_t index;
     uint16_t rgb;
@@ -67,10 +69,21 @@ typedef struct ReadyGreen {
 
 static ReadyGreen ready_green(const HudAssets *assets, const Interface *interface)
 {
-    int counter = (int)(interface->frame % 41);
-    ReadyGreen green = {palette_nearest_in_range(assets->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240),
+    int counter = interface->build_blink;
+    ReadyGreen green = {palette_nearest_in_range(assets->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 2, 256),
                         rgb15(counter + 20, counter + 210, counter + 20)};
     return green;
+}
+
+/* The text of a key as GetTextString (0x475f90 / 0x475ff0) gives it: the
+   first key that matches without regard to case, and entry 0 when none
+   does ("Hold" gives "HOLD" and "Ready" "READY" with the shipped
+   text.uib). */
+static const char *text_or_first(const GameData *data, const char *key)
+{
+    if (data->text.count == 0) return NULL;
+    int row = uib_find_key_nocase(&data->text, key);
+    return data->text.entries[row >= 0 ? row : 0].value;
 }
 
 static void put_ready(Framebuffer *buffer, const ClipRect *clip, int x, int y, uint8_t index, uint16_t rgb)
@@ -98,19 +111,23 @@ static void draw_ready_frame(Framebuffer *buffer, const ClipRect *clip, const Hu
     }
 }
 
-/* "Ready" / "Hold" over a sidebar icon (BlitUIIcons 0x40e670): the colour font
-   centred in the 60-pixel icon width, 16 pixels down (GL_DrawStringCentered
-   0x4161d0). Its palette handle is rewritten every frame from the blink counter
-   0x50b7c8 (0..40): entries 2..15 become (R, G, B) = (c + 20, c + 210, c + 20),
-   a pulsing green; entry 1 keeps the black outline of FONTCOL.FPL. */
-static void draw_icon_label(Framebuffer *buffer, const ClipRect *clip, const HudAssets *assets, const Interface *interface,
-                            int x, int y, const char *text)
+/* "HOLD" / "READY" over a build page icon (BlitUIIcons 0x40e989, 0x40e9e1,
+   0x40ed49, 0x40eda4): GetTextString of the key "Hold" / "Ready" in the
+   colour font (slot 0x50ee20 = 1) centred in the 60-pixel icon width with
+   (60 - width) >> 1, 16 pixels down (GL_DrawStringCentered 0x4161d0). Its
+   palette handle 0x510134 is rewritten every frame from the blink counter
+   0x50b7c8: entries 2..15 become the pulsing green; entry 1 keeps the
+   black outline of FONTCOL.FPL. */
+static void draw_icon_label(Framebuffer *buffer, const ClipRect *clip, const HudAssets *assets, const GameData *data,
+                            const Interface *interface, int x, int y, const char *key)
 {
+    const char *text = text_or_first(data, key);
+    if (text == NULL) return;
     const Font *font = assets->font_colour;
     uint8_t black = palette_nearest_in_range(assets->palette, 0, 0, 0, 1, 240);
     ReadyGreen green = ready_green(assets, interface);
     int width = font_string_width(font, assets->font_map, text);
-    int left = x + (ICON_WIDTH - width) / 2;
+    int left = x + (int)((unsigned)(ICON_WIDTH - width) >> 1);
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         if (*p == ' ') {
             left += font->space_advance;
@@ -324,12 +341,13 @@ static void draw_building_column(Framebuffer *buffer, const Interface *interface
         int icon = data->sprite_index.building_icon[template_index];
         if (side->building_build.type == type) {
             draw_icon_with_progress(buffer, clip, data, assets, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
-            if (column.top != ICON_COLUMN_Y) {
-                /* no labels while the column is drawn half-way (0x40e94e) */
-            } else if (side->building_build.on_hold) {
-                draw_icon_label(buffer, clip, assets, interface, BUILDING_COLUMN_X, y, "Hold");
-            } else if (side->building_build.progress >= PROGRESS_COMPLETE) {
-                draw_icon_label(buffer, clip, assets, interface, BUILDING_COLUMN_X, y, "Ready");
+            /* no labels while the column is drawn half-way (0x40e94e); the
+               two tests are apart, so a held finished record shows both */
+            if (column.top == ICON_COLUMN_Y && side->building_build.on_hold) {
+                draw_icon_label(buffer, clip, assets, data, interface, BUILDING_COLUMN_X, y, "Hold");
+            }
+            if (column.top == ICON_COLUMN_Y && side->building_build.progress >= PROGRESS_COMPLETE) {
+                draw_icon_label(buffer, clip, assets, data, interface, BUILDING_COLUMN_X, y, "Ready");
                 draw_ready_frame(buffer, clip, assets, interface, BUILDING_COLUMN_X, y);
             }
         } else if (side->building_build.type >= 0) {
@@ -364,12 +382,12 @@ static void draw_unit_column(Framebuffer *buffer, const Interface *interface, co
         }
         if (record != NULL) {
             draw_icon_with_progress(buffer, clip, data, assets, icon, UNIT_COLUMN_X, y, record->progress);
-            if (column.top != ICON_COLUMN_Y) {
-                /* no labels while the column is drawn half-way (0x40e94e) */
-            } else if (record->on_hold) {
-                draw_icon_label(buffer, clip, assets, interface, UNIT_COLUMN_X, y, "Hold");
-            } else if (record->progress >= PROGRESS_COMPLETE) {
-                draw_icon_label(buffer, clip, assets, interface, UNIT_COLUMN_X, y, "Ready");
+            /* as in the building column (0x40ed00 .. 0x40ed79) */
+            if (column.top == ICON_COLUMN_Y && record->on_hold) {
+                draw_icon_label(buffer, clip, assets, data, interface, UNIT_COLUMN_X, y, "Hold");
+            }
+            if (column.top == ICON_COLUMN_Y && record->progress >= PROGRESS_COMPLETE) {
+                draw_icon_label(buffer, clip, assets, data, interface, UNIT_COLUMN_X, y, "Ready");
                 draw_ready_frame(buffer, clip, assets, interface, UNIT_COLUMN_X, y);
             }
         } else {
@@ -422,16 +440,6 @@ static void draw_starport_page(Framebuffer *buffer, const Interface *interface, 
             framebuffer_blit_image(buffer, &SCREEN_CLIP, &sprites->images[digit], x + 4, y + 4, NULL);
         }
     }
-}
-
-/* The text of a key as GetTextString (0x475f90 / 0x475ff0) gives it: the
-   first key that matches without regard to case, and entry 0 when none
-   does ("Hold" gives "HOLD" with the shipped text.uib). */
-static const char *text_or_first(const GameData *data, const char *key)
-{
-    if (data->text.count == 0) return NULL;
-    int row = uib_find_key_nocase(&data->text, key);
-    return data->text.entries[row >= 0 ? row : 0].value;
 }
 
 /* The held upgrade's label (0x40f263 .. 0x40f2bd): GetTextString("Hold")
@@ -788,8 +796,10 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     hud_draw_radar(buffer, interface, world, data, assets, radar_picture);
     draw_power_bar(buffer, world, interface, assets);
     /* 0x40f4b0: first every hidden button's state-0 picture, then the shown
-       ones over them (the tabs share their places: UPGRADE / MAIN, STARPORT
-       / CANCEL, and ORDER lies over the four scroll buttons) */
+       ones over them, each the picture of its state (1 up, 2 held down;
+       the tabs share their places: UPGRADE / MAIN, STARPORT / CANCEL, and
+       ORDER lies over the four scroll buttons). Only the state counts:
+       Repair and Sell look up while their cursor mode is on. */
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
         if (interface_button_visible(interface, b)) continue;
         const UiButtonImages *button = &assets->ui->buttons[b];
@@ -798,10 +808,8 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
         if (!interface_button_visible(interface, b)) continue;
         const UiButtonImages *button = &assets->ui->buttons[b];
-        bool down = interface->pressed_button == b
-                 || (b == UI_BUTTON_REPAIR && interface->cursor_mode == CURSOR_MODE_REPAIR)
-                 || (b == UI_BUTTON_SELL && interface->cursor_mode == CURSOR_MODE_SELL);
-        blit_image(buffer, &SCREEN_CLIP, down ? &button->down : &button->up, button->x, button->y);
+        bool held = interface->button_state[b] == 2;
+        blit_image(buffer, &SCREEN_CLIP, held ? &button->down : &button->up, button->x, button->y);
     }
     switch (interface->sidebar_page) {
     case PAGE_STARPORT: draw_starport_page(buffer, interface, world, data, assets); break;

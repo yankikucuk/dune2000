@@ -364,7 +364,9 @@ static void test_starport(void)
     EXPECT(side->starport_ordered[TRIKE] == 2 && credits_total(side) == 5000 - 2 * price);
     production_starport_unpick(world, side, TRIKE);
     EXPECT(side->starport_ordered[TRIKE] == 1 && credits_total(side) == 5000 - price);
+    while (world_next_message(world) != MESSAGE_NONE) {}
     EXPECT(production_starport_purchase(world, side) && side->deliveries[0].kind == DELIVERY_FRIGATE);
+    EXPECT(world_next_message(world) == MESSAGE_NONE);    /* order 43 is silent; S_PORTORDER is the button's (0x42c58d) */
     int ticks = 0;
     while (ticks < 3000 && side->live_units_per_template[TRIKE] == 0) {
         world_tick(world);

@@ -24,7 +24,6 @@ void interface_init(Interface *interface, const World *world, int local_side)
     interface->local_side = local_side;
     interface->sidebar_page = PAGE_BUILD;
     interface->selection.building = NO_OBJECT;
-    interface->pressed_button = -1;
     interface->place_type = -1;
     interface->radar_fade_next = 1;    /* 0x429bc2 */
     interface->radar_fade_step = -1;
@@ -148,26 +147,45 @@ static void show_scroll_buttons(Interface *interface, bool shown)
     interface->button_state[UI_BUTTON_SCROLL_UNITS_DOWN] = shown;
 }
 
-int interface_button_at(const Interface *interface, const UiResource *ui, int x, int y)
+bool interface_button_hit(const Interface *interface, const UiResource *ui, int button, int x, int y)
 {
-    for (int b = UI_BUTTON_COUNT - 1; b >= 0; b--) {
-        if (!interface_button_visible(interface, b)) continue;
-        const UiButtonImages *button = &ui->buttons[b];
-        if (x >= button->x && y >= button->y && x < button->x + button->up.width && y < button->y + button->up.height) {
-            return b;
-        }
-    }
-    return -1;
+    /* ButtonHit (0x42af20): a button in its up state (1) is hit when the
+       point lies inside the size of its state-0 picture (+0x38) and the
+       byte of its state-1 picture (+0x3c) at (y - top) x that picture's
+       width + (x - left) is not 0. A byte past the picture's pixels, which
+       the original would read from whatever follows, counts as 0; the
+       shipped state-0 and state-1 pictures have the same size, so no
+       shipped button reaches one. */
+    if (button < 0 || button >= UI_BUTTON_COUNT || interface->button_state[button] != 1) return false;
+    const UiButtonImages *images = &ui->buttons[button];
+    if (x < images->x || x >= images->x + images->hidden.width) return false;
+    if (y < images->y || y >= images->y + images->hidden.height) return false;
+    const ResourceImage *picture = &images->up;
+    if (picture->pixels == NULL) return false;
+    size_t offset = (size_t)(y - images->y) * (size_t)picture->width + (size_t)(x - images->x);
+    size_t size = (size_t)picture->width * (size_t)picture->height * (picture->depth == 16 ? 2u : 1u);
+    return offset < size && picture->pixels[offset] != 0;
 }
 
-bool interface_icon_at(int x, int y, int *column, int *row)
+/* ButtonHit with `set` (0x42af20, 0x42af9a): a hit also shows the button
+   held down (state 2) until a mouse button comes up. */
+static bool press_hit(Interface *interface, const UiResource *ui, int button, int x, int y)
 {
-    if (y < ICON_COLUMN_Y || y >= ICON_COLUMN_Y + ICON_COLUMN_SIZE * ICON_PITCH) return false;
-    if (x >= BUILDING_COLUMN_X && x < BUILDING_COLUMN_X + ICON_WIDTH) *column = 0;
-    else if (x >= UNIT_COLUMN_X && x < UNIT_COLUMN_X + ICON_WIDTH) *column = 1;
-    else return false;
-    *row = (y - ICON_COLUMN_Y) / ICON_PITCH;
+    if (!interface_button_hit(interface, ui, button, x, y)) return false;
+    interface->button_state[button] = 2;
     return true;
+}
+
+bool interface_in_icon_area(int x, int y)
+{
+    return x > BUILDING_COLUMN_X && x < UNIT_COLUMN_X + ICON_WIDTH
+        && y > ICON_COLUMN_Y && y < ICON_COLUMN_Y + ICON_COLUMN_SIZE * ICON_PITCH;
+}
+
+/* The icon row under y on the build page: (y - 184) / 47. */
+static int icon_row(int y)
+{
+    return (y - ICON_COLUMN_Y) / ICON_PITCH;
 }
 
 static bool unit_covers(const World *world, const Unit *unit, int map_x, int map_y)
@@ -450,15 +468,6 @@ static bool box_select(Interface *interface, World *world, int x0, int y0, int x
     return true;
 }
 
-/* ---- scrolling ---- */
-
-static void centre_view(Interface *interface, const World *world, int map_x, int map_y)
-{
-    interface->view.scroll_x = map_x - VIEW_WIDTH / 2;
-    interface->view.scroll_y = map_y - VIEW_HEIGHT / 2;
-    map_view_clamp(&interface->view, &world->map);
-}
-
 /* ---- the sidebar ---- */
 
 /* A house voice raised by the interface itself (0x458840), played with the world's announcements. */
@@ -472,16 +481,41 @@ static void ui_sample(Interface *interface, const char *key)
     if (interface->ui_sample_count < 8) interface->ui_samples[interface->ui_sample_count++] = key;
 }
 
-/* A column scroll (0x42c3a4..0x42c469): S_ICONSCROLL when it moved, S_ENDSCROLL at either end. */
-static void scroll_column(Interface *interface, int *scroll, int step, int count)
+/* A scroll button pressed with the left button (0x42c39f .. 0x42c469):
+   down moves one icon while the column's last icon is not shown yet, up
+   one icon while not at the top; S_ICONSCROLL when it moved, S_ENDSCROLL
+   otherwise. `count` is the column's icon count (+0x260b4 / +0x261ac). */
+static void scroll_by_icon(Interface *interface, int *scroll, bool down, int count)
 {
-    int limit = count > ICON_COLUMN_SIZE ? count - ICON_COLUMN_SIZE : 0;
-    int target = *scroll + step;
-    if (target < 0 || target > limit) {
+    if (down ? *scroll + ICON_COLUMN_SIZE < count : *scroll > 0) {
+        *scroll += down ? 1 : -1;
+        ui_sample(interface, "S_ICONSCROLL");
+    } else {
         ui_sample(interface, "S_ENDSCROLL");
-        return;
     }
-    *scroll = target;
+}
+
+/* A scroll button pressed with the right button on the build page
+   (0x42e323 .. 0x42e477): a whole column of four. Down needs an icon below
+   the shown ones; it moves four when four more follow, else to the last
+   icon (n - 1), which leaves that icon alone at the top - an original
+   defect (n - 4 would show the last four), kept as original. Up moves four
+   while at least four are above, else back to the top. */
+static void scroll_by_column(Interface *interface, int *scroll, bool down, int count)
+{
+    if (down) {
+        if (*scroll + ICON_COLUMN_SIZE >= count) {
+            ui_sample(interface, "S_ENDSCROLL");
+            return;
+        }
+        *scroll = count - ICON_COLUMN_SIZE - *scroll >= ICON_COLUMN_SIZE ? *scroll + ICON_COLUMN_SIZE : count - 1;
+    } else {
+        if (*scroll <= 0) {
+            ui_sample(interface, "S_ENDSCROLL");
+            return;
+        }
+        *scroll = *scroll >= ICON_COLUMN_SIZE ? *scroll - ICON_COLUMN_SIZE : 0;
+    }
     ui_sample(interface, "S_ICONSCROLL");
 }
 
@@ -548,6 +582,15 @@ static bool crush_wanted(const Interface *interface, const World *world, const I
     return map_contains(&world->map, tile_x, tile_y) && (world->map.cells[tile_y * world->map.width + tile_x].flags & CELL_DRIVE_ON);
 }
 
+/* The icons in a build page column: the building icons (+0x260b4) or the
+   unit icons (+0x261ac). */
+static int column_count(const Interface *interface, const World *world, bool units)
+{
+    int list[TYPE_COUNT];
+    if (units) return interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
+    return interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
+}
+
 /* 0x42b250: the side has picked units on the starport page. */
 static bool starport_units_picked(const World *world, int side)
 {
@@ -599,168 +642,230 @@ static void open_starport_page(Interface *interface)
     }
 }
 
-static void press_button(Interface *interface, World *world, int button)
+/* ORDER and CANCEL both leave the starport page for the build page with
+   its scroll buttons, the two starport buttons hidden (0x42c537,
+   0x42c5c5). */
+static void leave_starport_page(Interface *interface)
 {
-    Side *side = &world->sides[interface->local_side];
-    int list[TYPE_COUNT];
-    int buildings = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
-    int units = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
-    switch (button) {
-    case UI_BUTTON_SCROLL_BUILDINGS_UP: scroll_column(interface, &interface->building_scroll, -1, buildings); break;
-    case UI_BUTTON_SCROLL_BUILDINGS_DOWN: scroll_column(interface, &interface->building_scroll, 1, buildings); break;
-    case UI_BUTTON_SCROLL_UNITS_UP: scroll_column(interface, &interface->unit_scroll, -1, units); break;
-    case UI_BUTTON_SCROLL_UNITS_DOWN: scroll_column(interface, &interface->unit_scroll, 1, units); break;
-    case UI_BUTTON_REPAIR:
+    interface->sidebar_page = PAGE_BUILD;
+    show_scroll_buttons(interface, true);
+    interface->button_state[UI_BUTTON_STARPORT_CANCEL] = 0;
+    interface->button_state[UI_BUTTON_STARPORT_ORDER] = 0;
+}
+
+/* ORDER (0x42c528 .. 0x42c5b1): back to the build page - the STARPORT tab
+   is not shown here, the frame's tab update shows it again (0x43138c) -
+   and only when units are picked order 43 (0x441c40) with the house's
+   S_PORTORDER. */
+static void press_starport_order(Interface *interface, World *world)
+{
+    leave_starport_page(interface);
+    if (!starport_units_picked(world, interface->local_side)) return;
+    queue_parameter_order(interface, world, ORDER_STARPORT_PURCHASE, 0, 0, 0);
+    announce(interface, MESSAGE_PORT_ORDER);
+}
+
+/* CANCEL (0x42c5b6 .. 0x42c619): back to the build page with the STARPORT
+   tab, and only when units are picked order 44 (0x441ca0) with the
+   house's S_CANCELLED. */
+static void press_starport_cancel(Interface *interface, World *world)
+{
+    leave_starport_page(interface);
+    interface->button_state[UI_BUTTON_PAGE_STARPORT] = 1;
+    if (!starport_units_picked(world, interface->local_side)) return;
+    queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
+    announce(interface, MESSAGE_CANCELLED);
+}
+
+/* MAIN on the upgrade page (0x42c6d2): back to the build page with its
+   scroll buttons and the UPGRADE tab, whatever can be upgraded. */
+static void press_upgrade_main(Interface *interface)
+{
+    interface->sidebar_page = PAGE_BUILD;
+    show_scroll_buttons(interface, true);
+    interface->button_state[UI_BUTTON_PAGE_BUILD] = 1;
+    interface->button_state[UI_BUTTON_PAGE_UPGRADE] = 0;
+}
+
+/* GUARD (0x42c2a1) and the G key (0x42d9af): with an armed unit selected
+   (0x4a24b0) the selection guards (0x441320) and the house says
+   "Guarding". */
+static void guard_selection(Interface *interface, World *world)
+{
+    if (!selection_has_armed_unit(interface, world)) return;
+    queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT);
+    announce(interface, MESSAGE_GUARDING);    /* 0x42c2ea */
+}
+
+/* RETREAT (0x42c2f1) and the R key (0x42da0f): with units selected
+   (0x4a23c0) and a retreat point (0x457310) the selection retreats
+   (0x441450) and the house says "Retreat". */
+static void retreat_selection(Interface *interface, World *world)
+{
+    int x, y;
+    if (interface->selection.unit_count == 0 || !building_retreat_point(world, &world->sides[interface->local_side], &x, &y)) return;
+    queue_selection_order(interface, world, ORDER_RETREAT, x, y, 0, NO_OBJECT);
+    announce(interface, MESSAGE_RETREAT);    /* 0x42c356 */
+}
+
+/* The buttons of every page, when the left button goes down (0x42c1fb ..
+   0x42c37d), first hit only. Each hit shows the button held down. Repair
+   and Sell switch their cursor mode on, or off when it is on, with the
+   BUTTON sound; MapToggle flips the score panel outside the campaign only
+   (in the campaign it is not even tested, so it neither changes nor
+   looks pressed; the debug byte 0x4e6cc8 that would allow it is never
+   cleared); Options does nothing yet, the menu opens on the release
+   (0x42c753). */
+static void press_common_buttons(Interface *interface, World *world, const UiResource *ui, int x, int y)
+{
+    if (press_hit(interface, ui, UI_BUTTON_REPAIR, x, y)) {
         interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_REPAIR ? CURSOR_MODE_NORMAL : CURSOR_MODE_REPAIR;
         ui_sample(interface, "BUTTON");    /* 0x42c24f */
-        break;
-    case UI_BUTTON_SELL:
+    } else if (press_hit(interface, ui, UI_BUTTON_SELL, x, y)) {
         interface->cursor_mode = interface->cursor_mode == CURSOR_MODE_SELL ? CURSOR_MODE_NORMAL : CURSOR_MODE_SELL;
         ui_sample(interface, "BUTTON");
-        break;
-    case UI_BUTTON_OPTIONS: interface->menu_requested = true; break;    /* the top-left Options button: the in-game menu */
-    case UI_BUTTON_GUARD:
-        if (selection_has_armed_unit(interface, world)) {    /* 0x4a24b0 */
-            queue_selection_order(interface, world, ORDER_GUARD, 0, 0, 0, NO_OBJECT);
-            announce(interface, MESSAGE_GUARDING);     /* the house's "Guarding", 0x42c2ea */
-        }
-        break;
-    case UI_BUTTON_RETREAT: {
-        int x, y;
-        if (interface->selection.unit_count > 0 && building_retreat_point(world, side, &x, &y)) {    /* 0x4a23c0, 0x457310 */
-            queue_selection_order(interface, world, ORDER_RETREAT, x, y, 0, NO_OBJECT);
-            announce(interface, MESSAGE_RETREAT);      /* the house's "Retreat", 0x42c356 */
-        }
+    } else if (world->game_type != GAME_CAMPAIGN && press_hit(interface, ui, UI_BUTTON_MAP, x, y)) {
+        interface->map_toggle = !interface->map_toggle;    /* 0x42c28a, silently */
+    } else if (press_hit(interface, ui, UI_BUTTON_GUARD, x, y)) {
+        guard_selection(interface, world);
+    } else if (press_hit(interface, ui, UI_BUTTON_RETREAT, x, y)) {
+        retreat_selection(interface, world);
+    } else {
+        press_hit(interface, ui, UI_BUTTON_OPTIONS, x, y);    /* 0x42c36e */
+    }
+}
+
+/* The buttons of the page shown (0x42c384 .. 0x42c740), first hit only:
+   on the build page the four scroll buttons (one icon) and the two tabs,
+   on the starport page ORDER, CANCEL and the UPGRADE tab, on the upgrade
+   page MAIN and the STARPORT tab. */
+static void press_page_buttons(Interface *interface, World *world, const UiResource *ui, int x, int y)
+{
+    switch (interface->sidebar_page) {
+    case PAGE_BUILD: {
+        int buildings = column_count(interface, world, false), units = column_count(interface, world, true);
+        if (press_hit(interface, ui, UI_BUTTON_SCROLL_BUILDINGS_DOWN, x, y)) scroll_by_icon(interface, &interface->building_scroll, true, buildings);
+        else if (press_hit(interface, ui, UI_BUTTON_SCROLL_BUILDINGS_UP, x, y)) scroll_by_icon(interface, &interface->building_scroll, false, buildings);
+        else if (press_hit(interface, ui, UI_BUTTON_SCROLL_UNITS_DOWN, x, y)) scroll_by_icon(interface, &interface->unit_scroll, true, units);
+        else if (press_hit(interface, ui, UI_BUTTON_SCROLL_UNITS_UP, x, y)) scroll_by_icon(interface, &interface->unit_scroll, false, units);
+        else if (press_hit(interface, ui, UI_BUTTON_PAGE_BUILD, x, y)) open_upgrade_page(interface, world);
+        else if (press_hit(interface, ui, UI_BUTTON_PAGE_STARPORT, x, y)) open_starport_page(interface);
         break;
     }
-    case UI_BUTTON_PAGE_BUILD: open_upgrade_page(interface, world); break;
-    case UI_BUTTON_PAGE_STARPORT: open_starport_page(interface); break;
-    case UI_BUTTON_PAGE_UPGRADE:
-        /* MAIN on the upgrade page (0x42c6d2): back to the build page with
-           its scroll buttons and the UPGRADE tab, whatever can be upgraded */
-        interface->sidebar_page = PAGE_BUILD;
-        show_scroll_buttons(interface, true);
-        interface->button_state[UI_BUTTON_PAGE_BUILD] = 1;
-        interface->button_state[UI_BUTTON_PAGE_UPGRADE] = 0;
+    case PAGE_STARPORT:
+        if (press_hit(interface, ui, UI_BUTTON_STARPORT_ORDER, x, y)) press_starport_order(interface, world);
+        else if (press_hit(interface, ui, UI_BUTTON_STARPORT_CANCEL, x, y)) press_starport_cancel(interface, world);
+        else if (press_hit(interface, ui, UI_BUTTON_PAGE_BUILD, x, y)) open_upgrade_page(interface, world);
         break;
-    case UI_BUTTON_STARPORT_CANCEL:
-        queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
-        announce(interface, MESSAGE_CANCELLED);          /* leaving the starport page, 0x42c69f */
-        /* 0x42c5c5: the build page with its scroll buttons and the STARPORT tab */
-        interface->sidebar_page = PAGE_BUILD;
-        show_scroll_buttons(interface, true);
-        interface->button_state[UI_BUTTON_PAGE_STARPORT] = 1;
-        interface->button_state[UI_BUTTON_STARPORT_CANCEL] = 0;
-        interface->button_state[UI_BUTTON_STARPORT_ORDER] = 0;
+    case PAGE_UPGRADE:
+        if (press_hit(interface, ui, UI_BUTTON_PAGE_UPGRADE, x, y)) press_upgrade_main(interface);
+        else if (press_hit(interface, ui, UI_BUTTON_PAGE_STARPORT, x, y)) open_starport_page(interface);
         break;
-    case UI_BUTTON_STARPORT_ORDER: queue_parameter_order(interface, world, ORDER_STARPORT_PURCHASE, 0, 0, 0); break;
     default: break;
     }
 }
 
-/* The MapToggle button (0x42c26a .. 0x42c29c), handled with the other
-   sidebar buttons when the left button goes down (0x7941b4): outside the
-   campaign (gGameType 0x790904 != 0; the debug byte 0x4e6cc8 is never
-   cleared) a press on it (0x42af20 with set = 1, which also shows its down
-   picture until a button comes up, 0x42c7f0 / 0x42c180) flips 0x50efac
-   between the radar and the score panel, silently. In the campaign the
-   button is not even tested, so it neither changes nor looks pressed. */
-static void press_map_toggle(Interface *interface, const World *world)
+/* The building icon under a release on the build page (0x42c9b6 ..
+   0x42ca4d): while a finished building waits (+0x2651c set, progress
+   0x5a00) a release on any building icon switches to placing it, unless
+   its order 38 is on its way (+0x2652d); otherwise the icon's type is
+   picked (order 36, 0x4418d0). */
+static void release_on_building_column(Interface *interface, World *world, int y)
 {
-    if (world->game_type == GAME_CAMPAIGN) return;
-    interface->pressed_button = UI_BUTTON_MAP;
-    interface->map_toggle = !interface->map_toggle;
+    const ProductionRecord *record = &world->sides[interface->local_side].building_build;
+    if (record->type >= 0 && record->progress >= PROGRESS_COMPLETE) {
+        if (!record->placement_pending) {
+            interface->cursor_mode = CURSOR_MODE_PLACE;
+            interface->place_type = record->type;
+        }
+        return;
+    }
+    int list[TYPE_COUNT];
+    int count = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
+    int slot = interface->building_scroll + icon_row(y);
+    if (slot < count) queue_parameter_order(interface, world, ORDER_BUILD_PICK, list[slot], 0, 0);
 }
 
-static void click_icon(Interface *interface, World *world, int column, int row, bool right)
+static bool is_palace_kind(int kind)
 {
-    Side *side = &world->sides[interface->local_side];
+    return kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND || kind == KIND_SABOTEUR || kind == KIND_FREMEN;
+}
+
+/* The unit icon under a release on the build page (0x42ca52 .. 0x42cb66):
+   an ordinary unit is picked (order 39, 0x441a50). A palace item is never
+   picked here (it charges by itself); when one of its queue records is
+   finished (progress exactly 0x5a00) and not launched (+0x11), the air
+   strike and the Death Hand switch to their target cursor (modes 4 and 5),
+   and the saboteur and the Fremen marks every such record launched and
+   sends order 48 (0x441dd0) at once. */
+static void release_on_unit_column(Interface *interface, World *world, int y)
+{
     int list[TYPE_COUNT];
-    if (interface->sidebar_page == PAGE_BUILD) {
-        if (column == 0) {
-            int count = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
-            int slot = interface->building_scroll + row;
-            if (slot >= count) return;
-            int type = list[slot];
-            if (right) {
-                queue_parameter_order(interface, world, ORDER_BUILD_CANCEL, type, 0, 0);    /* 0x42e265 */
-                return;
-            }
-            if (side->building_build.type == type && side->building_build.progress >= PROGRESS_COMPLETE) {
-                interface->cursor_mode = CURSOR_MODE_PLACE;
-                interface->place_type = type;
-                return;
-            }
-            queue_parameter_order(interface, world, ORDER_BUILD_PICK, type, 0, 0);
-        } else {
-            int count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
-            int slot = interface->unit_scroll + row;
-            if (slot >= count) return;
-            int template_index = list[slot];
-            int kind = world->data->templates.units[template_index].special_kind;
-            if (right) {
-                /* palace items cannot be held or cancelled (0x42e2e4) */
-                bool palace_item = kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND || kind == KIND_SABOTEUR || kind == KIND_FREMEN;
-                if (!palace_item) queue_parameter_order(interface, world, ORDER_UNIT_CANCEL, template_index, 0, 0);
-                return;
-            }
-            if (kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND) {
-                for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
-                    if (side->unit_queue[i].type == template_index && side->unit_queue[i].progress >= PROGRESS_COMPLETE) {
-                        interface->cursor_mode = kind == KIND_ORNITHOPTER ? CURSOR_MODE_ORNITHOPTER : CURSOR_MODE_DEATH_HAND;
-                        return;
-                    }
-                }
-            }
-            if (kind == KIND_SABOTEUR || kind == KIND_FREMEN) {
-                for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
-                    if (side->unit_queue[i].type == template_index && side->unit_queue[i].progress >= PROGRESS_COMPLETE) {
-                        queue_parameter_order(interface, world, ORDER_SPECIAL_WEAPON, kind, 0, 0);
-                        return;
-                    }
-                }
-            }
-            queue_parameter_order(interface, world, ORDER_UNIT_PICK, template_index, 0, 0);
+    int count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
+    int slot = interface->unit_scroll + icon_row(y);
+    if (slot >= count) return;
+    int template_index = list[slot];
+    int kind = world->data->templates.units[template_index].special_kind;
+    if (!is_palace_kind(kind)) {
+        queue_parameter_order(interface, world, ORDER_UNIT_PICK, template_index, 0, 0);
+        return;
+    }
+    bool ready = false;
+    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+        ProductionRecord *record = &world->sides[interface->local_side].unit_queue[i];
+        if (record->type != template_index || record->progress != PROGRESS_COMPLETE || record->launched) continue;
+        ready = true;
+        if (kind == KIND_SABOTEUR || kind == KIND_FREMEN) record->launched = 1;
+    }
+    if (!ready) return;
+    if (kind == KIND_ORNITHOPTER) interface->cursor_mode = CURSOR_MODE_ORNITHOPTER;
+    else if (kind == KIND_DEATH_HAND) interface->cursor_mode = CURSOR_MODE_DEATH_HAND;
+    else queue_parameter_order(interface, world, ORDER_SPECIAL_WEAPON, kind, 0, 0);
+}
+
+int interface_upgrade_slot_at(int x, int y)
+{
+    if (!interface_in_icon_area(x, y)) return -1;
+    return icon_row(y) * 2 + (x > BUILDING_COLUMN_X + ICON_WIDTH ? 1 : 0);
+}
+
+/* A left release in the icon area (0x42c8ea): the upgrade page picks an
+   upgrade over a slot whose type can be upgraded (0x42b0b0, order 45);
+   the starport page, unless an order is on its way (+0x262a5), picks the
+   slot's offer (order 41, 0x441ba0); the build page goes by column, the
+   gap between the columns counting as the unit column (0x42c9bd). An
+   empty starport slot holds -1, which the original sends with order 41
+   and its handler then uses as an index far outside the side's arrays;
+   the port sends nothing there (docs/KNOWN-DIFFERENCES.md). */
+static void release_on_icons(Interface *interface, World *world, int x, int y)
+{
+    const Side *side = &world->sides[interface->local_side];
+    int slot = interface_upgrade_slot_at(x, y);
+    switch (interface->sidebar_page) {
+    case PAGE_UPGRADE: {
+        int type = side->starport_upgrades[slot];
+        if (type != 0xff && production_can_upgrade(world, side, type)) {
+            queue_parameter_order(interface, world, ORDER_UPGRADE_PICK, type, 0, 0);
         }
-    } else if (interface->sidebar_page == PAGE_STARPORT) {
-        int slot = row * 2 + column;
-        if (slot >= STARPORT_OFFERS || side->starport_offers[slot] == 0xff) return;
-        queue_parameter_order(interface, world, right ? ORDER_STARPORT_UNPICK : ORDER_STARPORT_PICK, side->starport_offers[slot], 0, 0);
+        break;
+    }
+    case PAGE_STARPORT:
+        if (!side->starport_order_pending && side->starport_offers[slot] != 0xff) {
+            queue_parameter_order(interface, world, ORDER_STARPORT_PICK, side->starport_offers[slot], 0, 0);
+        }
+        break;
+    default:
+        if (x < BUILDING_COLUMN_X + ICON_WIDTH) release_on_building_column(interface, world, y);
+        else release_on_unit_column(interface, world, y);
+        break;
     }
 }
 
-/* The upgrade slot under a point as both click tests of the upgrade page
-   take it (0x42c8a2 .. 0x42c911, 0x42e126 .. 0x42e189): strictly inside
-   501 < x < 623 and 184 < y < 372, the right column from x 562 on;
-   -1 outside. */
-int interface_upgrade_slot_at(int x, int y)
+/* A right click on the upgrade page (0x42e11d): over a slot order 46 goes
+   for whatever the slot holds (an empty one gives 0xff, which matches
+   nothing), anywhere else every side's selection is cleared (0x4a2390). */
+static void right_press_upgrade_page(Interface *interface, World *world, int x, int y)
 {
-    if (x <= BUILDING_COLUMN_X || x >= UNIT_COLUMN_X + ICON_WIDTH) return -1;
-    if (y <= ICON_COLUMN_Y || y >= ICON_COLUMN_Y + ICON_COLUMN_SIZE * ICON_PITCH) return -1;
-    int row = (y - ICON_COLUMN_Y) / ICON_PITCH;
-    return row * 2 + (x > BUILDING_COLUMN_X + ICON_WIDTH ? 1 : 0);
-}
-
-/* A left release on the upgrade page (0x42c8ea): over a slot whose type can
-   be upgraded (0x42b0b0), order 45 for the type; nothing else. */
-static void release_on_upgrade_page(Interface *interface, World *world, int x, int y)
-{
-    int slot = interface_upgrade_slot_at(x, y);
-    if (slot < 0) return;
-    const Side *side = &world->sides[interface->local_side];
-    int type = side->starport_upgrades[slot];
-    if (type == 0xff || !production_can_upgrade(world, side, type)) return;
-    queue_parameter_order(interface, world, ORDER_UPGRADE_PICK, type, 0, 0);
-}
-
-/* A right click while the upgrade page is up (0x42c08d, 0x42e11d): the
-   cursor mode and a drag end, then over a slot order 46 goes for whatever
-   the slot holds (an empty one gives 0xff, which matches nothing), and
-   anywhere else every side's selection is cleared (0x4a2390). */
-static void right_click_upgrade_page(Interface *interface, World *world, int x, int y)
-{
-    interface->cursor_mode = CURSOR_MODE_NORMAL;
-    interface->dragging = false;
     int slot = interface_upgrade_slot_at(x, y);
     if (slot < 0) {
         clear_selection(interface, world);
@@ -769,18 +874,94 @@ static void right_click_upgrade_page(Interface *interface, World *world, int x, 
     queue_parameter_order(interface, world, ORDER_UPGRADE_CANCEL, world->sides[interface->local_side].starport_upgrades[slot], 0, 0);
 }
 
+/* A right click on the starport page (0x42c0aa .. 0x42c16e): over a slot,
+   unless an order is on its way (+0x262a5), the slot's offer is given
+   back (order 42, 0x441bf0; an empty slot, -1 in the original, sends
+   nothing, as for the left release); anywhere else every side's selection
+   is cleared. */
+static void right_press_starport_page(Interface *interface, World *world, int x, int y)
+{
+    const Side *side = &world->sides[interface->local_side];
+    int slot = interface_upgrade_slot_at(x, y);
+    if (slot < 0) {
+        clear_selection(interface, world);
+        return;
+    }
+    if (side->starport_order_pending || side->starport_offers[slot] == 0xff) return;
+    queue_parameter_order(interface, world, ORDER_STARPORT_UNPICK, side->starport_offers[slot], 0, 0);
+}
+
+/* A right click on the build page (0x42e1e1 .. 0x42e4ed), first match
+   only: strictly inside a column's icons (501 < x < 561 or 563 < x < 623,
+   184 < y < 372; the gap matches neither) the icon's record is held or
+   cancelled (order 37, 0x441920; order 40, 0x441aa0, never for a palace
+   item); a scroll button pages the column by four (0x42af20 with set, so
+   it shows held down until a button comes up); in the view or strictly
+   inside the radar frame every side's selection is cleared; elsewhere
+   nothing happens. */
+static void right_press_build_page(Interface *interface, World *world, const UiResource *ui, int x, int y)
+{
+    int list[TYPE_COUNT];
+    bool rows = y > ICON_COLUMN_Y && y < ICON_COLUMN_Y + ICON_COLUMN_SIZE * ICON_PITCH;
+    if (rows && x > BUILDING_COLUMN_X && x < BUILDING_COLUMN_X + ICON_WIDTH) {
+        int count = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
+        int slot = interface->building_scroll + icon_row(y);
+        if (slot < count) queue_parameter_order(interface, world, ORDER_BUILD_CANCEL, list[slot], 0, 0);
+        return;
+    }
+    if (rows && x > UNIT_COLUMN_X && x < UNIT_COLUMN_X + ICON_WIDTH) {
+        int count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
+        int slot = interface->unit_scroll + icon_row(y);
+        if (slot < count && !is_palace_kind(world->data->templates.units[list[slot]].special_kind)) {
+            queue_parameter_order(interface, world, ORDER_UNIT_CANCEL, list[slot], 0, 0);
+        }
+        return;
+    }
+    int buildings = column_count(interface, world, false), units = column_count(interface, world, true);
+    if (press_hit(interface, ui, UI_BUTTON_SCROLL_BUILDINGS_DOWN, x, y)) scroll_by_column(interface, &interface->building_scroll, true, buildings);
+    else if (press_hit(interface, ui, UI_BUTTON_SCROLL_BUILDINGS_UP, x, y)) scroll_by_column(interface, &interface->building_scroll, false, buildings);
+    else if (press_hit(interface, ui, UI_BUTTON_SCROLL_UNITS_DOWN, x, y)) scroll_by_column(interface, &interface->unit_scroll, true, units);
+    else if (press_hit(interface, ui, UI_BUTTON_SCROLL_UNITS_UP, x, y)) scroll_by_column(interface, &interface->unit_scroll, false, units);
+    else if ((x < VIEW_WIDTH && y > VIEW_TOP) || (x > RADAR_X && x < RADAR_X + RADAR_SIZE && y > RADAR_Y && y < RADAR_Y + RADAR_SIZE)) {
+        clear_selection(interface, world);
+    }
+}
+
+/* The right button going down (0x42c07d): whatever the page, the cursor
+   mode and a drag end first (0x42c08d), then the page's own handling. */
+static void press_right(Interface *interface, World *world, const UiResource *ui, int x, int y)
+{
+    interface->cursor_mode = CURSOR_MODE_NORMAL;
+    interface->dragging = false;
+    switch (interface->sidebar_page) {
+    case PAGE_STARPORT: right_press_starport_page(interface, world, x, y); break;
+    case PAGE_UPGRADE: right_press_upgrade_page(interface, world, x, y); break;
+    default: right_press_build_page(interface, world, ui, x, y); break;
+    }
+}
+
 /* ---- map clicks ---- */
 
+/* The map view as every mouse test of HandleGameLoopEvents takes it
+   (0x42b33e, 0x42c1b4, 0x42cc5e, 0x42d120): x < 480 and y > 20, the top
+   bar's last row excluded. */
 static bool in_view(int x, int y)
 {
-    return x >= 0 && x < VIEW_WIDTH && y >= VIEW_TOP && y < SCREEN_HEIGHT;
+    return x >= 0 && x < VIEW_WIDTH && y > VIEW_TOP && y < SCREEN_HEIGHT;
 }
 
-static bool in_radar(int x, int y)
+/* The map picture of the radar, strictly inside the radar frame less the
+   centring margins ((128 - map size) / 2): the area of the radar cursor
+   (0x42bb5c), the held-button view moves (0x42bf3f) and the radar orders
+   (0x42cb78). */
+static bool in_radar_picture(const World *world, int x, int y)
 {
-    return x >= RADAR_X && x < RADAR_X + RADAR_SIZE && y >= RADAR_Y && y < RADAR_Y + RADAR_SIZE;
+    int offset_x = (RADAR_SIZE - world->map.width) / 2, offset_y = (RADAR_SIZE - world->map.height) / 2;
+    return x > RADAR_X + offset_x && x < RADAR_X + RADAR_SIZE - offset_x
+        && y > RADAR_Y + offset_y && y < RADAR_Y + RADAR_SIZE - offset_y;
 }
 
+/* The map cell of a point of the radar picture: one pixel per cell. */
 static void radar_cell(const World *world, int x, int y, int *tile_x, int *tile_y)
 {
     int offset_x = RADAR_X + (RADAR_SIZE - world->map.width) / 2;
@@ -1378,8 +1559,8 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
         /* 0x441840: order 32 without the voice the click gives */
         queue_building_order(interface, world, ORDER_SET_PRIMARY, interface->selection.building, 0, NO_OBJECT);
     }
-    if (input->pressed[KEY_G]) press_button(interface, world, UI_BUTTON_GUARD);      /* 0x42d9af: as the button */
-    if (input->pressed[KEY_R]) press_button(interface, world, UI_BUTTON_RETREAT);    /* 0x42da0f: as the button */
+    if (input->pressed[KEY_G]) guard_selection(interface, world);      /* 0x42d9af: as the button */
+    if (input->pressed[KEY_R]) retreat_selection(interface, world);    /* 0x42da0f: as the button */
     if (input->pressed[KEY_H]) interface_home_view(interface, world, true);         /* 0x42dab3 */
     if (input->pressed[KEY_E]) {    /* 0x42dac8: every own unit strictly inside the view, silently */
         box_select(interface, world, interface->view.scroll_x, interface->view.scroll_y,
@@ -1632,9 +1813,7 @@ static int repair_cursor(const Interface *interface, World *world, int x, int y)
    move cursor while units are selected, else the arrow. */
 static bool radar_cursor(const Interface *interface, const World *world, int x, int y, int *cursor)
 {
-    int offset_x = (RADAR_SIZE - world->map.width) / 2, offset_y = (RADAR_SIZE - world->map.height) / 2;
-    if (x <= RADAR_X + offset_x || x >= RADAR_X + RADAR_SIZE - offset_x) return false;
-    if (y <= RADAR_Y + offset_y || y >= RADAR_Y + RADAR_SIZE - offset_y) return false;
+    if (!in_radar_picture(world, x, y)) return false;
     if (interface->map_toggle || !radar_online(world, interface->local_side)) return false;
     *cursor = interface->selection.unit_count > 0 ? CURSOR_RADAR : CURSOR_ARROW;
     return true;
@@ -1838,26 +2017,112 @@ static void arrow_keys_scroll_sidebar(Interface *interface, const World *world, 
     }
 }
 
-/* The release of a drag begun in the view (0x42c807 .. 0x42c89d): more
-   than 3 pixels from the anchor in both axes (anchor taken back to the
-   screen with the current scroll) makes a box in map pixels, which in any
-   cursor mode ends that mode and, when it held a unit, answers with the
-   selection voice (0x42c88b); a shorter drag is a click. */
-static void release_drag(Interface *interface, World *world, const InputState *input)
+/* A drag released more than 3 pixels from its anchor in both axes (anchor
+   taken back to the screen with the current scroll, 0x42c807 .. 0x42c89d)
+   makes a box in map pixels, which in any cursor mode ends that mode and,
+   when it held a unit, answers with the selection voice (0x42c88b,
+   0x42d111); true then. A shorter drag goes on as a plain release. */
+static bool release_box(Interface *interface, World *world, int x, int y)
 {
-    int x = input->mouse_x, y = input->mouse_y;
     int anchor_x = interface->drag_x - interface->view.scroll_x;
     int anchor_y = interface->drag_y + VIEW_TOP - interface->view.scroll_y;
-    if (abs(anchor_x - x) > DRAG_THRESHOLD && abs(anchor_y - y) > DRAG_THRESHOLD) {
-        if (box_select(interface, world, interface->drag_x, interface->drag_y, x + interface->view.scroll_x,
-                       y - VIEW_TOP + interface->view.scroll_y)) {
-            interface->response_count = 1;
-            interface->response_confirm = false;
-        }
-        interface->cursor_mode = CURSOR_MODE_NORMAL;
-        return;
+    if (abs(anchor_x - x) <= DRAG_THRESHOLD || abs(anchor_y - y) <= DRAG_THRESHOLD) return false;
+    if (box_select(interface, world, interface->drag_x, interface->drag_y, x + interface->view.scroll_x,
+                   y - VIEW_TOP + interface->view.scroll_y)) {
+        interface->response_count = 1;
+        interface->response_confirm = false;
     }
-    if (in_view(x, y)) click_map(interface, world, input);
+    interface->cursor_mode = CURSOR_MODE_NORMAL;
+    return true;
+}
+
+/* A left release over the radar picture (0x42cb78 .. 0x42cc35): with an
+   online radar (an outpost and power at 100 or more) and units selected,
+   they move to the cell (0x440df0) and confirm (0x4874a0(1)); nothing
+   otherwise. */
+static void release_on_radar(Interface *interface, World *world, int x, int y)
+{
+    if (!radar_online(world, interface->local_side) || interface->selection.unit_count == 0) return;
+    int tile_x, tile_y;
+    radar_cell(world, x, y, &tile_x, &tile_y);
+    queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
+}
+
+/* The left button coming up (0x42c747 .. 0x42d911): the Options button
+   held down opens the in-game menu wherever the pointer is now (0x42c753);
+   every held-down button shows up again (0x42c7f0); then a long drag makes
+   its box, else the release acts where it is - in the icon area on the
+   page's icons, over the radar picture (unless the score panel is shown,
+   0x42cb6b) on the radar, else in the view as a map click of the cursor
+   mode. The drag ends (0x42d911). */
+static void release_left(Interface *interface, World *world, const InputState *input)
+{
+    int x = input->mouse_x, y = input->mouse_y;
+    if (interface->button_state[UI_BUTTON_OPTIONS] == 2) {
+        interface->menu_requested = true;
+        interface->button_state[UI_BUTTON_OPTIONS] = 1;
+    }
+    for (int b = 0; b < UI_BUTTON_COUNT; b++) {
+        if (interface->button_state[b] == 2) interface->button_state[b] = 1;
+    }
+    bool dragging = interface->dragging;
+    interface->dragging = false;
+    if (dragging && release_box(interface, world, x, y)) return;
+    if (interface_in_icon_area(x, y)) release_on_icons(interface, world, x, y);
+    else if (!interface->map_toggle && in_radar_picture(world, x, y)) release_on_radar(interface, world, x, y);
+    else if (in_view(x, y)) click_map(interface, world, input);
+}
+
+/* The left button held over the radar picture (0x42bf18 .. 0x42c06f),
+   every frame: unless a drag runs or the score panel is shown, with an
+   online radar and no unit selected the view centres on the cell, the
+   origin clamped to the map (the larger limit first). */
+static void hold_on_radar(Interface *interface, const World *world, int x, int y)
+{
+    if (interface->dragging || interface->map_toggle || !in_radar_picture(world, x, y)) return;
+    if (!radar_online(world, interface->local_side) || interface->selection.unit_count > 0) return;
+    int tile_x, tile_y;
+    radar_cell(world, x, y, &tile_x, &tile_y);
+    int max_x = world->map.width * TILE_PIXELS - VIEW_WIDTH, max_y = world->map.height * TILE_PIXELS - VIEW_HEIGHT;
+    int scroll_x = tile_x * TILE_PIXELS - VIEW_WIDTH / 2, scroll_y = tile_y * TILE_PIXELS - VIEW_HEIGHT / 2;
+    interface->view.scroll_x = scroll_x > max_x ? max_x : scroll_x < 0 ? 0 : scroll_x;
+    interface->view.scroll_y = scroll_y > max_y ? max_y : scroll_y < 0 ? 0 : scroll_y;
+}
+
+/* The left button going down (0x42c19d .. 0x42c742): a press in the view
+   anchors a drag in map pixels, any other press ends one (0x42c1a9 ..
+   0x42c1f4); then the buttons of every page and of the page shown are
+   tested, each chain stopping at its first hit. The icons and the radar
+   act on the release (or, for the radar with nothing selected, while the
+   button is held). */
+static void press_left(Interface *interface, World *world, const UiResource *ui, int x, int y)
+{
+    interface->dragging = in_view(x, y);
+    if (interface->dragging) {
+        interface->drag_x = x + interface->view.scroll_x;
+        interface->drag_y = y - VIEW_TOP + interface->view.scroll_y;
+    }
+    press_common_buttons(interface, world, ui, x, y);
+    press_page_buttons(interface, world, ui, x, y);
+}
+
+/* The mouse part of HandleGameLoopEvents in the original's order: the
+   held left button over the radar (0x42bf18), the right button going down
+   (0x42c07d) and coming up (0x42c175: only the four scroll buttons show up
+   again, 0x42c180), the left button going down (0x42c19d) and coming up
+   (0x42c747). */
+static void handle_mouse(Interface *interface, World *world, const InputState *input, const UiResource *ui)
+{
+    int x = input->mouse_x, y = input->mouse_y;
+    if (input->left_held) hold_on_radar(interface, world, x, y);
+    if (input->right_pressed) press_right(interface, world, ui, x, y);
+    if (input->right_released) {
+        for (int b = UI_BUTTON_SCROLL_BUILDINGS_UP; b <= UI_BUTTON_SCROLL_UNITS_DOWN; b++) {
+            if (interface->button_state[b] == 2) interface->button_state[b] = 1;
+        }
+    }
+    if (input->left_pressed) press_left(interface, world, ui, x, y);
+    if (input->left_released) release_left(interface, world, input);
 }
 
 /* The world's announcements of the frame: every one goes to the audio
@@ -1902,66 +2167,18 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     int scroll_cursor = edge_scroll(interface, world, x, y);
     arrow_keys_scroll_sidebar(interface, world, input);
 
+    handle_mouse(interface, world, input, ui);
+    /* HandleGameLoopEvents' keys come after the mouse (0x42d918) */
     handle_keys(interface, world, input);
-
-    /* sidebar buttons: pressed on mouse down, acted on release while still
-       hovered; the map toggle acts on the press itself (press_map_toggle) */
-    int hovered = interface_button_at(interface, ui, x, y);
-    if (input->left_pressed && hovered == UI_BUTTON_MAP) {
-        press_map_toggle(interface, world);
-    } else if (input->left_pressed && hovered >= 0) {
-        interface->pressed_button = hovered;
-    } else if ((input->left_released || input->right_released) && interface->pressed_button == UI_BUTTON_MAP) {
-        interface->pressed_button = -1;    /* 0x42c7f0 / 0x42c180: either button coming up shows it up again */
-    } else if (input->left_released && interface->pressed_button >= 0) {
-        if (hovered == interface->pressed_button) press_button(interface, world, hovered);
-        interface->pressed_button = -1;
-    } else if (interface->pressed_button < 0) {
-        int column, row;
-        bool upgrade_page = interface->sidebar_page == PAGE_UPGRADE;
-        if (upgrade_page && input->right_pressed) {
-            right_click_upgrade_page(interface, world, x, y);
-        } else if (upgrade_page && input->left_pressed && interface_icon_at(x, y, &column, &row)) {
-            /* the upgrade icons answer the release */
-        } else if ((input->left_pressed || input->right_pressed) && interface_icon_at(x, y, &column, &row)) {
-            click_icon(interface, world, column, row, input->right_pressed);
-        } else if (input->left_pressed && in_radar(x, y)) {
-            /* the score panel of the map toggle takes no radar clicks (0x42bf32, 0x42cb6b) */
-            int tile_x, tile_y;
-            radar_cell(world, x, y, &tile_x, &tile_y);
-            if (!interface->map_toggle && radar_online(world, interface->local_side) && map_contains(&world->map, tile_x, tile_y)) {
-                if (interface->selection.unit_count > 0) {
-                    queue_selection_order(interface, world, ORDER_MOVE, tile_x, tile_y, 0, NO_OBJECT);
-                } else {
-                    centre_view(interface, world, tile_x * TILE_PIXELS, tile_y * TILE_PIXELS);
-                }
-            }
-        } else if (input->left_pressed && in_view(x, y)) {
-            /* 0x42c1cd: the anchor is kept in map pixels */
-            interface->dragging = true;
-            interface->drag_x = x + interface->view.scroll_x;
-            interface->drag_y = y - VIEW_TOP + interface->view.scroll_y;
-        } else if (input->right_pressed) {
-            if (interface->cursor_mode != CURSOR_MODE_NORMAL) interface->cursor_mode = CURSOR_MODE_NORMAL;
-            else clear_selection(interface, world);
-        }
-    }
-    /* 0x42c807: a release that does not end a drag is an icon click; the
-       upgrade page takes it there (the other pages still on the press) */
-    if (input->left_released && !interface->dragging && interface->sidebar_page == PAGE_UPGRADE) {
-        release_on_upgrade_page(interface, world, x, y);
-    }
-    if (interface->dragging && input->left_released) {
-        interface->dragging = false;
-        release_drag(interface, world, input);
-    }
     if (interface->cursor_mode == CURSOR_MODE_PLACE) {
         int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
         int template_index = building_house_version(world, &world->sides[interface->local_side], interface->place_type);
         interface->placement_valid = in_view(x, y) && template_index >= 0
                                   && interface_placement_valid(world, interface->local_side, template_index, tile_x, tile_y);
     }
-    /* 0x40f0a8: the upgrade page steps its counter each time it is drawn */
+    /* the page drawn steps its own counter: the build page (BlitUIIcons,
+       0x40e700) and the upgrade page (0x40f0a8), 0..40 */
+    if (interface->sidebar_page == PAGE_BUILD) interface->build_blink = interface->build_blink >= 40 ? 0 : interface->build_blink + 1;
     if (interface->sidebar_page == PAGE_UPGRADE) interface->upgrade_blink = interface->upgrade_blink >= 40 ? 0 : interface->upgrade_blink + 1;
     choose_cursor(interface, world, input);
     if (scroll_cursor >= 0 && interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->dragging) {

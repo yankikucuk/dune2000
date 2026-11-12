@@ -125,3 +125,7 @@ add_test(NAME interface_save COMMAND test_interface_save)
 add_executable(test_upgrade_page test_upgrade_page.c)
 target_link_libraries(test_upgrade_page PRIVATE dune2000_core)
 add_test(NAME upgrade_page COMMAND test_upgrade_page)
+
+add_executable(test_sidebar_clicks test_sidebar_clicks.c)
+target_link_libraries(test_sidebar_clicks PRIVATE dune2000_core)
+add_test(NAME sidebar_clicks COMMAND test_sidebar_clicks)

@@ -181,9 +181,15 @@ static Candidate button_candidate(Tooltip *tooltip, const Interface *interface, 
     Candidate candidate = {NULL, -1, false, 0, 0, 0};
     if (!resting || ++tooltip->rest_frames < TOOLTIP_REST_FRAMES) return candidate;
     int mouse_x = interface->hover_x, mouse_y = interface->hover_y;
-    int button = interface_button_at(interface, sources->ui, mouse_x, mouse_y);
-    /* 0x42af20 hits a button only in its up state (1): none while it is held down */
-    if (button >= 0 && button == interface->pressed_button) button = -1;
+    /* 0x433cc3 .. 0x433dd3: ButtonHit without set (0x42af20) on Repair,
+       Sell, MapToggle, Guard and Retreat in that order - a button held
+       down (state 2) or hidden is not hit, nor a zero pixel of its
+       picture */
+    static const int TIPPED[] = {UI_BUTTON_REPAIR, UI_BUTTON_SELL, UI_BUTTON_MAP, UI_BUTTON_GUARD, UI_BUTTON_RETREAT};
+    int button = -1;
+    for (size_t i = 0; i < sizeof TIPPED / sizeof TIPPED[0] && button < 0; i++) {
+        if (interface_button_hit(interface, sources->ui, TIPPED[i], mouse_x, mouse_y)) button = TIPPED[i];
+    }
     const char *key = NULL;
     switch (button) {
     case UI_BUTTON_REPAIR: key = "REPAIR"; break;

@@ -47,7 +47,16 @@
 #define FRAME_MILLISECONDS (1000 / 60)
 #define LAST_MISSION 9
 
-#define DUMP_CLICKS 4    /* --dump-click may be given this many times */
+#define DUMP_CLICKS 16   /* --dump-click may be given this many times */
+
+/* What a --dump-click does (development aid): `X,Y` (or `X,Y,left`) a
+   left click (button down one frame, up the next), `X,Y,right` the same
+   with the right button, `X,Y,hold` the left button going down and
+   staying down through the ticks after it, never released, so the
+   held-down pictures and the held-button radar moves show in the dump.
+   A fourth field `X,Y,KIND,T` plays T ticks after this click instead of
+   --dump-click-ticks (a building to finish before the next click). */
+typedef enum DumpClickKind { DUMP_CLICK_LEFT = 0, DUMP_CLICK_RIGHT, DUMP_CLICK_HOLD } DumpClickKind;
 
 typedef struct Options {
     const char *data_directory;
@@ -66,7 +75,9 @@ typedef struct Options {
     const char *dump_page;            /* with --dump: draw this menu page instead of the map */
     int dump_mouse_x, dump_mouse_y;   /* with --dump: the pointer rests here (tooltips), -1 none */
     bool dump_select;                 /* with --dump: select the player's units and first building */
-    int dump_click_x[DUMP_CLICKS], dump_click_y[DUMP_CLICKS];   /* with --dump (development aid): left clicks after the ticks */
+    int dump_click_x[DUMP_CLICKS], dump_click_y[DUMP_CLICKS];   /* with --dump (development aid): clicks after the ticks */
+    DumpClickKind dump_click_kind[DUMP_CLICKS];                 /* left click, right click or left button held */
+    int dump_click_after[DUMP_CLICKS];                          /* ticks after the click, -1 for --dump-click-ticks */
     int dump_clicks;                  /* how many --dump-click were given */
     int dump_click_ticks;             /* with --dump-click: ticks played on after each click, each with a drawn frame */
     int dump_ticks;                   /* with --dump: model ticks to run first */
@@ -87,7 +98,7 @@ static void print_usage(void)
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
             "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]\n"
-            "                [--dump-click X,Y ... [--dump-click-ticks N]]   (development: click there, play N more ticks, up to 4 times)\n"
+            "                [--dump-click X,Y[,left|right|hold[,T]] ... [--dump-click-ticks N]]   (development: click there, play N more ticks, up to 16 times)\n"
             "                [--dump-campaign A|H|O,N] [--dump-ms 2000]] [--depth 8|16]\n"
             "                [--self-test-skirmish defaults|0..5]   (start a skirmish from its page, headless)\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
@@ -141,7 +152,15 @@ static bool parse_options(int argc, char **argv, Options *options)
         } else if (strcmp(argv[i], "--dump-click") == 0 && has_value) {
             if (options->dump_clicks == DUMP_CLICKS) return false;
             int click = options->dump_clicks++;
-            if (sscanf(argv[++i], "%d,%d", &options->dump_click_x[click], &options->dump_click_y[click]) != 2) return false;
+            char kind[8] = "left";
+            options->dump_click_after[click] = -1;
+            int fields = sscanf(argv[++i], "%d,%d,%7[a-z],%d", &options->dump_click_x[click], &options->dump_click_y[click], kind,
+                                &options->dump_click_after[click]);
+            if (fields < 2) return false;
+            if (strcmp(kind, "right") == 0) options->dump_click_kind[click] = DUMP_CLICK_RIGHT;
+            else if (strcmp(kind, "hold") == 0) options->dump_click_kind[click] = DUMP_CLICK_HOLD;
+            else if (strcmp(kind, "left") == 0) options->dump_click_kind[click] = DUMP_CLICK_LEFT;
+            else return false;
         } else if (strcmp(argv[i], "--dump-click-ticks") == 0 && has_value) {
             options->dump_click_ticks = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-ticks") == 0 && has_value) {
@@ -639,30 +658,41 @@ static bool write_ppm(const char *path, const Framebuffer *buffer, const Palette
     return true;
 }
 
-/* Development aid for --dump-click: a left click (one frame with the
-   button going down, one with it coming up) at the given point, then
-   --dump-click-ticks ticks with the pointer resting there, each with an
+/* Development aid for --dump-click: a click (one frame with the button
+   going down, one with it coming up; the left button unless the click says
+   right) at the given point, or for a hold only the frame with the left
+   button going down, then the click's ticks (its fourth field, else
+   --dump-click-ticks) with the pointer
+   resting there (the left button still down for a hold), each with an
    interface pass and a drawn frame, as the frame loop runs them, so what
    carries over between frames (the radar area) shows as in play. */
 static void dump_click(Framebuffer *frame, Session *session, int click)
 {
     const Options *options = session->options;
+    DumpClickKind kind = options->dump_click_kind[click];
+    bool right = kind == DUMP_CLICK_RIGHT;
     InputState input = {0};
     input.mouse_x = options->dump_click_x[click];
     input.mouse_y = options->dump_click_y[click];
     begin_frame(frame, session, &session->game_palette, true);
     draw_frame(frame, session, false);
-    input.left_pressed = input.left_held = true;
-    interface_update(&session->interface, &session->world, &input, &session->ui);
+    if (right) input.right_pressed = input.right_held = true;
+    else input.left_pressed = input.left_held = true;
+    interface_update(&session->interface, &session->world, &input, session->hud.ui);
     draw_frame(frame, session, false);
-    input.left_pressed = input.left_held = false;
-    input.left_released = true;
-    interface_update(&session->interface, &session->world, &input, &session->ui);
-    draw_frame(frame, session, false);
-    input.left_released = false;
-    for (int t = 0; t < options->dump_click_ticks; t++) {
+    input.left_pressed = input.right_pressed = false;
+    if (kind != DUMP_CLICK_HOLD) {
+        input.left_held = input.right_held = false;
+        if (right) input.right_released = true;
+        else input.left_released = true;
+        interface_update(&session->interface, &session->world, &input, session->hud.ui);
+        draw_frame(frame, session, false);
+        input.left_released = input.right_released = false;
+    }
+    int ticks = options->dump_click_after[click] >= 0 ? options->dump_click_after[click] : options->dump_click_ticks;
+    for (int t = 0; t < ticks; t++) {
         world_tick(&session->world);
-        interface_update(&session->interface, &session->world, &input, &session->ui);
+        interface_update(&session->interface, &session->world, &input, session->hud.ui);
         draw_frame(frame, session, false);
     }
 }
@@ -745,10 +775,10 @@ static int run_dump(Session *session, const char *path)
             InputState pointer = {0};
             pointer.mouse_x = session->options->dump_mouse_x;
             pointer.mouse_y = session->options->dump_mouse_y;
-            interface_update(&session->interface, &session->world, &pointer, &session->ui);
+            interface_update(&session->interface, &session->world, &pointer, session->hud.ui);
             session->interface.hover_x = session->options->dump_mouse_x;
             session->interface.hover_y = session->options->dump_mouse_y;
-            const TooltipSources sources = {&session->ui, &session->attributes, &session->data.text, &session->font,
+            const TooltipSources sources = {session->hud.ui, &session->attributes, &session->data.text, &session->font,
                                             session->data.font_map};
             for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) {
                 tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
@@ -1327,8 +1357,8 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
         session->interface.hover_y = input->mouse_y;
         tooltip_hide(&session->tooltip);
     } else if (session->in_game) {
-        interface_update(&session->interface, &session->world, input, &session->ui);
-        const TooltipSources sources = {&session->ui, &session->attributes, &session->data.text, &session->font,
+        interface_update(&session->interface, &session->world, input, session->hud.ui);
+        const TooltipSources sources = {session->hud.ui, &session->attributes, &session->data.text, &session->font,
                                         session->data.font_map};
         tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
         if (options->save_path != NULL && input->pressed[KEY_F5]) {

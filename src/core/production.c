@@ -403,8 +403,10 @@ bool production_pick_building(World *world, Side *side, int type_id)
     clear_record(record);
     record->type = (int16_t)type_id;
     if (credits_real(side) == 0) {
+        /* 0x43da82 .. 0x43da97: the record waits on hold and the house says
+           LOWMONEY through 0x458840(..., 1, 0, 0), without the interval */
         record->on_hold = 1;
-        world_announce(world, side->index, MESSAGE_LOW_MONEY);
+        world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
     } else {
         world_announce(world, side->index, MESSAGE_BUILDING);
     }
@@ -521,12 +523,13 @@ bool production_pick_unit(World *world, Side *side, int template_index)
         if (record->type != -1) continue;
         clear_record(record);
         record->type = (int16_t)template_index;
-        /* without money the record waits on hold; palace items start
-           without a word (0x43d06b, 0x43d0c8) */
+        /* without money the record waits on hold with LOWMONEY, queued as
+           0x458840(..., 1, 0, 0) without the interval (0x43d08b); palace
+           items start without a word (0x43d06b, 0x43d0c8) */
         bool silent = is_palace_item(template->special_kind);
         if (credits_real(side) == 0) {
             record->on_hold = 1;
-            if (!silent) world_announce(world, side->index, MESSAGE_LOW_MONEY);
+            if (!silent) world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
         } else if (!silent) {
             world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
         }
@@ -1057,7 +1060,8 @@ bool production_starport_purchase(World *world, Side *side)
     /* order 43 (0x43eb70): without a primary starport only the total is
        refunded; otherwise the picks in template order go into a frigate
        delivery due after StarportFrigateDelay, its cell chosen on
-       arrival. The order total is not cleared (original defect). */
+       arrival. The order total is not cleared (original defect). The
+       order is silent: S_PORTORDER is the ORDER button's (0x42c58d). */
     if (side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == NO_OBJECT) {
         production_starport_refund(world, side);
         return false;
@@ -1074,6 +1078,5 @@ bool production_starport_purchase(World *world, Side *side)
     units[count] = 0xff;
     delivery_add(world, side, 0, 0, DELIVERY_FRIGATE, 0, units, (int32_t)world->ticks + world->data->vars.starport_frigate_delay);
     side->starport_order_pending = true;
-    world_announce(world, side->index, MESSAGE_PORT_ORDER);
     return true;
 }

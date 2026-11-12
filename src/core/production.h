@@ -28,7 +28,7 @@ typedef enum GameMessage {
     MESSAGE_DEATH_LAUNCHED,                     /* "Death Hand launched", heard by every player (0x486c0c) */
     MESSAGE_WORM_ATTACK,                        /* a worm ate one of the player's units (0x482ede) */
     MESSAGE_CANT_DEPLOY,                        /* a selected MCV clicked where the yard cannot go (0x42d2b7) */
-    MESSAGE_LOW_MONEY_AT_ONCE                   /* LOWMONEY without the 2000-tick interval: a refused starport pick (0x43eab9) */
+    MESSAGE_LOW_MONEY_AT_ONCE                   /* LOWMONEY without the 2000-tick interval: a refused starport pick (0x43eab9), a building, unit or upgrade pick without money (0x43da97, 0x43d08b, 0x43ee19) */
 } GameMessage;
 
 /* Cost and speed level of a side: the difficulty for the local side, 1

@@ -126,10 +126,14 @@ from Game Options); `--dump frame.ppm` renders one frame to a PPM file and exits
 shows the tooltip and the cursor there; `--dump-select` selects the
 player's units and first building so the selection boxes show;
 `--dump-ticks N` runs N model ticks before the dump and `--dump-battle`
-centres the view on an explosion; `--dump-click X,Y` (up to four times)
-clicks the left button there after those ticks and `--dump-click-ticks N`
-plays N more ticks after each click, every one with a drawn frame, so
-what carries over between frames (the radar area) shows as in play.
+centres the view on an explosion; `--dump-click X,Y` (up to sixteen
+times) clicks the left button there after those ticks and
+`--dump-click-ticks N` plays N more ticks after each click, every one with
+a drawn frame, so what carries over between frames (the radar area) shows
+as in play. `X,Y,right` clicks the right button instead, `X,Y,hold`
+presses the left button and keeps it down (held-down button pictures, the
+radar's view moves), and a fourth field `X,Y,left,T` plays T ticks after
+that click instead of N.
 `--self-test-skirmish defaults|0..5` starts a skirmish from the SKIRMISH
 page without a window: the values of a new `dune2000.cfg` (or that many
 computer opponents), the first map, Start, then half a minute of the game

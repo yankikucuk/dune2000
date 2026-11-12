@@ -25,29 +25,25 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Interface and input
 
-- **open — build and starport icons act on the press.** In the original
-  a left click on a sidebar icon acts on the release (`0x42c807`, after a
-  drag test) with strict bounds (`501 < x < 623`, `184 < y < 372`); the
-  upgrade page does so (`interface_upgrade_slot_at`), the build and
-  starport pages still use `interface_icon_at` on the press.
-- **open — every right click ends the cursor mode and a drag first.**
-  `0x42c08d` clears the cursor mode and the drag before the page's own
-  right-click path; the upgrade page follows it, the build page's path
-  (`0x42e1e1..`) and the starport page's (`0x42c0aa..`) are still the
-  port's "cursor mode, else clear the selection".
-- **open — "READY" and "HOLD" on the build page.** `0x40e989` and
-  `0x40e9e1` draw `GetTextString("Hold")` / `("Ready")`, which the
-  shipped text.uib gives as "HOLD" and "READY"; the build page draws the
-  keys themselves in mixed case (FONT.BIN maps lower case to its own
-  glyphs). The upgrade page draws the text.
-- **open — the starport page's two buttons.** ORDER (`0x42c528`) goes
-  back to the build page and orders (with S_PORTORDER) only when units
-  are picked; CANCEL (`0x42c5b6`) says S_CANCELLED only when units are
-  picked. The port's ORDER stays on the page and CANCEL always speaks.
-- **awaiting decision — the upgrade page's blink counter restarts with
-  each mission (port only).** `0x50b7cc` is a global that keeps its
-  phase across missions; the port keeps it in the interface, which each
-  mission starts afresh.
+- **awaiting decision — the build and upgrade pages' blink counters
+  restart with each mission (port only).** `0x50b7c8` (the build page's
+  "HOLD" / "READY" and ready frame) and `0x50b7cc` (the upgrade page's
+  "HOLD") are globals that keep their phase across missions; the port
+  keeps them in the interface, which each mission starts afresh.
+- **kept as original (original defect), awaiting decision — a right click
+  on a scroll button can leave one icon in the column.** The build page's
+  right click pages a column by four (`0x42e323 .. 0x42e477`); down with
+  fewer than four icons left below sets the first shown icon to the
+  column's last one (`n - 1`, `0x42e36c` / `0x42e422`) instead of `n - 4`,
+  so that icon stands alone at the top. The port does the same
+  (`src/interface/interface.c`, `scroll_by_column`).
+- **awaiting decision — a click on an empty starport slot (original
+  defect, not reproduced: memory outside the side).** An empty offer slot
+  holds -1 (`0x4576e1`); the left release (`0x42c99a`) and the right
+  click (`0x42c143`) send it with order 41 / 42, whose handlers
+  (`0x43ea3e`, `0x43eb12`) take it as 0xffff and read the stock, counts
+  and prices far past the side (order 42, when the count it reads is not
+  0, also writes there). The port sends nothing for an empty slot.
 
 - **open — the cursor and click hit test.** The cursor routine and the
   map clicks follow `0x42b3ae..0x42bc13` and `0x42d120..0x42d8fb` branch
@@ -81,21 +77,6 @@ or a port-only behaviour; the owner decides whether it stays),
 - **deferred — message lines under the chat pages.** The lines start 20
   pixels lower while `PAGE_INGAME` or `GAMEMESSAGE` is open
   (`0x40ce8d`); only network chat opens them.
-- **open — the other sidebar buttons act on release.** The original acts
-  on every sidebar button when the left button goes down (the
-  `0x7941b4` chain `0x42c19d..0x42c742`); the button shows its down
-  picture (state 2 of `0x50ee4c`, set by `0x42af20`) until the left or
-  right button comes up (`0x42c7f0`, `0x42c180`), and `0x42af20` hits a
-  button only on a non-zero pixel of its picture. The port does this for
-  the map toggle only; the other buttons still act on a release over the
-  button, hit their whole rectangle, and Repair / Sell stay drawn down
-  while their mode is on, which the original never does.
-- **open — radar clicks.** With units selected the original orders them
-  to the radar cell when the left button comes up over the radar
-  (`0x42cb6b..0x42cc35`, `0x440df0`); with none it moves the view while
-  the left button is held over the radar (`0x42bf18..0x42c06f`). The port
-  does either once, on the press. Both are refused while the score panel
-  of the map toggle is shown, as in the original.
 - **open — unmodelled variables of the saved interface block.** A saved
   game keeps the interface block `0x50efa0..0x50eff3` (`0x42977c`, read
   back at `0x429bab`); the port saves its counterpart of every variable it
@@ -321,12 +302,6 @@ or a port-only behaviour; the owner decides whether it stays),
   (`0x4567b2`) divide by zero in the original. The port answers false,
   keeps the plain price, uses rate / period 1 and moves no spice. No
   shipped value reaches them.
-- **open — LOWMONEY intervals.** ProductionTick's LOWMONEY uses a voice
-  interval of 2000 ticks (`0x42ecc1`); the refused starport pick
-  (`0x43eab9`), the upgrade pick (`0x43ee19`), the building pick
-  (`0x43da97`) and the unit pick (`0x43d08b`) queue it as
-  `0x458760(id, 1, 0, 0)`, without an interval. The starport and upgrade
-  picks do so in the port; its building and unit picks still use 2000.
 - **open — the rest of the production audit.** Held unit slot keeps the
   factory animating and a complete held unit spawns (`0x42e820`,
   `0x42eef6`); a unit slot is cleared even when ModelAddUnit fails

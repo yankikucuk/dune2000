@@ -116,11 +116,16 @@ static UiResource *make_ui(void)
         {502, 374, 28, 24}, {531, 373, 28, 24}, {566, 374, 28, 24}, {595, 373, 28, 24}, {493, 138, 32, 32},
         {518, 138, 32, 32}, {549, 141, 24, 24}, {573, 138, 32, 32}, {599, 138, 32, 32}, {499, 167, 62, 16},
         {563, 167, 62, 16}, {0, 0, 62, 20}, {499, 167, 62, 16}, {563, 167, 62, 16}, {501, 374, 122, 26}};
+    /* every picture byte solid, so a button is hit over its whole rectangle
+       (0x42af20 tests the state-1 picture's byte under the point) */
+    static uint8_t solid[122 * 26];
+    memset(solid, 1, sizeof solid);
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
         ui->buttons[b].x = positions[b][0];
         ui->buttons[b].y = positions[b][1];
-        ui->buttons[b].up.width = positions[b][2];
-        ui->buttons[b].up.height = positions[b][3];
+        ui->buttons[b].up = (ResourceImage){positions[b][2], positions[b][3], 0, 0, 8, solid, NULL};
+        ui->buttons[b].down = ui->buttons[b].up;
+        ui->buttons[b].hidden = ui->buttons[b].up;
     }
     return ui;
 }
@@ -394,6 +399,18 @@ static void test_drawing(void)
     side->buildings_of_type[TYPE_BARRACKS] = 0;
     hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
     EXPECT(slot_pixel(buffer, 1) == BLANK_VALUE);
+    /* 0x40f4b0: a button shows the picture of its state, the held-down one
+       only in state 2; Repair looks up while its mode is on */
+    static uint8_t held_picture[32 * 32];
+    memset(held_picture, 7, sizeof held_picture);
+    ui->buttons[UI_BUTTON_REPAIR].down.pixels = held_picture;
+    int repair_at = (ui->buttons[UI_BUTTON_REPAIR].y + 4) * SCREEN_WIDTH + ui->buttons[UI_BUTTON_REPAIR].x + 4;
+    interface->cursor_mode = CURSOR_MODE_REPAIR;
+    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    EXPECT(buffer->pixels[repair_at] == 1);
+    interface->button_state[UI_BUTTON_REPAIR] = 2;
+    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    EXPECT(buffer->pixels[repair_at] == 7);
     free(radar_picture);
     free(buffer);
     free(assets);

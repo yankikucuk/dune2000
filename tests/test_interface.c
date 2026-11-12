@@ -104,11 +104,16 @@ static UiResource *make_ui(void)
         {502, 374, 28, 24}, {531, 373, 28, 24}, {566, 374, 28, 24}, {595, 373, 28, 24}, {493, 138, 32, 32},
         {518, 138, 32, 32}, {549, 141, 24, 24}, {573, 138, 32, 32}, {599, 138, 32, 32}, {499, 167, 62, 16},
         {563, 167, 62, 16}, {0, 0, 62, 20}, {499, 167, 62, 16}, {563, 167, 62, 16}, {501, 374, 122, 26}};
+    /* every picture byte solid, so a button is hit over its whole rectangle
+       (0x42af20 tests the state-1 picture's byte under the point) */
+    static uint8_t solid[122 * 26];
+    memset(solid, 1, sizeof solid);
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
         ui->buttons[b].x = positions[b][0];
         ui->buttons[b].y = positions[b][1];
-        ui->buttons[b].up.width = positions[b][2];
-        ui->buttons[b].up.height = positions[b][3];
+        ui->buttons[b].up = (ResourceImage){positions[b][2], positions[b][3], 0, 0, 8, solid, NULL};
+        ui->buttons[b].down = ui->buttons[b].up;
+        ui->buttons[b].hidden = ui->buttons[b].up;
     }
     return ui;
 }
@@ -239,24 +244,31 @@ static void test_sidebar(void)
     building_spawn(world, 0, YARD, 2, 2, true, false, true);
     Interface *interface = calloc(1, sizeof *interface);
     interface_init(interface, world, 0);
-    EXPECT(interface_button_at(interface, ui, 500, 150) == UI_BUTTON_REPAIR);
+    EXPECT(interface_button_hit(interface, ui, UI_BUTTON_REPAIR, 500, 150));
+    EXPECT(!interface_button_hit(interface, ui, UI_BUTTON_SELL, 500, 150));
     /* no upgrade possible and no starport: neither tab shows (0x431313) */
-    EXPECT(interface_button_at(interface, ui, 510, 170) == -1);
+    EXPECT(!interface_button_hit(interface, ui, UI_BUTTON_PAGE_BUILD, 510, 170));
     interface->button_state[UI_BUTTON_PAGE_BUILD] = 1;
-    EXPECT(interface_button_at(interface, ui, 510, 170) == UI_BUTTON_PAGE_BUILD);
+    EXPECT(interface_button_hit(interface, ui, UI_BUTTON_PAGE_BUILD, 510, 170));
     interface->button_state[UI_BUTTON_PAGE_BUILD] = 0;
-    EXPECT(interface_button_at(interface, ui, 300, 300) == -1);
-    int column, row;
-    EXPECT(interface_icon_at(BUILDING_COLUMN_X + 5, ICON_COLUMN_Y + 50, &column, &row) && column == 0 && row == 1);
-    EXPECT(!interface_icon_at(100, 100, &column, &row));
+    /* the icon area is strict: 501 < x < 623, 184 < y < 372 (0x42c8a2) */
+    EXPECT(interface_in_icon_area(BUILDING_COLUMN_X + 1, ICON_COLUMN_Y + 1) && interface_in_icon_area(622, 371));
+    EXPECT(!interface_in_icon_area(BUILDING_COLUMN_X, 200) && !interface_in_icon_area(560, ICON_COLUMN_Y)
+           && !interface_in_icon_area(623, 200) && !interface_in_icon_area(560, 372));
     int types[TYPE_COUNT];
     EXPECT(interface_buildable_buildings(world, 0, types, TYPE_COUNT) == 2 && types[0] == 0 && types[1] == 3);
-    /* clicking the windtrap icon queues a build pick; the record fills after the latency */
+    /* the windtrap icon: nothing on the press, a build pick on the release;
+       the record fills after the latency */
     InputState input = {0};
     input.mouse_x = BUILDING_COLUMN_X + 10;
     input.mouse_y = ICON_COLUMN_Y + ICON_PITCH + 10;
     input.left_pressed = true;
     interface_update(interface, world, &input, ui);
+    EXPECT(world->orders.count == 0);
+    input.left_pressed = false;
+    input.left_released = true;
+    interface_update(interface, world, &input, ui);
+    input.left_released = false;
     EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_BUILD_PICK && world->orders.orders[0].list[0] == 3);
     run(world, ORDER_LATENCY_SINGLE + 1);
     EXPECT(world->sides[0].building_build.type == 3);
@@ -304,11 +316,15 @@ static void test_sidebar(void)
     input.mouse_y = ui->buttons[UI_BUTTON_SCROLL_BUILDINGS_DOWN].y + 2;
     input.left_pressed = true;
     interface_update(interface, world, &input, ui);
+    /* it scrolls on the press (0x42c391) and shows held down until the release */
+    EXPECT(interface->building_scroll == 1 && interface->building_scroll_drawn == 0);    /* drawn half-way this frame (0x40e6e2) */
+    EXPECT(interface->ui_sample_count == 1 && strcmp(interface->ui_samples[0], "S_ICONSCROLL") == 0);
+    EXPECT(interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 2);
     input.left_pressed = false;
     input.left_released = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->building_scroll == 1 && interface->building_scroll_drawn == 0);    /* drawn half-way this frame (0x40e6e2) */
-    EXPECT(interface->ui_sample_count == 1 && strcmp(interface->ui_samples[0], "S_ICONSCROLL") == 0);
+    EXPECT(interface->building_scroll == 1 && interface->ui_sample_count == 0);
+    EXPECT(interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 1);
     input.left_released = false;
     /* placement: adjacent to the yard only */
     EXPECT(interface_placement_valid(world, 0, WINDTRAP, 4, 2));
@@ -423,11 +439,11 @@ static void test_tooltips(void)
     EXPECT(tooltip.visible && strcmp(tooltip.text, "Repair") == 0);
     EXPECT(tooltip.name_box.right == ui->buttons[UI_BUTTON_REPAIR].x && tooltip.name_box.top == 160);
     /* none while the button is held down (0x42af20 needs the up state) */
-    interface->pressed_button = UI_BUTTON_REPAIR;
+    interface->button_state[UI_BUTTON_REPAIR] = 2;
     interface->hover_x = 501;
     for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
     EXPECT(!tooltip.visible);
-    interface->pressed_button = -1;
+    interface->button_state[UI_BUTTON_REPAIR] = 1;
     free(interface);
     free(ui);
     free(world);
@@ -542,7 +558,7 @@ static void test_ground_cursor(void)
 
 /* The MapToggle button (0x42c26a): outside the campaign the left button
    going down on it flips the score panel at once and shows the button down
-   until a mouse button comes up (0x42c7f0, 0x42c180); in the campaign it
+   until the left button comes up (0x42c7f0); in the campaign it
    neither flips nor looks pressed. The score panel takes no radar clicks
    (0x42bf32, 0x42cb6b). */
 static void test_map_toggle(void)
@@ -562,7 +578,7 @@ static void test_map_toggle(void)
     /* campaign: nothing happens */
     input.left_pressed = input.left_held = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(!interface->map_toggle && interface->pressed_button == -1);
+    EXPECT(!interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 1);
     input.left_pressed = input.left_held = false;
     input.left_released = true;
     interface_update(interface, world, &input, ui);
@@ -573,33 +589,35 @@ static void test_map_toggle(void)
     input.left_released = false;
     input.left_pressed = input.left_held = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->map_toggle && interface->pressed_button == UI_BUTTON_MAP);
+    EXPECT(interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 2);
     input.left_pressed = false;
     interface_update(interface, world, &input, ui);    /* held: still down */
-    EXPECT(interface->map_toggle && interface->pressed_button == UI_BUTTON_MAP);
+    EXPECT(interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 2);
     input.mouse_x = 300;                               /* released away from it: up again, no second flip */
     input.left_held = false;
     input.left_released = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->map_toggle && interface->pressed_button == -1);
+    EXPECT(interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 1);
 
-    /* a right button coming up also shows it up again */
+    /* the right button coming up shows only the four scroll buttons up
+       again (0x42c180 stops at button 3): the toggle stays down until the
+       left button comes up */
     input.mouse_x = ui->buttons[UI_BUTTON_MAP].x + 5;
     input.left_released = false;
     input.left_pressed = input.left_held = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(!interface->map_toggle && interface->pressed_button == UI_BUTTON_MAP);
+    EXPECT(!interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 2);
     input.left_pressed = false;
     input.right_released = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->pressed_button == -1);
+    EXPECT(interface->button_state[UI_BUTTON_MAP] == 2);
     input.right_released = false;
     input.left_held = false;
     input.left_released = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(!interface->map_toggle);
+    EXPECT(!interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 1);
 
-    /* the radar click centres the view on the map, not on the score panel */
+    /* the held button moves the view on the map, not on the score panel */
     int offset = (RADAR_SIZE - world->map.width) / 2;
     input.mouse_x = RADAR_X + offset + 10;
     input.mouse_y = RADAR_Y + offset + 10;

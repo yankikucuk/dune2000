@@ -99,15 +99,18 @@ typedef struct Interface {
     int cursor_id;
     int cursor_frame;
     int frame;
-    int pressed_button;                     /* sidebar button held down, -1 none */
     bool map_toggle;                        /* 0x50efac: the radar area shows the score panel (MapToggle, outside the campaign) */
     int radar_fade_next;                    /* 0x50efec: next fade step of the house emblem while the radar is off (0..65) */
     int radar_fade_step;                    /* step drawn this frame, 0..64; -1 none (the emblem stays as it is) */
-    /* per sidebar button 0 hidden, 1 shown (0x50ee4c + 0x18 * button): set by
-       the page changes and the tab update, not derived from the page, so the
-       STARPORT tab stays on the upgrade page and the UPGRADE tab on the
-       starport page when they were shown on the build page */
+    /* per sidebar button 0 hidden, 1 shown, 2 shown held down (0x50ee4c +
+       0x18 * button): 0 and 1 are set by the page changes and the tab
+       update, not derived from the page, so the STARPORT tab stays on the
+       upgrade page and the UPGRADE tab on the starport page when they were
+       shown on the build page; 2 is set by a press on the button (0x42af20)
+       and goes back to 1 when the left button comes up (all buttons,
+       0x42c7f0) or the right one (the four scroll buttons, 0x42c180) */
     uint8_t button_state[UI_BUTTON_COUNT];
+    int build_blink;                        /* 0x50b7c8: the build page's 0..40 counter for "HOLD" / "READY" and the ready frame */
     int upgrade_blink;                      /* 0x50b7cc: the upgrade page's own 0..40 counter for "HOLD" */
     bool group_key_latched[CONTROL_GROUPS]; /* 0x50f120: the digit was acted on and is still held */
     int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];
@@ -170,15 +173,21 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
 /* Whether a sidebar button is shown (its state byte is not 0). */
 bool interface_button_visible(const Interface *interface, int button);
 
-/* The sidebar button under a screen point for the current page, or -1. */
-int interface_button_at(const Interface *interface, const UiResource *ui, int x, int y);
+/* ButtonHit (0x42af20) without its `set` argument: the button is in its
+   up state (1, so neither hidden nor held down), the point lies inside the
+   size of its state-0 picture and the byte of its state-1 picture under
+   the point is not 0, rows taken at that picture's width. */
+bool interface_button_hit(const Interface *interface, const UiResource *ui, int button, int x, int y);
 
-/* The upgrade page's slot (0..7) under a screen point as its click tests
-   take it (0x42c8a2, 0x42e126), or -1. */
+/* The icon area as the left release tests it (0x42c8a2): strictly inside
+   501 < x < 623 and 184 < y < 372, the gap between the columns included. */
+bool interface_in_icon_area(int x, int y);
+
+/* The slot (0..7) of the upgrade and starport pages under a screen point
+   as their click tests take it (0x42c8a2 .. 0x42c911, 0x42c97d,
+   0x42c0aa, 0x42e126): inside the icon area, two to a row, the right one
+   from x 562 on; -1 outside. */
 int interface_upgrade_slot_at(int x, int y);
-
-/* The icon slot under a screen point: column 0 buildings, 1 units; row 0..3; false when none. */
-bool interface_icon_at(int x, int y, int *column, int *row);
 
 /* The cursor over a cell that holds no unit and no building while own
    units are selected (0x42b72e..0x42b78f, spec 11): Ctrl with an armed unit
