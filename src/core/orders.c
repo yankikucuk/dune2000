@@ -183,6 +183,143 @@ static GameObject *building_of(World *world, int side, uint16_t index)
     return object->kind == OBJECT_BUILDING ? object : NULL;
 }
 
+/* Special ids of the palace items (Templates.bin block 24, read from
+   0x6cec18 + id): the order handler and its launchers take the template
+   from these, not from the queue slot. */
+#define SPECIAL_ID_ORNITHOPTER 18    /* 0x6cec2a, 0x4869f6 */
+#define SPECIAL_ID_DEATH_HAND 19     /* 0x6cec2b, 0x486aeb */
+#define SPECIAL_ID_SABOTEUR 20       /* 0x6cec2c, 0x440613 */
+#define SPECIAL_ID_FREMEN 21         /* 0x6cec2d, 0x440680 */
+
+/* Order 48 first empties every unit queue slot whose template has the
+   ordered special kind (+0x2d): type -1 and byte +0x11 (`launched`) 0,
+   the other fields stay. There is no readiness test; the senders (the
+   sidebar and the opponent's ItemReady 0x409210) only send the order for a
+   finished item (spec 7.2.2, 0x4404c2 .. 0x4404f6). */
+static void clear_special_weapon_slots(World *world, Side *side, int kind)
+{
+    const Templates *templates = &world->data->templates;
+    for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
+        ProductionRecord *record = &side->unit_queue[q];
+        if (record->type < 0 || templates->units[record->type].special_kind != kind) continue;
+        record->type = -1;
+        record->launched = 0;
+    }
+}
+
+static int special_template(const World *world, int special_id)
+{
+    return world->data->templates.special_ids[special_id];
+}
+
+/* Death Hand launch: order handler 0x44049a (kind 10) and 0x486ae0. */
+static void launch_death_hand(World *world, Side *side, const Order *order)
+{
+    int template_index = special_template(world, SPECIAL_ID_DEATH_HAND);
+    uint16_t palace = NO_OBJECT;
+    for (int k = BUILDING_KIND_PALACE_A; k <= BUILDING_KIND_PALACE_C && palace == NO_OBJECT; k++) {
+        int primary = building_primary_slot(k);
+        if (primary >= 0) palace = side->primary[primary];
+    }
+    int x = order->building_x, y = order->building_y;
+    int accuracy = world->data->vars.death_hand_accuracy;
+    if (accuracy > 0) {
+        x += rng_next(&world->rng) % (2 * accuracy) - accuracy;
+        y += rng_next(&world->rng) % (2 * accuracy) - accuracy;
+    }
+    /* 0x486ae0: from the palace's tile (x >> 21, y >> 21) with the
+       template's pixel offset (+0x62, +0x63); the palace plays its
+       launch animation (flag 0x20) */
+    int sx = x, sy = y, offset_x = 0, offset_y = 0;
+    if (palace != NO_OBJECT) {
+        Building *building = &side_object(side, palace)->as.building;
+        const BuildingTemplate *palace_template = &world->data->templates.buildings[building->template_index];
+        sx = building->x >> 21;
+        sy = building->y >> 21;
+        if (sx >= world->map.width) sx = world->map.width - 1;
+        if (sy >= world->map.height) sy = world->map.height - 1;
+        offset_x = palace_template->exit2_x;
+        offset_y = palace_template->exit2_y;
+        building->flags |= BUILDING_ONE_SHOT_ACTIVITY;
+    }
+    world_announce_everyone(world, MESSAGE_DEATH_LAUNCHED);
+    uint16_t missile = unit_spawn(world, order->side, template_index, sx, sy, sx, sy, offset_x, offset_y);
+    if (missile != NO_OBJECT) {
+        Unit *unit = &side_object(side, missile)->as.unit;
+        unit->destination_x = (uint8_t)(x < 0 ? 0 : x >= world->map.width ? world->map.width - 1 : x);
+        unit->destination_y = (uint8_t)(y < 0 ? 0 : y >= world->map.height ? world->map.height - 1 : y);
+        unit->flags &= ~(uint32_t)UNIT_TURRET_LOCKED;
+        unit->flags |= UNIT_NOT_DRAWN;    /* hidden for 20 ticks (0x486be4) */
+        unit->cargo = 20;
+        unit->state = UNIT_STATE_TRAVEL;
+    }
+}
+
+/* Air strike: order handler 0x44049a (kind 9), 0x455e30 and 0x4869f0. */
+static void launch_ornithopters(World *world, Side *side, const Order *order)
+{
+    int template_index = special_template(world, SPECIAL_ID_ORNITHOPTER);
+    for (int i = 0; i < 3; i++) {
+        int ex = order->building_x, ey = order->building_y;
+        int facing = delivery_map_edge(world, &ex, &ey, i * 3);    /* 3 tiles apart (0x486a62) */
+        uint16_t bird = unit_spawn(world, order->side, template_index, ex, ey, ex, ey, 0, 0);
+        if (bird == NO_OBJECT) continue;
+        Unit *unit = &side_object(side, bird)->as.unit;
+        unit->x = ex << 21;
+        unit->y = ey << 21;
+        unit->facing = unit->turret_facing = (uint8_t)facing;
+        unit->destination_x = order->building_x;
+        unit->destination_y = order->building_y;
+        unit->cargo = 12;
+        unit->flags |= UNIT_STRIKE | UNIT_DELIVERY_FLIGHT;
+        unit_set_state(world, side_object(side, bird), UNIT_STATE_TRAVEL);
+    }
+}
+
+/* Saboteur call (kind 4, 0x4405f5 .. 0x44065d): one saboteur at the exit
+   of the factory 0x42ab00 finds with its spawn flag set. */
+static void call_saboteur(World *world, Side *side)
+{
+    int template_index = special_template(world, SPECIAL_ID_SABOTEUR);
+    if (template_index >= world->data->templates.unit_count) return;
+    FactoryExit exit;
+    if (production_find_factory(world, side, template_index, true, &exit) == NO_OBJECT) return;
+    unit_spawn(world, side->index, template_index, exit.exit_x, exit.exit_y, exit.waypoint_x, exit.waypoint_y, 0, 0);
+}
+
+/* Fremen call (kind 12, 0x44065e .. 0x4406e4): the palace is searched once
+   (0x42ab00 with its spawn flag set) and NumberOfFremen (VARS.BIN 0x3c,
+   global 0x6b13b4; 0 adds none) Fremen are then added on that one exit
+   tile, all walking to the same waypoint. ModelAddUnit gives each one the
+   next free infantry sub-slot of the tile, so they stand apart. When no
+   palace serves, the charge is lost: the slot is already empty. */
+static void call_fremen(World *world, Side *side)
+{
+    int template_index = special_template(world, SPECIAL_ID_FREMEN);
+    if (template_index >= world->data->templates.unit_count) return;
+    FactoryExit exit;
+    if (production_find_factory(world, side, template_index, true, &exit) == NO_OBJECT) return;
+    for (int i = 0; i < world->data->vars.number_of_fremen; i++) {
+        unit_spawn(world, side->index, template_index, exit.exit_x, exit.exit_y, exit.waypoint_x, exit.waypoint_y,
+                   0, 0);
+    }
+}
+
+/* Order 48, a palace item (spec 7.2.2, 0x44049a): empties the item's queue
+   slots, then launches by kind; other kinds do nothing. */
+static void execute_special_weapon(World *world, Side *side, const Order *order)
+{
+    int kind = order->list[0];
+    clear_special_weapon_slots(world, side, kind);
+    switch (kind) {
+    case KIND_DEATH_HAND: launch_death_hand(world, side, order); break;
+    case KIND_ORNITHOPTER: launch_ornithopters(world, side, order); break;
+    case KIND_SABOTEUR: call_saboteur(world, side); break;
+    case KIND_FREMEN: call_fremen(world, side); break;
+    default: break;
+    }
+}
+
 void order_execute(World *world, const Order *order)
 {
     if (order->side >= SIDE_COUNT) return;    /* "Invalid side" */
@@ -270,83 +407,7 @@ void order_execute(World *world, const Order *order)
     case ORDER_STARPORT_CANCEL: production_starport_cancel(world, side); break;
     case ORDER_UPGRADE_PICK: production_pick_upgrade(world, side, order->list[0]); break;
     case ORDER_UPGRADE_CANCEL: production_cancel_upgrade(world, side, order->list[0]); break;
-    case ORDER_SPECIAL_WEAPON: {
-        int kind = order->list[0];
-        const Templates *templates = &world->data->templates;
-        int slot = -1;
-        for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
-            int type = side->unit_queue[q].type;
-            if (type >= 0 && templates->units[type].special_kind == kind && side->unit_queue[q].progress >= PROGRESS_COMPLETE) slot = q;
-        }
-        if (slot < 0) break;
-        int template_index = side->unit_queue[slot].type;
-        memset(&side->unit_queue[slot], 0, sizeof side->unit_queue[slot]);
-        side->unit_queue[slot].type = -1;
-        if (kind == KIND_DEATH_HAND) {
-            uint16_t palace = NO_OBJECT;
-            for (int k = BUILDING_KIND_PALACE_A; k <= BUILDING_KIND_PALACE_C && palace == NO_OBJECT; k++) {
-                int primary = building_primary_slot(k);
-                if (primary >= 0) palace = side->primary[primary];
-            }
-            int x = order->building_x, y = order->building_y;
-            int accuracy = world->data->vars.death_hand_accuracy;
-            if (accuracy > 0) {
-                x += rng_next(&world->rng) % (2 * accuracy) - accuracy;
-                y += rng_next(&world->rng) % (2 * accuracy) - accuracy;
-            }
-            /* 0x486ae0: from the palace's tile (x >> 21, y >> 21) with the
-               template's pixel offset (+0x62, +0x63); the palace plays its
-               launch animation (flag 0x20) */
-            int sx = x, sy = y, offset_x = 0, offset_y = 0;
-            if (palace != NO_OBJECT) {
-                Building *building = &side_object(side, palace)->as.building;
-                const BuildingTemplate *palace_template = &world->data->templates.buildings[building->template_index];
-                sx = building->x >> 21;
-                sy = building->y >> 21;
-                if (sx >= world->map.width) sx = world->map.width - 1;
-                if (sy >= world->map.height) sy = world->map.height - 1;
-                offset_x = palace_template->exit2_x;
-                offset_y = palace_template->exit2_y;
-                building->flags |= BUILDING_ONE_SHOT_ACTIVITY;
-            }
-            world_announce_everyone(world, MESSAGE_DEATH_LAUNCHED);
-            uint16_t missile = unit_spawn(world, order->side, template_index, sx, sy, sx, sy, offset_x, offset_y);
-            if (missile != NO_OBJECT) {
-                Unit *unit = &side_object(side, missile)->as.unit;
-                unit->destination_x = (uint8_t)(x < 0 ? 0 : x >= world->map.width ? world->map.width - 1 : x);
-                unit->destination_y = (uint8_t)(y < 0 ? 0 : y >= world->map.height ? world->map.height - 1 : y);
-                unit->flags &= ~(uint32_t)UNIT_TURRET_LOCKED;
-                unit->flags |= UNIT_NOT_DRAWN;    /* hidden for 20 ticks (0x486be4) */
-                unit->cargo = 20;
-                unit->state = UNIT_STATE_TRAVEL;
-            }
-        } else if (kind == KIND_ORNITHOPTER) {
-            for (int i = 0; i < 3; i++) {
-                int ex = order->building_x, ey = order->building_y;
-                int facing = delivery_map_edge(world, &ex, &ey, i * 3);    /* 3 tiles apart (0x486a62) */
-                uint16_t bird = unit_spawn(world, order->side, template_index, ex, ey, ex, ey, 0, 0);
-                if (bird == NO_OBJECT) continue;
-                Unit *unit = &side_object(side, bird)->as.unit;
-                unit->x = ex << 21;
-                unit->y = ey << 21;
-                unit->facing = unit->turret_facing = (uint8_t)facing;
-                unit->destination_x = order->building_x;
-                unit->destination_y = order->building_y;
-                unit->cargo = 12;
-                unit->flags |= UNIT_STRIKE | UNIT_DELIVERY_FLIGHT;
-                unit_set_state(world, side_object(side, bird), UNIT_STATE_TRAVEL);
-            }
-        } else {
-            uint16_t unit;
-            production_factory_for(world, side, template_index, true, &unit);
-            if (unit != NO_OBJECT && kind == KIND_FREMEN) {
-                for (int i = 1; i < world->data->vars.number_of_fremen; i++) {
-                    production_factory_for(world, side, template_index, true, &unit);
-                }
-            }
-        }
-        break;
-    }
+    case ORDER_SPECIAL_WEAPON: execute_special_weapon(world, side, order); break;
     case ORDER_PLAYER_LEFT:
         side->active = false;
         break;

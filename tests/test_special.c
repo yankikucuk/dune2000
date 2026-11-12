@@ -1,5 +1,6 @@
 /* Special units: carryall lifts, the sandworm, thumper, Devastator, Deviator,
-   the repair pad and the Death Hand (spec 7.1.1, 7.1.2, 7.2.2). */
+   the repair pad, the Death Hand and the Fremen call (spec 7.1.1, 7.1.2,
+   7.2.2). */
 #include "core/building.h"
 #include "core/combat.h"
 #include "core/credits.h"
@@ -13,7 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { TANK = 0, HARVESTER = 1, CARRYALL = 2, WORM = 3, DEVASTATOR = 4, THUMPER = 5, DEVIATOR = 6, MISSILE = 7, ENGINEER = 8, SABOTEUR = 9 };
+enum { TANK = 0, HARVESTER = 1, CARRYALL = 2, WORM = 3, DEVASTATOR = 4, THUMPER = 5, DEVIATOR = 6, MISSILE = 7, ENGINEER = 8, SABOTEUR = 9,
+       FREMEN = 10 };
 enum { REFINERY = 0, PAD = 1, PALACE = 2 };
 enum { GUN = 0, DEV_BULLET = 1, DEVIATOR_BULLET = 2, WARHEAD_BULLET = 3 };
 
@@ -21,8 +23,8 @@ static GameData *make_data(void)
 {
     GameData *data = calloc(1, sizeof *data);
     Templates *t = &data->templates;
-    t->unit_count = 10;
-    for (int i = 0; i < 10; i++) {
+    t->unit_count = 11;
+    for (int i = 0; i < 11; i++) {
         UnitTemplate *u = &t->units[i];
         u->house_mask = 0xff;
         u->type_id = (uint8_t)i;
@@ -58,6 +60,10 @@ static GameData *make_data(void)
     t->units[ENGINEER].infantry = 1;
     t->units[SABOTEUR].special_kind = KIND_SABOTEUR;
     t->units[SABOTEUR].infantry = 1;
+    t->units[FREMEN].special_kind = KIND_FREMEN;
+    t->units[FREMEN].infantry = 1;
+    t->units[FREMEN].factory_type = PALACE;           /* the palace's type id */
+    t->units[FREMEN].factory_house_mask = 0xff;
     t->bullet_count = 4;
     for (int b = 0; b < 4; b++) {
         t->bullets[b].speed = 8 << 16;
@@ -86,8 +92,11 @@ static GameData *make_data(void)
     t->buildings[PAD].footprint = 0x0777; t->buildings[PAD].solid_mask = 0x0777;
     t->buildings[PAD].exit_x = 1; t->buildings[PAD].exit_y = 1;
     t->buildings[PALACE].kind = BUILDING_KIND_PALACE_A;
+    t->buildings[PALACE].exit2_x = 0; t->buildings[PALACE].exit2_y = 4;
     for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
     t->special_ids[51] = DEV_BULLET;
+    t->special_ids[19] = MISSILE;    /* 0x6cec2b: order 48 launches this template (0x486aeb) */
+    t->special_ids[21] = FREMEN;     /* 0x6cec2d: the Fremen call adds this template (0x440680) */
     for (int w = 0; w < 30; w++) {
         for (int c = 0; c < 12; c++) data->armour.percent[w][c] = 100;
         data->armour.radius[w] = 48;
@@ -102,7 +111,7 @@ static GameData *make_data(void)
     data->vars.sandworm_shot_sleep = 2;
     data->vars.devastator_explode_delay = 5;
     data->vars.death_hand_accuracy = 0;
-    data->vars.number_of_fremen = 1;
+    data->vars.number_of_fremen = 2;    /* the shipped VARS.BIN byte 0x3c */
     data->vars.harvest_load_spice_delay = 2;
     data->vars.harvest_unload_delay = 1;
     data->vars.harvest_blob_value = 100;
@@ -352,6 +361,76 @@ static void test_death_hand(void)
     free(data);
 }
 
+/* Sends order 48 for the Fremen with a ready Fremen item in queue slot 0. */
+static void call_fremen(World *world, Side *side)
+{
+    side->unit_queue[0].type = FREMEN;
+    side->unit_queue[0].progress = PROGRESS_COMPLETE;
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = ORDER_SPECIAL_WEAPON;
+    order.side = (uint8_t)side->index;
+    order.count = 1;
+    order.list[0] = KIND_FREMEN;
+    order_execute(world, &order);
+}
+
+/* The Fremen call (order 48 kind 12, 0x44065e .. 0x4406e4): the palace is
+   found once and NumberOfFremen Fremen are added on its one exit tile,
+   each in its own infantry sub-slot, all walking to the waypoint. */
+static void test_fremen_call(int number_of_fremen)
+{
+    GameData *data = make_data();
+    data->vars.number_of_fremen = (uint8_t)number_of_fremen;
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t palace = building_spawn(world, 0, PALACE, 2, 2, true, false, true);
+    EXPECT(palace != NO_OBJECT);
+    const Building *building = &side_object(side, palace)->as.building;
+    int exit_x = building_tile_x(building) + 1, exit_y = building_tile_y(world, building) + 3;
+    int waypoint_x = building_tile_x(building), waypoint_y = building_tile_y(world, building) + 4;
+    call_fremen(world, side);
+    EXPECT(side->unit_queue[0].type == -1);
+    EXPECT(side->lists[OBJECT_UNIT].count == number_of_fremen);
+    unsigned slots_seen = 0;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Unit *unit = &side_object(side, i)->as.unit;
+        EXPECT(unit->template_index == FREMEN && unit->tile_x == exit_x && unit->tile_y == exit_y);
+        EXPECT(unit->destination_x == waypoint_x && unit->destination_y == waypoint_y);
+        EXPECT(unit->state == UNIT_STATE_MOVE_TO_TILE && (unit->flags & UNIT_CAN_CLOAK));
+        EXPECT(!(slots_seen & (1u << unit->slot_current)));    /* a distinct sub-slot each */
+        slots_seen |= 1u << unit->slot_current;
+    }
+    free(world);
+    free(data);
+}
+
+/* Order 48's slot handling (0x4404c2 .. 0x4404f6): every queue slot of the
+   kind is emptied, ready or not, and the call goes ahead regardless; with
+   the exit tile taken (0x42ab00 with its spawn flag) no Fremen come and
+   the charge is lost. */
+static void test_fremen_call_slots_and_blocked_exit(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t palace = building_spawn(world, 0, PALACE, 2, 2, true, false, true);
+    const Building *building = &side_object(side, palace)->as.building;
+    int exit_x = building_tile_x(building) + 1, exit_y = building_tile_y(world, building) + 3;
+    side->unit_queue[3].type = FREMEN;    /* a second, unfinished slot of the kind */
+    side->unit_queue[3].progress = 10;
+    side->unit_queue[3].launched = 1;
+    call_fremen(world, side);
+    EXPECT(side->unit_queue[0].type == -1 && side->unit_queue[3].type == -1 && side->unit_queue[3].launched == 0);
+    EXPECT(side->lists[OBJECT_UNIT].count == 2);
+    /* the two Fremen now stand on the exit tile, so the next call finds no exit */
+    EXPECT(map_cell(&world->map, exit_x, exit_y)->flags & 0x3e8u);
+    call_fremen(world, side);
+    EXPECT(side->unit_queue[0].type == -1 && side->lists[OBJECT_UNIT].count == 2);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_carryall_lift();
@@ -360,5 +439,9 @@ int main(void)
     test_devastator_deviator_repair();
     test_death_hand();
     test_engineer_and_saboteur();
+    test_fremen_call(2);
+    test_fremen_call(5);
+    test_fremen_call(0);
+    test_fremen_call_slots_and_blocked_exit();
     return 0;
 }

@@ -465,13 +465,12 @@ static bool factory_serves(World *world, Side *side, uint16_t index, const UnitT
     return map_contains(&world->map, *exit_x, *exit_y) && !(map_cell(&world->map, *exit_x, *exit_y)->flags & OCCUPANCY_MASK);
 }
 
-uint16_t production_factory_for(World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit)
+uint16_t production_find_factory(World *world, Side *side, int template_index, bool spawn, FactoryExit *exit)
 {
     const Templates *templates = templates_of(world);
     const UnitTemplate *template = &templates->units[template_index];
     int kind = factory_kind_of(world, template);
     uint16_t factory = NO_OBJECT;
-    if (out_unit) *out_unit = NO_OBJECT;
     switch (kind) {
     case BUILDING_KIND_HIGH_TECH:
     case BUILDING_KIND_ATREIDES_HIGH_TECH:
@@ -496,22 +495,35 @@ uint16_t production_factory_for(World *world, Side *side, int template_index, bo
        of 0x3e8; otherwise the side's buildings are searched in list order
        for one of the unit's factory type (+0x28) that passes the same tests
        (0x42ada8 .. 0x42aef7) */
-    int exit_x = 0, exit_y = 0, waypoint_x = 0, waypoint_y = 0;
-    uint16_t chosen = NO_OBJECT;
-    if (factory_serves(world, side, factory, template, spawn, &exit_x, &exit_y, &waypoint_x, &waypoint_y)) {
-        chosen = factory;
-    } else {
-        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && chosen == NO_OBJECT; i = side_object(side, i)->next) {
-            const Building *other = &side_object(side, i)->as.building;
-            if (templates->buildings[other->template_index].type_id != template->factory_type) continue;
-            if (factory_serves(world, side, i, template, spawn, &exit_x, &exit_y, &waypoint_x, &waypoint_y)) chosen = i;
+    FactoryExit found = {0, 0, 0, 0};
+    if (factory_serves(world, side, factory, template, spawn, &found.exit_x, &found.exit_y, &found.waypoint_x,
+                       &found.waypoint_y)) {
+        if (exit) *exit = found;
+        return factory;
+    }
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Building *other = &side_object(side, i)->as.building;
+        if (templates->buildings[other->template_index].type_id != template->factory_type) continue;
+        if (factory_serves(world, side, i, template, spawn, &found.exit_x, &found.exit_y, &found.waypoint_x,
+                           &found.waypoint_y)) {
+            if (exit) *exit = found;
+            return i;
         }
     }
+    return NO_OBJECT;
+}
+
+uint16_t production_factory_for(World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit)
+{
+    if (out_unit) *out_unit = NO_OBJECT;
+    FactoryExit exit;
+    uint16_t chosen = production_find_factory(world, side, template_index, spawn, &exit);
     if (!spawn) return chosen;
     /* every exit blocked: retried next tick; the caller still gets the
        factory that animates, for its busy flag */
-    if (chosen == NO_OBJECT) return production_factory_for(world, side, template_index, false, NULL);
-    uint16_t unit = unit_spawn(world, side->index, template_index, exit_x, exit_y, waypoint_x, waypoint_y, 0, 0);
+    if (chosen == NO_OBJECT) return production_find_factory(world, side, template_index, false, NULL);
+    uint16_t unit = unit_spawn(world, side->index, template_index, exit.exit_x, exit.exit_y, exit.waypoint_x,
+                               exit.waypoint_y, 0, 0);
     if (out_unit) *out_unit = unit;
     return chosen;
 }

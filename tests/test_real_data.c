@@ -29,6 +29,13 @@ int main(void)
     EXPECT(templates_find_building_type(t, "REFINERY") == 7);
     EXPECT(strcmp(data->armour.class_name[1], "WALL") == 0 && data->armour.warhead_count == 14);
     EXPECT(data->vars.harvest_blob_value == 100 && data->vars.starport_frigate_delay == 1500);
+    /* order 48 takes the palace items from special ids 0x6cec2a .. 0x6cec2d
+       and calls NumberOfFremen (VARS.BIN 0x3c) Fremen at once */
+    EXPECT(data->vars.number_of_fremen == 2);
+    EXPECT(t->special_ids[18] == 20 && t->units[20].special_kind == KIND_ORNITHOPTER);
+    EXPECT(t->special_ids[19] == 24 && t->units[24].special_kind == KIND_DEATH_HAND);
+    EXPECT(t->special_ids[20] == 23 && t->units[23].special_kind == KIND_SABOTEUR);
+    EXPECT(t->special_ids[21] == 21 && t->units[21].special_kind == KIND_FREMEN && t->units[21].infantry);
     EXPECT(data->sprites.count == 6267 && data->sprite_index.consumed == (int)data->sprites.count);
     EXPECT(data->cursors.count == 265);
     EXPECT(data->text.count == 1255 && data->samples.count == 327 && data->menus.count == 274);

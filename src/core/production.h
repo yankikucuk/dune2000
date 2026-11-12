@@ -85,8 +85,24 @@ bool production_starport_purchase(struct World *world, Side *side);
 void production_starport_cancel(struct World *world, Side *side);
 void production_starport_refund(struct World *world, Side *side);
 
+/* Where a unit leaves its factory: the exit tile it appears on and the
+   waypoint it then walks to (building template +0x60..+0x63 added to the
+   building's top left tile, spec 6.6). */
+typedef struct FactoryExit {
+    int exit_x, exit_y;
+    int waypoint_x, waypoint_y;
+} FactoryExit;
+
 /* 0x42ab00: the factory that builds a unit template (NO_OBJECT when none);
    with `spawn` the unit is created at the exit tile when it is free. */
 uint16_t production_factory_for(struct World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit);
+
+/* The factory search of 0x42ab00 alone, without creating a unit: returns
+   the serving factory (NO_OBJECT when none) and fills `exit` with its exit
+   tile and waypoint. With `spawn` a factory whose exit tile holds a unit
+   (cell flags 0x3e8) does not serve, as when the original is called with
+   its spawn flag set. Callers that add several units at one exit, like the
+   Fremen call (order 48, 0x44065e), search once and then add the units. */
+uint16_t production_find_factory(struct World *world, Side *side, int template_index, bool spawn, FactoryExit *exit);
 
 #endif
