@@ -26,7 +26,8 @@ enum UiButton {
 enum UiSingle {
     UI_SINGLE_POWER_BACK = 0, UI_SINGLE_POWER_RED = 1, UI_SINGLE_POWER_YELLOW = 2, UI_SINGLE_POWER_GREEN = 3,   /* 0x6cec70[0..3] */
     UI_SINGLE_BANNER_ACCOMPLISHED = 4, UI_SINGLE_BANNER_FAILED = 5,
-    UI_SINGLE_RADAR_FRAME_FIRST = 6     /* 6..9: one 128 x 128 frame per house (and the plain one) */
+    UI_SINGLE_RADAR_FRAME_FIRST = 6,    /* 6..8: the house emblems 0x6d18d8[0..2] */
+    UI_SINGLE_RADAR_PLAIN = 9           /* the plain radar frame 0x77b2a8 (0x44a1af) */
 };
 
 typedef struct UiButtonImages {

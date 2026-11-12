@@ -344,8 +344,38 @@ static void test_primary_and_viewing(void)
     free(data);
 }
 
+/* The radar area's counter 0x50efec: offline the emblem fades with steps
+   0 .. 64 and then stays; the score panel sets it to 1 on ticks with bit
+   4 clear (0x40d78d). */
+static void test_radar_fade_counter(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    static UiResource ui;
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    InputState input = {0};
+    input.mouse_x = 200;
+    input.mouse_y = 200;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->radar_fade_step == 1 && interface->radar_fade_next == 2);    /* starts at 1 (0x429bc2) */
+    for (int i = 0; i < 70; i++) interface_update(interface, world, &input, &ui);
+    EXPECT(interface->radar_fade_step == -1 && interface->radar_fade_next == 65);
+    interface->map_toggle = true;
+    world->ticks = 0x10;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->radar_fade_next == 65);
+    world->ticks = 0x20;
+    interface_update(interface, world, &input, &ui);
+    EXPECT(interface->radar_fade_next == 1);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_radar_fade_counter();
     test_primary_and_viewing();
     test_move_markers();
     test_message_lines();

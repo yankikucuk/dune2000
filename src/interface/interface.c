@@ -27,6 +27,7 @@ void interface_init(Interface *interface, const World *world, int local_side)
     interface->pressed_button = -1;
     interface->place_type = -1;
     interface->radar_fade_next = 1;    /* 0x429bc2 */
+    interface->radar_fade_step = -1;
     for (int i = 0; i < VIEW_BOOKMARKS; i++) {
         interface->bookmark_x[i] = 0;
         interface->bookmark_y[i] = 0;
@@ -1461,23 +1462,25 @@ static void update_tabs(Interface *interface, World *world)
     interface->upgrade_tab = upgrade;
 }
 
-/* The radar-off emblem (0x40d7a0): while the radar is off the house emblem
-   is blended over what the radar showed with weights 1/64 .. 64/64 on
-   consecutive frames (ColourFadeIn 0x40d200), then stays; an online radar
-   restarts the sequence at 1 (0x40d78d). */
+/* The fade counter 0x50efec of the radar area, as the frame hub drives it:
+   the score panel of the map toggle sets it to 1 whenever it redraws (on
+   ticks with bit 4 clear, 0x40d468 / 0x40d78d); an online radar clears
+   it (0x40d84b); the radar-off emblem (0x40d7a0) blends with weight
+   counter / 64 while the counter is at most 64 (ColourFadeIn 0x40d200)
+   and counts on, after which the emblem stays. */
 static void update_radar_fade(Interface *interface, const World *world)
 {
+    interface->radar_fade_step = -1;
+    if (interface->map_toggle) {
+        if (!(world->ticks & 0x10)) interface->radar_fade_next = 1;
+        return;
+    }
     if (radar_online(world, interface->local_side)) {
-        interface->radar_fade_next = 1;
-        interface->radar_fade_step = 0;
+        interface->radar_fade_next = 0;
         interface->radar_seen = true;
         return;
     }
-    if (interface->radar_fade_next <= 64) {
-        interface->radar_fade_step = interface->radar_fade_next++;
-    } else {
-        interface->radar_fade_step = 0;
-    }
+    if (interface->radar_fade_next <= 64) interface->radar_fade_step = interface->radar_fade_next++;
 }
 
 /* Edge scrolling (0x42bc1b..0x42be85). The mouse on the bottom or top row
