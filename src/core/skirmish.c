@@ -172,11 +172,13 @@ void skirmish_setup(World *world, const SkirmishOptions *options)
         place_side(world, p, chosen[p], options);
         place_worms(world, options->worms, &worms_seen);
     }
-    /* computer control: the practice record of side 0 drives every computer side;
-       the player's own record (marked active in _PRAC.MIS) stays off */
+    /* computer control (0x452c8e..0x452d4f): every record is switched off,
+       records 1..7 become copies of record 0 of _PRAC.MIS with their own
+       side byte, and the computer sides - the sides after the human ones -
+       are switched on; ActivateAI then runs for them in side order */
     for (int s = 0; s < SIDE_COUNT; s++) world->opponents[s].active = false;
+    for (int s = 1; s < SIDE_COUNT; s++) opponent_copy_record(&world->opponents[s], &world->opponents[0]);
     for (int p = 1; p < players; p++) {
-        memcpy(world->opponents[p].params, world->opponents[0].params, sizeof world->opponents[p].params);
         world->opponents[p].active = true;
         world_activate_opponent(world, p);
     }
