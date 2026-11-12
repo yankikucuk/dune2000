@@ -97,3 +97,7 @@ add_test(NAME route_finder COMMAND test_route_finder)
 add_executable(test_group_move test_group_move.c)
 target_link_libraries(test_group_move PRIVATE dune2000_core)
 add_test(NAME group_move COMMAND test_group_move)
+
+add_executable(test_transition test_transition.c)
+target_link_libraries(test_transition PRIVATE dune2000_core)
+add_test(NAME transition COMMAND test_transition)

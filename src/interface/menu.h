@@ -11,6 +11,7 @@
 #include "data/ui_image.h"
 #include "data/ui_script.h"
 #include "interface/hud.h"
+#include "interface/menu_transition.h"
 #include "platform/sdl_platform.h"
 #include "render/framebuffer.h"
 
@@ -205,6 +206,9 @@ typedef struct MenuSystem {
     int cursor_id;               /* the menus' mouse cursor (0x7941d0): 0 arrow, the globe's 2 */
     bool input_enabled;          /* 0x4e1c60: the menus take mouse input and show the cursor */
     int input_countdown;         /* 0x79006c: checks still refused after input came back */
+    MenuTransition transition;   /* the page transition (+0x114..+0x13c of CUIManager) */
+    uint16_t *screen_before;     /* the last frame shown, 5:5:5 (set by the application) */
+    bool screen_before_valid;
     bool pressed_outside;        /* byte 0x790068: the last press fell outside the top page */
     bool speech_playing;         /* 0x78e16c: a speech sample is queued or playing (set by the application) */
 } MenuSystem;
@@ -231,6 +235,10 @@ bool menu_is_open(const MenuSystem *menu, const char *name);
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms);
 /* Draw every page from the bottom up (0x424630). `over_game` pages leave the background alone. */
 void menu_draw(MenuSystem *menu, Framebuffer *buffer);
+
+/* Keep the frame just shown: a transition starts from it (0x45a8a0 copies
+   the screen). The application calls this after every presented frame. */
+void menu_remember_screen(MenuSystem *menu, const Framebuffer *buffer);
 
 /* The movie asked for by MENU_REQUEST_MOVIE ended or was skipped: the MOVIE
    widget's commands run (CMovie 0x475c70 then the page's navigation). */

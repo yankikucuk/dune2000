@@ -66,6 +66,7 @@ add_library(dune2000_core STATIC
   src/interface/menu.c
   src/interface/menu_commands.c
   src/interface/menu_palette.c
+  src/interface/menu_transition.c
   src/interface/score.c
   src/interface/config.c
   src/interface/globe.c

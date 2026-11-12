@@ -209,9 +209,23 @@ static void frame(InputState *input, int x, int y, bool press, bool release)
     input->left_released = release;
 }
 
+/* A page change arms a transition, which switches the menus' input off
+   until it ends and refuses ten more checks (0x459610): one idle update
+   ends it (nothing is drawn here), then the checks are used up like the
+   cursor's per-frame check would. */
+static void settle(MenuSystem *menu, unsigned *now)
+{
+    InputState input;
+    frame(&input, menu->mouse_x, menu->mouse_y, false, false);
+    menu_update(menu, &input, *now += 16);
+    for (int i = 0; i < 20 && !menu_input_allowed(menu); i++) {
+    }
+}
+
 static void click(MenuSystem *menu, int x, int y, unsigned *now)
 {
     InputState input;
+    settle(menu, now);
     frame(&input, x, y, true, false);
     menu_update(menu, &input, *now += 16);
     frame(&input, x, y, false, true);

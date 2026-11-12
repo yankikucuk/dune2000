@@ -1,0 +1,21 @@
+GROUPBOX mapbtton
+157, 329
+5 5
+Red
+Red
+NONE
+END_GROUPBOX
+BUTTON cancel
+372, 331
+60, 60
+Cancel
+Red
+Black
+Red
+Black
+White
+Yellow
+NONE
+NONE
+JumpToMenu ONE
+END_BUTTON

@@ -1357,6 +1357,7 @@ static int run_game(Session *session)
         if (session->in_game) framebuffer_shift_rows(buffer, session->world.shake_offset);
         if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
         else platform_present(platform, buffer, shown);
+        menu_remember_screen(menu, buffer);
         if (sound) {
             int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
             if (wanted > 0) {

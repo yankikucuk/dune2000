@@ -7,6 +7,7 @@
 #include "interface/config.h"
 #include "interface/menu_commands.h"
 #include "interface/menu_palette.h"
+#include "interface/menu_transition.h"
 #include "interface/globe.h"
 #include "interface/score.h"
 
@@ -414,6 +415,25 @@ static bool page_file(MenuSystem *menu, const char *name, char *out, size_t out_
     return true;
 }
 
+/* The menus.uib effect of a page: entering (`leaving` false) or leaving.
+   A page outside the table (the briefing aliases) keeps the default the
+   constructor and destructor set first: fade on entering, the other fade
+   on leaving (0x41e4f8, 0x41f50a). */
+static int page_transition_mode(const MenuSystem *menu, const char *name, bool leaving)
+{
+    int row = uib_find_key_nocase(&menu->data->menus, name);
+    if (strcmp(name, "PRECAP") == 0 || strcmp(name, "RECAP") == 0) row = -1;
+    if (row < 0) return leaving ? TRANSITION_FADE_ALTERNATE : TRANSITION_FADE;
+    return (int)menu->data->menus.entries[row].extra[leaving ? 1 : 0];
+}
+
+static void arm_transition(MenuSystem *menu, const MenuPage *page, bool entering)
+{
+    const ClipRect rect = {page->left, page->top, page->right, page->bottom};
+    transition_arm(&menu->transition, page_transition_mode(menu, page->name, !entering), entering, &rect);
+    menu_set_input_enabled(menu, false);    /* 0x41e582, 0x41f58c */
+}
+
 /* ---- page post-processing (0x41e300..0x41eed2) ---- */
 
 static void remove_widget(MenuPage *page, const char *name)
@@ -532,6 +552,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     post_process_page(menu, page);
     if (strcmp(name, "GLOBE") == 0) globe_open(menu, page);
     compute_union(page);
+    arm_transition(menu, page, true);
     menu_command_refresh(menu, page);
     if (strcmp(name, "MAINMENU") == 0) menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
     if (strncmp(name, "SCORE", 5) == 0) menu_request(menu, MENU_REQUEST_MUSIC, "score", 0);
@@ -545,6 +566,7 @@ void menu_close_top(MenuSystem *menu)
     MenuPage *page = menu->pages[--menu->page_count];
     if (strcmp(page->name, "GLOBE") == 0) globe_close(menu);
     if (strncmp(page->name, "SCORE", 5) == 0) score_close(menu);
+    arm_transition(menu, page, false);
     free_page(page);
     menu->pages[menu->page_count] = NULL;
 }
@@ -604,6 +626,9 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
 void menu_free(MenuSystem *menu)
 {
     menu_close_all(menu);
+    transition_free(&menu->transition);
+    free(menu->screen_before);
+    menu->screen_before = NULL;
     score_close(menu);
     globe_close(menu);
     palette_matcher_free(&menu->matcher);
@@ -1246,6 +1271,12 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     menu->now_ms = now_ms;
     menu->mouse_x = input->mouse_x;
     menu->mouse_y = input->mouse_y;
+    /* 0x45a588: a running transition takes the whole update */
+    if (menu->transition.active) {
+        bool allowed = !menu->over_game && menu_get_int(menu, "gGameState") != GAME_STATE_MAIN_LOOP;
+        if (transition_step(&menu->transition, now_ms, allowed)) return;
+        menu_set_input_enabled(menu, true);    /* the transition ended (0x45a9e0) */
+    }
     /* the update runs the queued navigation only for a page that allows it
        (0x45a805: +0x28); with no page the menu loop runs it on entry (0x42a625) */
     MenuPage *top = menu_top(menu);
@@ -1605,8 +1636,47 @@ static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
     if (strncmp(page->name, "SCORE", 5) == 0 && menu->score != NULL) score_draw(menu, page, buffer);
 }
 
-void menu_draw(MenuSystem *menu, Framebuffer *buffer)
+static void draw_pages(MenuSystem *menu, Framebuffer *buffer)
 {
     if (!menu->over_game && menu->page_count > 0 && !menu->pages[0]->has_background) framebuffer_clear(buffer, 0);
     for (int i = 0; i < menu->page_count; i++) draw_page(menu, buffer, menu->pages[i]);
+}
+
+/* The full redraw after a page change (0x45a8a0): with a transition armed
+   the screen as it was and the pages as they are now are kept, and the
+   screen stays as it was this frame. */
+static void capture_transition(MenuSystem *menu, Framebuffer *buffer)
+{
+    draw_pages(menu, buffer);
+    bool allowed = buffer->true_colour && !menu->over_game && menu->screen_before_valid &&
+                   menu_get_int(menu, "gGameState") != GAME_STATE_MAIN_LOOP;
+    if (transition_capture(&menu->transition, menu->screen_before, buffer->rgb, allowed)) {
+        memcpy(buffer->rgb, menu->transition.shown, sizeof buffer->rgb);
+    }
+}
+
+void menu_draw(MenuSystem *menu, Framebuffer *buffer)
+{
+    MenuTransition *transition = &menu->transition;
+    if (transition->start_pending) {
+        capture_transition(menu, buffer);
+    } else if (transition->active && transition->captured) {
+        memcpy(buffer->rgb, transition->shown, sizeof buffer->rgb);
+    } else {
+        draw_pages(menu, buffer);
+    }
+}
+
+void menu_remember_screen(MenuSystem *menu, const Framebuffer *buffer)
+{
+    if (menu->screen_before == NULL) {
+        menu->screen_before = malloc(sizeof buffer->rgb);
+        if (menu->screen_before == NULL) return;
+    }
+    if (buffer->true_colour) {
+        memcpy(menu->screen_before, buffer->rgb, sizeof buffer->rgb);
+    } else {
+        for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) menu->screen_before[i] = buffer->lut[buffer->pixels[i]];
+    }
+    menu->screen_before_valid = true;
 }

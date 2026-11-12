@@ -1,0 +1,106 @@
+BACKGROUND NONE
+END_BACKGROUND
+GROUPBOX gb
+100 100
+200 150
+Black
+Red
+NONE
+END_GROUPBOX
+TEXTBOX_UL title
+110, 110
+180, 15
+Transparent	// background
+Red
+Black
+Yellow
+TitleOne
+END_TEXTBOX
+20, 100          // a stray block without its header: skipped
+140, 20
+END_BUTTON
+BUTTON go 0
+120, 140
+80, 20
+Go			// button text
+Red
+Black
+Red
+Black
+White
+Yellow
+NONE
+NONE
+SetValueECTo gGameType GameTypeSkirmish
+CheckIfValueU2 gDifficultyLevel 1
+SetValueU1To gMissionNumber 5
+JumpToMenu TWO
+END_BUTTON
+BUTTON blocked 0
+120, 170
+80, 20
+NoText
+Red
+Black
+Red
+Black
+White
+Yellow
+NONE
+NONE
+CheckIfValueU2 gDifficultyLevel 7
+SetValueU1To gMissionNumber 9
+END_BUTTON
+CHECKBOX easy
+120, 200
+20, 15
+White
+Red
+Black
+NONE
+NONE
+SetValueU2To gDifficultyLevel 0
+CheckIfValueU2Init gDifficultyLevel 0
+UnCheck hard
+END_CHECKBOX
+CHECKBOX hard
+150, 200
+20, 15
+White
+Red
+Black
+NONE
+NONE
+SetValueU2To gDifficultyLevel 2
+CheckIfValueU2Init gDifficultyLevel 2
+UnCheck easy
+END_CHECKBOX
+VALUEBAR_NOVAL speed
+120, 220
+100, 10
+Black
+Red
+Red
+Black
+White
+Black
+NONE
+NONE
+15 100 5 100
+GetValueU2Init gLimitedModelPct
+SetValueU2Special gLimitedModelPct
+END_VALUEBAR
+BUTTON back
+120, 240
+80, 20
+Cancel
+Red
+Black
+Red
+Black
+White
+Yellow
+NONE
+NONE
+BackMenu
+END_BUTTON
