@@ -250,14 +250,9 @@ static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block,
         widget->colour[5] = menu_colour(menu, a[base + 5]);    /* font down */
         widget->image[0] = menu_page_image(menu, page, a[base + 6]);
         widget->image[1] = menu_page_image(menu, page, a[base + 7]);
-        /* several scripts give a button another box than its picture (in-game
-           "Briefing": 70 x 20 on 140 x 20 art, skirmish "Start": 90 x 15 on 72 x 22);
-           the picture is what the player sees, so it sets the text centre and
-           the clickable area */
-        if (widget->image[0] != NULL) {
-            widget->width = widget->image[0]->width;
-            widget->height = widget->image[0]->height;
-        }
+        /* the script's box stays the hit area and the text box even where the
+           picture is larger or smaller (CButton 0x46d4d0; in-game "Briefing"
+           is 70 x 20 on 140 x 20 art) */
         break;
     }
     case UI_KEYWORD_GROUPBOX:
@@ -1400,8 +1395,8 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
         (void)0;
         if (widget->type == WIDGET_BUTTON) {
             if (move_accepted) widget->hover = inside(widget, input->mouse_x, input->mouse_y) && !widget->disabled;
-            if (widget->pressed && widget->frame_time_ms != 0 && now_ms - widget->frame_time_ms > BUTTON_HOLD_MS) {
-                widget->pressed = false;      /* ForceButtonDown's 500 ms look */
+            if (widget->forced_down && now_ms - widget->frame_time_ms > BUTTON_HOLD_MS) {
+                widget->forced_down = false;  /* ForceButtonDown's look ends (0x46db22) */
                 widget->frame_time_ms = 0;
             }
         }
@@ -1542,19 +1537,25 @@ static const char *widget_text(MenuSystem *menu, const MenuWidget *widget)
     return widget->has_text_override ? widget->text : menu_text(menu, widget->text_id);
 }
 
+/* CButton::Draw (0x46dae0): the down look while the button is pressed
+   with the pointer inside it (+0x79c, kept by the mouse move 0x46da60) or
+   forced down (+0x7ad); a pressed picture moves its text one pixel down
+   unless both pictures are the same. */
 static void draw_button(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
-    bool down = w->pressed || (w->type == WIDGET_TOGGLE && w->toggle_state);
+    bool down = (w->pressed && w->hover) || w->forced_down || (w->type == WIDGET_TOGGLE && w->toggle_state);
     const UiImage *image = down && w->image[1] != NULL ? w->image[1] : w->image[0];
+    int text_shift = 0;
     if (image != NULL) {
         blit(buffer, image, w->x, w->y);
+        if (down && w->image[1] != w->image[0]) text_shift = 1;
     } else {
         fill(buffer, w->x, w->y, w->width, w->height, down ? w->colour[3] : w->colour[2]);
         bevel(buffer, w->x, w->y, w->width, w->height, down ? w->colour[1] : w->colour[0], down ? w->colour[0] : w->colour[1]);
     }
     MenuColour font = down ? w->colour[5] : w->colour[4];
     if (w->disabled) font = w->colour[5];
-    menu_draw_text_line(menu, buffer, w->x, w->y, w->width, w->height, widget_text(menu, w), font, TEXT_CENTRE);
+    menu_draw_text_line(menu, buffer, w->x, w->y + text_shift, w->width, w->height, widget_text(menu, w), font, TEXT_CENTRE);
 }
 
 static void draw_textbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)

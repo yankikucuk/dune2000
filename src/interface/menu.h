@@ -79,6 +79,7 @@ typedef struct MenuWidget {
 
     /* state */
     bool pressed, hover, checked, focused, enter_actions, no_highlight, stay_selected;
+    bool forced_down;            /* buttons: ForceButtonDown's down look (+0x7ad), timed by frame_time_ms */
     bool toggle_state;
     int state, state_count;      /* multistate */
     MenuTextAlign align;

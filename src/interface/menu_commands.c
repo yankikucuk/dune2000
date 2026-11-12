@@ -472,7 +472,7 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
     case CMD_FORCE_BUTTON_DOWN: {
         MenuWidget *button = menu_find_widget(page, a0);
         if (button != NULL) {
-            button->pressed = true;
+            button->forced_down = true;     /* +0x7ad: the down look for a while, not a press */
             button->frame_time_ms = menu->now_ms;
         }
         return true;
