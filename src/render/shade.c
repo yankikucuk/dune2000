@@ -1,4 +1,7 @@
 #include "render/shade.h"
+#include "data/file_bytes.h"
+
+#include <string.h>
 
 #define SEARCH_LIMIT 240   /* house colours 240..255 are excluded from the search */
 
@@ -47,4 +50,20 @@ void shade_tables_build(ShadeTables *tables, const Palette *palette)
         for (int c = 0; c < 256; c++) tables->house[colour][c] = (uint8_t)c;
         for (int i = 0; i < 16; i++) tables->house[colour][240 + i] = (uint8_t)(128 + colour * 16 + i);
     }
+}
+
+bool shade_tables_load_cache(ShadeTables *tables, const char *path)
+{
+    FileBytes file;
+    if (!file_bytes_read(path, &file)) return false;
+    bool fits = file.size == SHADE_CACHE_SIZE;
+    if (fits) {
+        memcpy(tables->darken, file.bytes + 0x00000, sizeof tables->darken);
+        memcpy(tables->lighten, file.bytes + 0x02000, sizeof tables->lighten);
+        memcpy(tables->blend, file.bytes + 0x04000, sizeof tables->blend);
+        memcpy(tables->additive, file.bytes + 0x14000, sizeof tables->additive);
+        memcpy(tables->half, file.bytes + 0x24000, sizeof tables->half);
+    }
+    file_bytes_free(&file);
+    return fits;
 }

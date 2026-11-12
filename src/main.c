@@ -448,6 +448,9 @@ static const char *mission_music(const Session *session)
 static void use_palette(Session *session, const Palette *palette)
 {
     shade_tables_build(&session->shade, palette);
+    char cache[1200];    /* the shipped tables replace the rebuilt ones (0x453a87) */
+    file_path_join(cache, sizeof cache, session->options->data_directory, "PALETTE.RES");
+    shade_tables_load_cache(&session->shade, cache);
     session->hud.palette = palette;
     hud_build_grey_remap(&session->hud, palette);
     for (int shade = 0; shade < 16; shade++) {

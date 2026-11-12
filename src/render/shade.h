@@ -5,9 +5,11 @@
 
 #include "data/palette.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define SHADE_LEVELS 32
+#define SHADE_CACHE_SIZE 0x24100        /* PALETTE.RES */
 
 typedef struct ShadeTables {
     uint8_t darken[SHADE_LEVELS][256];   /* row i: nearest(c * (31 - i) / 32), row 0 identity */
@@ -21,5 +23,12 @@ typedef struct ShadeTables {
 
 /* Build the tables; nearest-colour searches cover the first 240 entries. */
 void shade_tables_build(ShadeTables *tables, const Palette *palette);
+
+/* The retail game loads darken, lighten, blend, additive and half from the
+   shipped cache PALETTE.RES (0x453a87: 0x4e6cd4 is set, so it never
+   rebuilds them; the rebuilt tables differ in thousands of entries).
+   Overwrites those five tables; false when the file is missing or of the
+   wrong size, leaving the rebuilt ones. */
+bool shade_tables_load_cache(ShadeTables *tables, const char *path);
 
 #endif

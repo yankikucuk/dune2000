@@ -104,3 +104,8 @@ add_test(NAME transition COMMAND test_transition)
 add_executable(test_game_view test_game_view.c)
 target_link_libraries(test_game_view PRIVATE dune2000_core)
 add_test(NAME game_view COMMAND test_game_view)
+
+add_executable(test_shade_data test_shade_data.c)
+target_link_libraries(test_shade_data PRIVATE dune2000_core)
+add_test(NAME shade_data COMMAND test_shade_data)
+set_tests_properties(shade_data PROPERTIES SKIP_RETURN_CODE 77)
