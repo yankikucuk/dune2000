@@ -71,6 +71,57 @@ or a port-only behaviour; the owner decides whether it stays),
   port sorts them so every file system shows that order. The skirmish map
   list is not sorted and follows the file system's order.
 
+## Menus: map-selection screen
+
+- **awaiting decision — a reveal with no revealable region (original
+  defect, not reproduced: it reads outside the region arrays).** When
+  `0x4147d0` finds nothing at the end of the map fade (`0x414b16`), the
+  original starts the region stage with a stale rectangle (`0x50c548`) and
+  at the end copies "region 0", i.e. index -1 of `0x50c4b8` and of the
+  table (`0x50c4b4`, `0x4bb36c`, `0x414d57`). The port ends the reveal at
+  once. No record of the shipped `campaign.uib` reaches this (all 27
+  checked).
+- **awaiting decision — the speech waits hold the frame.** `0x4147d0`
+  busy-waits for the playing speech (`0x414879`, `0x41495f`, `0x414a3f`,
+  `0x414a00`), freezing the program. The port keeps the screen, the
+  counter and the input state unchanged for those frames instead, so the
+  window stays responsive; what is shown and heard is the same.
+- **awaiting decision — the cross-fade in 8-bit colour (port only).** The
+  blend `0x414e50` works on 16-bit surfaces only (5:6:5 or 5:5:5). In
+  8-bit mode the port blends the source colours the same way and shows
+  each pixel as the nearest menu-palette colour.
+- **unverified — widgets during the reveal.** The map fade covers the
+  whole screen surface (`0x414dd5`) and widgets are redrawn only when
+  dirty, so the port hides the title and buttons for the whole reveal and
+  brings them back with the markers' full redraw (`0x414597`). The menu
+  loop also forces a full redraw of the upper pages when a lower page drew
+  something, or when `0x510414` is set and `0x4d9ce8 == 2` (`0x45a83b..
+  0x45a855`); then the original would show the widgets again part way
+  through the region stage. Not modelled.
+- **open — the input gate elsewhere.** `0x459610` / `0x459640` are
+  modelled (`menu_set_input_enabled`, `menu_input_allowed`) but only the
+  globe's reveal drives them. The original also switches them in page
+  transitions and movies (`0x424690`, `0x424721`, `0x425389`, `0x425621`,
+  `0x459a2f`, `0x45a8f3`, `0x45a9b5`, `0x45b24e`, `0x475cc4` and others),
+  which blocks input for about ten checks after every page change; and
+  the mouse handlers accept events regardless when `0x4d9ce8 == 2`
+  (`0x41f997`, `0x41f757`, `0x41fc3e`).
+- **unverified — keys during the reveal.** Only mouse events are gated by
+  `0x459640`; whether a key can close the globe page mid-reveal was not
+  checked. The original's reveal counter `0x50c568` is not reset by
+  `CreateGlobe`, so an interrupted reveal would carry its counter into
+  the next visit; the port starts every visit at 0.
+- **unverified — region hit test edges.** The original tests `PtInRegion`
+  on `CreatePolygonRgn(..., ALTERNATE)` (`0x415030`, `0x415140`), which
+  leaves out the right and bottom edge pixels by GDI's rules; the port
+  uses an even-odd ray cast on the same polygons, which can differ on
+  edge pixels.
+- **open — one cursor frame counter.** The original steps the cursor
+  frame from one counter for the game and the menus (`0x50b7c4`,
+  `0x40b388`); the port counts the menus' calls separately, so the
+  phase of the cursor animation can differ by a frame or two when the
+  menus open over a game.
+
 ## Map set-up
 
 - **decided 2026-11-06: keep as original for now — duplicate sandworms

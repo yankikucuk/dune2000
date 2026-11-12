@@ -45,8 +45,6 @@ the port does not have, the substitution is explicit:
 - **Code-built page parts.** The high score table on the score page and
   the credits page are drawn at positions chosen by the port; the rank
   thresholds, the formulas and the `hs.dat` layout follow 11.6 exactly.
-  The globe's region bitmaps are placed at the top-left corner of each
-  region's outline polygon (the original's placement is not recorded).
 - **Saved games.** The `GameSave` directory is created under the current
   working directory and holds `S<n>.SAV` / `P<n>.SAV` in the port's own
   save format (ADR 0002) plus `hs.dat` in the original layout.
