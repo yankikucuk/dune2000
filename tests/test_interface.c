@@ -307,7 +307,7 @@ static void test_sidebar(void)
     input.left_pressed = false;
     input.left_released = true;
     interface_update(interface, world, &input, ui);
-    EXPECT(interface->building_scroll == 1);
+    EXPECT(interface->building_scroll == 1 && interface->building_scroll_drawn == 0);    /* drawn half-way this frame (0x40e6e2) */
     EXPECT(interface->ui_sample_count == 1 && strcmp(interface->ui_samples[0], "S_ICONSCROLL") == 0);
     input.left_released = false;
     /* placement: adjacent to the yard only */

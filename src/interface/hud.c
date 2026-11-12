@@ -22,14 +22,6 @@ static void blit_image(Framebuffer *buffer, const ClipRect *clip, const Resource
     framebuffer_blit_image(buffer, clip, image, x, y, NULL);
 }
 
-/* A DATA sprite (selection marks, digits, icons): the set of the frame's depth. */
-static void blit_sprite(Framebuffer *buffer, const ClipRect *clip, const GameData *data, int sprite, int x, int y)
-{
-    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
-    if (sprite == SPRITE_NONE || (size_t)sprite >= sprites->count) return;
-    const ResourceImage *image = &sprites->images[sprite];
-    framebuffer_blit_image(buffer, clip, image, x - image->hot_spot_x, y - image->hot_spot_y, NULL);
-}
 
 /* ---- text ---- */
 
@@ -66,25 +58,44 @@ void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, i
 }
 
 /* The pulsing green of "Ready" and its frame: the blink counter 0x50b7c8
-   runs 0..40, (R, G, B) = (c + 20, c + 210, c + 20). */
-static uint8_t ready_green(const HudAssets *assets, const Interface *interface)
+   runs 0..40, (R, G, B) = (c + 20, c + 210, c + 20); 8-bit mode takes the
+   nearest palette entry, 16-bit mode the exact colour (0x40e747). */
+typedef struct ReadyGreen {
+    uint8_t index;
+    uint16_t rgb;
+} ReadyGreen;
+
+static ReadyGreen ready_green(const HudAssets *assets, const Interface *interface)
 {
     int counter = (int)(interface->frame % 41);
-    return palette_nearest_in_range(assets->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240);
+    ReadyGreen green = {palette_nearest_in_range(assets->palette, (counter + 20) >> 2, (counter + 210) >> 2, (counter + 20) >> 2, 1, 240),
+                        rgb15(counter + 20, counter + 210, counter + 20)};
+    return green;
+}
+
+static void put_ready(Framebuffer *buffer, const ClipRect *clip, int x, int y, uint8_t index, uint16_t rgb)
+{
+    if (x < clip->left || x >= clip->right || y < clip->top || y >= clip->bottom) return;
+    if (buffer->true_colour) buffer->rgb[y * SCREEN_WIDTH + x] = rgb;
+    else buffer->pixels[y * SCREEN_WIDTH + x] = index;
 }
 
 /* The frame around a finished icon (0x415260 from 0x40ea3d / 0x40ee00): a
    one-pixel outline in the Ready green over the rectangle (x, y) ..
    (x + width - 1, y + height - 1), its right and bottom lines one pixel
    inside like every 0x415260 box. */
-static void draw_ready_frame(Framebuffer *buffer, const HudAssets *assets, const Interface *interface, int x, int y)
+static void draw_ready_frame(Framebuffer *buffer, const ClipRect *clip, const HudAssets *assets, const Interface *interface, int x, int y)
 {
-    uint8_t green = ready_green(assets, interface);
+    ReadyGreen green = ready_green(assets, interface);
     int right = x + ICON_WIDTH - 1, bottom = y + ICON_HEIGHT - 1;
-    framebuffer_vline(buffer, &SCREEN_CLIP, x, y, bottom - y, green);
-    framebuffer_hline(buffer, &SCREEN_CLIP, x, bottom - 1, right - x, green);
-    framebuffer_vline(buffer, &SCREEN_CLIP, right - 1, y, bottom - y, green);
-    framebuffer_hline(buffer, &SCREEN_CLIP, x, y, right - x, green);
+    for (int row = y; row < bottom; row++) {
+        put_ready(buffer, clip, x, row, green.index, green.rgb);
+        put_ready(buffer, clip, right - 1, row, green.index, green.rgb);
+    }
+    for (int column = x; column < right; column++) {
+        put_ready(buffer, clip, column, y, green.index, green.rgb);
+        put_ready(buffer, clip, column, bottom - 1, green.index, green.rgb);
+    }
 }
 
 /* "Ready" / "Hold" over a sidebar icon (BlitUIIcons 0x40e670): the colour font
@@ -92,14 +103,12 @@ static void draw_ready_frame(Framebuffer *buffer, const HudAssets *assets, const
    0x4161d0). Its palette handle is rewritten every frame from the blink counter
    0x50b7c8 (0..40): entries 2..15 become (R, G, B) = (c + 20, c + 210, c + 20),
    a pulsing green; entry 1 keeps the black outline of FONTCOL.FPL. */
-static void draw_icon_label(Framebuffer *buffer, const HudAssets *assets, const Interface *interface,
+static void draw_icon_label(Framebuffer *buffer, const ClipRect *clip, const HudAssets *assets, const Interface *interface,
                             int x, int y, const char *text)
 {
     const Font *font = assets->font_colour;
-    uint8_t remap[256] = {0};
-    remap[1] = palette_nearest_in_range(assets->palette, 0, 0, 0, 1, 240);
-    uint8_t green = ready_green(assets, interface);
-    for (int i = 2; i < 16; i++) remap[i] = green;
+    uint8_t black = palette_nearest_in_range(assets->palette, 0, 0, 0, 1, 240);
+    ReadyGreen green = ready_green(assets, interface);
     int width = font_string_width(font, assets->font_map, text);
     int left = x + (ICON_WIDTH - width) / 2;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
@@ -109,7 +118,14 @@ static void draw_icon_label(Framebuffer *buffer, const HudAssets *assets, const 
         }
         const Glyph *glyph = font_glyph(font, assets->font_map, *p);
         if (glyph == NULL) continue;
-        framebuffer_blit_remap(buffer, &SCREEN_CLIP, left, y + ICON_LABEL_Y, glyph->pixels, glyph->width, glyph->height, remap);
+        for (int row = 0; row < glyph->height; row++) {
+            for (int column = 0; column < glyph->width; column++) {
+                uint8_t value = glyph->pixels[row * glyph->width + column];
+                if (value == 0 || value >= 16) continue;
+                if (value == 1) put_ready(buffer, clip, left + column, y + ICON_LABEL_Y + row, black, 0);
+                else put_ready(buffer, clip, left + column, y + ICON_LABEL_Y + row, green.index, green.rgb);
+            }
+        }
         left += glyph->width + font->spacing;
     }
 }
@@ -125,11 +141,74 @@ void hud_build_grey_remap(HudAssets *assets, const Palette *palette)
         assets->grey_remap[i] = palette_nearest_in_range(palette, grey >> 2, grey >> 2, grey >> 2, 1, 240);
     }
 }
+/* The tangent table of the production clock (0x6d1ce8, filled at
+   0x432ef2): entry k = tan(k * 2 pi / 360) * 256, truncated, for k
+   0..89, and entry 90 a copy of entry 89; computed in extended precision
+   as the x87 does. */
+static const uint16_t *sweep_tangents(void)
+{
+    static uint16_t table[91];
+    static bool built = false;
+    if (!built) {
+        for (int k = 0; k < 90; k++) {
+            long double angle = (long double)k * 6.283185307179586 * 0.002777777777777778;
+            table[k] = (uint16_t)(long)(tanl(angle) * 256.0L);
+        }
+        table[90] = table[89];
+        built = true;
+    }
+    return table;
+}
+
+static int sweep_span(int step, int tangent, int half)
+{
+    int span = (step * tangent) >> 8;
+    return span > half ? half : span;
+}
+
+/* Whether UpdateIconImage (0x40dba0) has copied the pixel (x, y) of an
+   icon back in colour once the sweep reached `angle` degrees (progress
+   >> 6). The routine works quadrant by quadrant with the 8.8 tangents,
+   row by row from the centre (cx = width / 2, cy = height / 2): the upper
+   right quarter on rows cy - i (i 1 .. cy - 1) from cx to cx + i tan a;
+   the lower right on rows cy + j - 1 (j 1 .. cy - 1) between
+   cx + j tan(180 - a) and cx + j tan 89; the lower left on the same rows
+   from cx - j tan(a - 180) to cx; the upper left on rows cy - i from
+   cx - i tan 89 to cx - i tan(360 - a). The top row and the last rows
+   below cy + cy - 2 are never reached. */
+bool hud_sweep_revealed(int x, int y, int width, int height, int angle)
+{
+    const uint16_t *tangent = sweep_tangents();
+    int cx = width / 2, cy = height / 2;
+    if (y <= cy && y >= 1) {
+        int i = cy - y;
+        if (i >= 1 && x >= cx) {
+            int to = angle < 90 ? tangent[angle] : tangent[89];
+            if (x < cx + sweep_span(i, to, cx)) return true;
+        }
+        if (angle > 270 && x < cx) {
+            int to = angle < 360 ? tangent[360 - angle] : tangent[0];
+            if (x >= cx - sweep_span(i, tangent[89], cx) && x < cx - sweep_span(i, to, cx)) return true;
+        }
+    }
+    int j = y - cy + 1;
+    if (j >= 1 && j <= cy - 1) {
+        if (angle > 90 && x >= cx) {
+            int from = angle < 180 ? tangent[180 - angle] : tangent[0];
+            if (x >= cx + sweep_span(j, from, cx) && x < cx + sweep_span(j, tangent[89], cx)) return true;
+        }
+        if (angle > 180 && x < cx) {
+            int to = angle < 270 ? tangent[angle - 180] : tangent[89];
+            if (x >= cx - sweep_span(j, to, cx)) return true;
+        }
+    }
+    return false;
+}
 
 /* The icon of a record in production (BlitUIIcons 0x40e670): the construction
    image holds a greyscale copy of the icon (0x41a810) and UpdateIconImage
    (0x40dba0) copies the coloured pixels back as a clock sweep from 12 o'clock. */
-static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, const HudAssets *assets, int icon, int x, int y,
+static void draw_icon_with_progress(Framebuffer *buffer, const ClipRect *clip, const GameData *data, const HudAssets *assets, int icon, int x, int y,
                                     int progress)
 {
     const Resource *sprites = game_data_sprites(data, buffer->true_colour);
@@ -137,16 +216,13 @@ static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, c
     const ResourceImage *image = &sprites->images[icon];
     if (image->pixels == NULL) return;
     bool paletted = buffer->true_colour && image->palette != NULL;
-    double sweep = (double)progress * 360.0 / PROGRESS_COMPLETE;
+    int angle = (uint16_t)progress >> 6;    /* degrees, 0x40e883 */
     for (int row = 0; row < image->height; row++) {
         for (int column = 0; column < image->width; column++) {
-            double dx = column - image->width / 2.0, dy = row - image->height / 2.0;
-            double angle = atan2(dx, -dy) * 180.0 / 3.14159265358979;
-            if (angle < 0) angle += 360.0;
-            bool revealed = progress >= PROGRESS_COMPLETE || (progress > 0 && angle <= sweep);
+            bool revealed = hud_sweep_revealed(column, row, image->width, image->height, angle);
             uint8_t value = image->pixels[row * image->width + column];
             int sx = x + column, sy = y + row;
-            if (sx < 0 || sx >= SCREEN_WIDTH || sy < 0 || sy >= SCREEN_HEIGHT) continue;
+            if (sx < clip->left || sx >= clip->right || sy < clip->top || sy >= clip->bottom) continue;
             if (paletted) {
                 /* 16-bit: the icon's own palette, greyed per channel where not yet revealed (0x41a810) */
                 uint16_t colour = image->palette[value] & 0x7fff;
@@ -163,19 +239,19 @@ static void draw_icon_with_progress(Framebuffer *buffer, const GameData *data, c
     }
 }
 
-static void draw_icon(Framebuffer *buffer, const GameData *data, const HudAssets *assets, int icon, int x, int y, bool greyed)
+static void draw_icon(Framebuffer *buffer, const ClipRect *clip, const GameData *data, const HudAssets *assets, int icon, int x, int y, bool greyed)
 {
     const Resource *sprites = game_data_sprites(data, buffer->true_colour);
     if (icon == SPRITE_NONE || (size_t)icon >= sprites->count) return;
     const ResourceImage *image = &sprites->images[icon];
     if (image->pixels == NULL) return;
     if (buffer->true_colour && image->palette != NULL) {
-        if (greyed) framebuffer_blit_paletted_grey(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, image->palette);
-        else framebuffer_blit_paletted(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, image->palette, false);
+        if (greyed) framebuffer_blit_paletted_grey(buffer, clip, x, y, image->pixels, image->width, image->height, image->palette);
+        else framebuffer_blit_paletted(buffer, clip, x, y, image->pixels, image->width, image->height, image->palette, false);
     } else if (greyed) {
-        framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, assets->shade->darken[16]);
+        framebuffer_blit_remap(buffer, clip, x, y, image->pixels, image->width, image->height, assets->shade->darken[16]);
     } else {
-        framebuffer_blit_opaque(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
+        framebuffer_blit_opaque(buffer, clip, x, y, image->pixels, image->width, image->height);
     }
 }
 
@@ -201,43 +277,80 @@ static void draw_credits(Framebuffer *buffer, const GameData *data, int value)
     }
 }
 
-static void draw_build_page(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
-                            const HudAssets *assets)
+/* The rows a column of the build page shows (BlitUIIcons 0x40e6cc ..
+   0x40e6fc): normally four icons from the scroll position; in the frame
+   the scroll moved (the position drawn last frame, 0x50efb8 / 0x50efbc,
+   differs) the column is drawn half an icon higher with one icon more,
+   from the icon before the new position when it moved down, so the
+   icons pass through the half-way point. */
+typedef struct IconColumn {
+    int first;          /* list slot of the first row */
+    int top;            /* y of the first row */
+    int rows;
+    ClipRect clip;      /* the column's four rows */
+} IconColumn;
+
+static IconColumn icon_column(int x, int scroll, int scroll_drawn)
+{
+    IconColumn column = {scroll, ICON_COLUMN_Y, ICON_COLUMN_SIZE,
+                         {x, ICON_COLUMN_Y, x + ICON_WIDTH, ICON_COLUMN_Y + ICON_COLUMN_SIZE * ICON_PITCH}};
+    if (scroll == scroll_drawn) return column;
+    column.top -= ICON_HEIGHT / 2;
+    column.rows++;
+    if (scroll_drawn < scroll) column.first--;
+    return column;
+}
+
+static void draw_building_column(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                                 const HudAssets *assets)
 {
     const Side *side = &world->sides[interface->local_side];
     int list[TYPE_COUNT];
     int count = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
-    for (int row = 0; row < ICON_COLUMN_SIZE; row++) {
-        int slot = interface->building_scroll + row;
-        int y = ICON_COLUMN_Y + row * ICON_PITCH;
-        if (slot >= count) {
-            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, BUILDING_COLUMN_X, y, false);
+    IconColumn column = icon_column(BUILDING_COLUMN_X, interface->building_scroll, interface->building_scroll_drawn);
+    const ClipRect *clip = &column.clip;
+    for (int row = 0; row < column.rows; row++) {
+        int slot = column.first + row;
+        int y = column.top + row * ICON_PITCH;
+        if (slot < 0 || slot >= count) {
+            draw_icon(buffer, clip, data, assets, data->sprite_index.blank_icon, BUILDING_COLUMN_X, y, false);
             continue;
         }
         int type = list[slot];
         int template_index = side->buildable_building[type];
         int icon = data->sprite_index.building_icon[template_index];
         if (side->building_build.type == type) {
-            draw_icon_with_progress(buffer, data, assets, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
-            if (side->building_build.on_hold) {
-                draw_icon_label(buffer, assets, interface, BUILDING_COLUMN_X, y, "Hold");
+            draw_icon_with_progress(buffer, clip, data, assets, icon, BUILDING_COLUMN_X, y, side->building_build.progress);
+            if (column.top != ICON_COLUMN_Y) {
+                /* no labels while the column is drawn half-way (0x40e94e) */
+            } else if (side->building_build.on_hold) {
+                draw_icon_label(buffer, clip, assets, interface, BUILDING_COLUMN_X, y, "Hold");
             } else if (side->building_build.progress >= PROGRESS_COMPLETE) {
-                draw_icon_label(buffer, assets, interface, BUILDING_COLUMN_X, y, "Ready");
-                draw_ready_frame(buffer, assets, interface, BUILDING_COLUMN_X, y);
+                draw_icon_label(buffer, clip, assets, interface, BUILDING_COLUMN_X, y, "Ready");
+                draw_ready_frame(buffer, clip, assets, interface, BUILDING_COLUMN_X, y);
             }
         } else if (side->building_build.type >= 0) {
             /* another building is in production: the greyscale copy (0x40ea62) */
-            draw_icon_with_progress(buffer, data, assets, icon, BUILDING_COLUMN_X, y, 0);
+            draw_icon_with_progress(buffer, clip, data, assets, icon, BUILDING_COLUMN_X, y, 0);
         } else {
-            draw_icon(buffer, data, assets, icon, BUILDING_COLUMN_X, y, false);
+            draw_icon(buffer, clip, data, assets, icon, BUILDING_COLUMN_X, y, false);
         }
     }
-    count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
-    for (int row = 0; row < ICON_COLUMN_SIZE; row++) {
-        int slot = interface->unit_scroll + row;
-        int y = ICON_COLUMN_Y + row * ICON_PITCH;
-        if (slot >= count) {
-            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, UNIT_COLUMN_X, y, false);
+}
+
+static void draw_unit_column(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                             const HudAssets *assets)
+{
+    const Side *side = &world->sides[interface->local_side];
+    int list[TYPE_COUNT];
+    int count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
+    IconColumn column = icon_column(UNIT_COLUMN_X, interface->unit_scroll, interface->unit_scroll_drawn);
+    const ClipRect *clip = &column.clip;
+    for (int row = 0; row < column.rows; row++) {
+        int slot = column.first + row;
+        int y = column.top + row * ICON_PITCH;
+        if (slot < 0 || slot >= count) {
+            draw_icon(buffer, clip, data, assets, data->sprite_index.blank_icon, UNIT_COLUMN_X, y, false);
             continue;
         }
         int template_index = list[slot];
@@ -247,11 +360,14 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
             if (side->unit_queue[q].type == template_index) record = &side->unit_queue[q];
         }
         if (record != NULL) {
-            draw_icon_with_progress(buffer, data, assets, icon, UNIT_COLUMN_X, y, record->progress);
-            if (record->on_hold) draw_icon_label(buffer, assets, interface, UNIT_COLUMN_X, y, "Hold");
-            else if (record->progress >= PROGRESS_COMPLETE) {
-                draw_icon_label(buffer, assets, interface, UNIT_COLUMN_X, y, "Ready");
-                draw_ready_frame(buffer, assets, interface, UNIT_COLUMN_X, y);
+            draw_icon_with_progress(buffer, clip, data, assets, icon, UNIT_COLUMN_X, y, record->progress);
+            if (column.top != ICON_COLUMN_Y) {
+                /* no labels while the column is drawn half-way (0x40e94e) */
+            } else if (record->on_hold) {
+                draw_icon_label(buffer, clip, assets, interface, UNIT_COLUMN_X, y, "Hold");
+            } else if (record->progress >= PROGRESS_COMPLETE) {
+                draw_icon_label(buffer, clip, assets, interface, UNIT_COLUMN_X, y, "Ready");
+                draw_ready_frame(buffer, clip, assets, interface, UNIT_COLUMN_X, y);
             }
         } else {
             /* 0x40ec7f: while its factory trains another unit the icon is the
@@ -260,33 +376,48 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
             int kind = data->templates.units[template_index].special_kind;
             bool palace_item = kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND || kind == KIND_SABOTEUR || kind == KIND_FREMEN;
             bool greyed = palace_item || !production_can_build_unit(world, side, template_index);
-            draw_icon(buffer, data, assets, icon, UNIT_COLUMN_X, y, greyed);
+            draw_icon(buffer, clip, data, assets, icon, UNIT_COLUMN_X, y, greyed);
         }
     }
+}
+
+static void draw_build_page(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                            const HudAssets *assets)
+{
+    draw_building_column(buffer, interface, world, data, assets);
+    draw_unit_column(buffer, interface, world, data, assets);
 }
 
 static void draw_starport_page(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                                const HudAssets *assets)
 {
+    /* 0x40ee80: the eight offers, the units ordered counted over them; an
+       offer is in colour while in stock, no order is on its way and fewer
+       than six units are ordered, else the greyscale copy (0x41a810); its
+       ordered count is drawn as a digit at (4, 4) in every case, 0 too
+       (BlitClipTImage, no hot spot). Slots without an offer (0xff, which
+       the original would index with) show the blank icon. */
     const Side *side = &world->sides[interface->local_side];
     int ordered = 0;
-    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) ordered += side->starport_ordered[i];
+    for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
+        if (side->starport_offers[slot] != 0xff) ordered += side->starport_ordered[side->starport_offers[slot]];
+    }
+    const Resource *sprites = game_data_sprites(data, buffer->true_colour);
     for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
         int x = (slot & 1) ? UNIT_COLUMN_X : BUILDING_COLUMN_X;
         int y = ICON_COLUMN_Y + (slot / 2) * ICON_PITCH;
         int template_index = side->starport_offers[slot];
         if (template_index == 0xff) {
-            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, x, y, false);
+            draw_icon(buffer, &SCREEN_CLIP, data, assets, data->sprite_index.blank_icon, x, y, false);
             continue;
         }
-        bool available = side->starport_stock[template_index] > 0 && !side->starport_order_pending && ordered < 6;
-        draw_icon(buffer, data, assets, data->sprite_index.unit_icon[template_index], x, y, !available);
-        if (side->starport_ordered[template_index] > 0) {
-            blit_sprite(buffer, &SCREEN_CLIP, data, data->sprite_index.digit[side->starport_ordered[template_index] % 10], x + 4, y + 4);
+        bool available = side->starport_stock[template_index] != 0 && !side->starport_order_pending && ordered < 6;
+        draw_icon(buffer, &SCREEN_CLIP, data, assets, data->sprite_index.unit_icon[template_index], x, y, !available);
+        int count = side->starport_ordered[template_index];
+        int digit = count >= 0 && count < 10 ? data->sprite_index.digit[count] : SPRITE_NONE;
+        if (digit != SPRITE_NONE && (size_t)digit < sprites->count) {
+            framebuffer_blit_image(buffer, &SCREEN_CLIP, &sprites->images[digit], x + 4, y + 4, NULL);
         }
-        char price[16];
-        snprintf(price, sizeof price, "%d", side->starport_price[template_index]);
-        hud_draw_text(buffer, assets, x + 4, y + ICON_HEIGHT - 14, price, 255);
     }
 }
 
@@ -299,20 +430,20 @@ static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, c
         int y = ICON_COLUMN_Y + (slot / 2) * ICON_PITCH;
         int type = side->starport_upgrades[slot];
         if (type == 0xff) {
-            draw_icon(buffer, data, assets, data->sprite_index.blank_icon, x, y, false);
+            draw_icon(buffer, &SCREEN_CLIP, data, assets, data->sprite_index.blank_icon, x, y, false);
             continue;
         }
         int template_index = building_house_version(world, side, type);
         if (template_index < 0) continue;
         int icon = data->sprite_index.building_icon[template_index];
         if (side->upgrade_build.type == type) {
-            draw_icon_with_progress(buffer, data, assets, icon, x, y, side->upgrade_build.progress);
-            if (side->upgrade_build.on_hold) draw_icon_label(buffer, assets, interface, x, y, "Hold");
+            draw_icon_with_progress(buffer, &SCREEN_CLIP, data, assets, icon, x, y, side->upgrade_build.progress);
+            if (side->upgrade_build.on_hold) draw_icon_label(buffer, &SCREEN_CLIP, assets, interface, x, y, "Hold");
         } else if (production_can_upgrade(world, side, type)) {
-            draw_icon(buffer, data, assets, icon, x, y, false);
+            draw_icon(buffer, &SCREEN_CLIP, data, assets, icon, x, y, false);
         } else {
             /* not upgradeable now: the greyscale copy (0x41a810, the panel 0x40f090) */
-            draw_icon_with_progress(buffer, data, assets, icon, x, y, 0);
+            draw_icon_with_progress(buffer, &SCREEN_CLIP, data, assets, icon, x, y, 0);
         }
     }
 }

@@ -3,6 +3,7 @@
 #include "core/building.h"
 #include "core/unit.h"
 #include "interface/game_view.h"
+#include "interface/hud.h"
 #include "interface/interface.h"
 #include "render/map_view.h"
 #include "test_support.h"
@@ -373,8 +374,30 @@ static void test_radar_fade_counter(void)
     free(data);
 }
 
+/* UpdateIconImage (0x40dba0): the clock's quadrants from 12 o'clock, the
+   tangent edges per row, and the rows it never reaches. */
+static void test_production_sweep(void)
+{
+    const int w = 60, h = 47, cx = 30, cy = 23;
+    EXPECT(!hud_sweep_revealed(cx, cy - 5, w, h, 0));
+    EXPECT(hud_sweep_revealed(cx, cy - 5, w, h, 1) == false);           /* tan 1 deg * 5 rows < 1 pixel */
+    EXPECT(hud_sweep_revealed(cx + 3, cy - 5, w, h, 45));                /* x < 5 * 255 >> 8 (tan 45 truncates to 255) */
+    EXPECT(!hud_sweep_revealed(cx + 4, cy - 5, w, h, 45));
+    EXPECT(hud_sweep_revealed(w - 1, cy - 1, w, h, 90));                 /* tan 89 reaches the edge */
+    EXPECT(!hud_sweep_revealed(cx + 1, cy + 1, w, h, 90));
+    EXPECT(hud_sweep_revealed(cx + 1, cy + 1, w, h, 180));
+    EXPECT(!hud_sweep_revealed(cx - 1, cy + 1, w, h, 180));
+    EXPECT(hud_sweep_revealed(cx - 1, cy + 1, w, h, 270));
+    EXPECT(!hud_sweep_revealed(cx - 1, cy - 5, w, h, 270));
+    EXPECT(hud_sweep_revealed(cx - 1, cy - 5, w, h, 360));
+    EXPECT(!hud_sweep_revealed(cx + 3, 0, w, h, 360));                   /* the top row stays grey */
+    EXPECT(!hud_sweep_revealed(cx + 3, h - 1, w, h, 360));               /* so do the last rows */
+    EXPECT(hud_sweep_revealed(cx + 3, cy + cy - 2, w, h, 360));
+}
+
 int main(void)
 {
+    test_production_sweep();
     test_radar_fade_counter();
     test_primary_and_viewing();
     test_move_markers();

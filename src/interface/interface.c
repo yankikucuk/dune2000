@@ -1608,6 +1608,8 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
        (0x40cf09) */
     interface_advance_move_markers(interface, world);
     interface_expire_message_line(interface, world->ticks);
+    interface->building_scroll_drawn = interface->building_scroll;    /* 0x43101b */
+    interface->unit_scroll_drawn = interface->unit_scroll;
     update_radar_fade(interface, world);
     update_tabs(interface, world);
     interface->response_count = 0;

@@ -90,7 +90,8 @@ typedef struct Interface {
     MapView view;
     int cursor_mode;
     int sidebar_page;
-    int building_scroll, unit_scroll;       /* first visible icon of each column */
+    int building_scroll, unit_scroll;       /* first visible icon of each column (0x50efb0 / 0x50efb4) */
+    int building_scroll_drawn, unit_scroll_drawn;   /* the positions drawn last frame (0x50efb8 / 0x50efbc) */
     int place_type;                         /* building type being placed in mode 1 */
     Selection selection;
     bool dragging;

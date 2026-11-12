@@ -41,6 +41,11 @@ void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, i
 void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                       const HudAssets *assets);
 
+/* UpdateIconImage (0x40dba0): whether the production clock has turned
+   pixel (x, y) of a width x height icon back to colour at `angle` degrees
+   (progress >> 6), quadrant by quadrant with the 8.8 tangent table. */
+bool hud_sweep_revealed(int x, int y, int width, int height, int angle);
+
 /* The mouse cursor; `remap` (or NULL) maps its game-palette colours to the shown palette. */
 void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data, const uint8_t *remap);
 
