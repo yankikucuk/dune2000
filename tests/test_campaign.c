@@ -110,7 +110,7 @@ static void test_events(void)
     EXPECT(world->sides[0].lists[OBJECT_UNIT].count == 2);     /* INTERVAL 10 x 2 added two tanks */
     EXPECT(!world->won);
     /* killing the enemy's only unit wins through UNITSDESTROYED */
-    unit_kill(world, 1, enemy, 0, NO_OBJECT, 13);
+    unit_kill(world, 1, enemy);
     for (int i = 0; i < 200 && !world->won; i++) world_tick(world);
     EXPECT(world->won && !world->lost && world->campaign.outcome_announced);
     /* outside network games a win does not reveal the map (0x431aee) */
@@ -174,7 +174,7 @@ static void test_outcome_and_save(void)
     fclose(stream);
     EXPECT(!save_game_read_header(path, &read_header));
     remove(path);
-    unit_kill(world, 1, enemy, 0, NO_OBJECT, 13);
+    unit_kill(world, 1, enemy);
     for (int i = 0; i < 200 && !world->won; i++) world_tick(world);
     EXPECT(world->won);
     free(copy);

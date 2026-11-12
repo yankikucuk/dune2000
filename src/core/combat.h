@@ -50,17 +50,22 @@ bool unit_guard_fire(struct World *world, struct Side *side, GameObject *object)
 /* DamageTiles (0x485530): a hit at pixel (x, y) with the bullet's warhead.
    `height` is the burst's height in 16.16 pixels: above 6 pixels it is an
    air burst that hurts only aircraft, otherwise only buildings and ground
-   units are hit. */
+   units are hit, and a ground burst on a mature spice bloom only sets the
+   bloom off. Damage falls off with the distance (see splash_damage). */
 void combat_damage_tiles(struct World *world, int x, int y, int32_t height, int bullet_type, int firer_side,
                          uint16_t firer_index);
 
-/* Kill a unit (0x485030 with the counters of 0x487b30 / DamageTiles). */
-void unit_kill(struct World *world, int side, uint16_t index, int killer_side, uint16_t killer_index, int animation);
+/* DamageTiles with its last argument, the Deviator bit (bullet flags
+   0x40, passed by the bullet's hit paths): hit vehicles of another side
+   change over to the firer. */
+void combat_damage_tiles_deviating(struct World *world, int x, int y, int32_t height, int bullet_type, int firer_side,
+                                   uint16_t firer_index, bool deviates);
 
-/* KillUnit (0x485030) alone: the death animation, explosions, cry, the
-   saboteur / Sardaukar blast and the dying state, without the loss
-   counters or the "unit lost" voice (a unit entering a building). */
-void unit_kill_body(struct World *world, int side, uint16_t index, int killer_side, int animation);
+/* KillUnit (0x485030): a carried unit is used up, a carryall's cargo dies
+   with it, the death animation, explosions and cry, hit points 0, state
+   17, and the Sardaukar / saboteur blast. The loss and kill counters and
+   the "unit lost" voice belong to the callers. */
+void unit_kill(struct World *world, int side, uint16_t index);
 
 /* Cloaking (0x487850) and the hidden test (0x487830). */
 void unit_cloak_tick(struct World *world, int side, Unit *unit, int x, int y);

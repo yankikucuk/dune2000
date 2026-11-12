@@ -178,7 +178,7 @@ static void test_fire_and_damage(void)
     for (int i = 0; i < 300 && enemy->state != UNIT_STATE_DYING; i++) {
         world_tick(world);
         if (enemy->hit_points < hp) {
-            EXPECT(hp - enemy->hit_points == 30);
+            EXPECT(hp - enemy->hit_points > 0 && hp - enemy->hit_points <= 30);    /* 30 at most: the splash falls off */
             hp = enemy->hit_points;
             hits++;
         }
@@ -236,7 +236,7 @@ static void test_homing_missile(void)
         world_tick(world);
         ticks++;
     }
-    EXPECT(target_object->as.unit.hit_points == 400 - 120 && ticks < 600);
+    EXPECT(target_object->as.unit.hit_points < 400 && target_object->as.unit.hit_points >= 400 - 120 && ticks < 600);
     free(world);
     free(data);
 }
@@ -321,6 +321,108 @@ static void test_ground_wear(void)
     free(data);
 }
 
+/* DamageTiles splash (0x485729, 0x485ad5): square pre-test, then the
+   Euclidean distance d < r and trunc(base * (r - d) / r). Radius 24, the
+   gun's base 60 against armour class 0. */
+static int32_t splash_on_soldier(int dx, int dy)
+{
+    GameData *data = make_data();
+    data->templates.units[INFANTRY].hit_points = 1000;
+    World *world = make_world(data, 24);
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 8, 8, 8, 8, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], foot)->as.unit;
+    combat_damage_tiles(world, (unit->x >> 16) + dx, (unit->y >> 16) + dy, 0, GUN, 0, NO_OBJECT);
+    int32_t damage = 1000 - unit->hit_points;
+    free(world);
+    free(data);
+    return damage;
+}
+
+static void test_splash_falloff(void)
+{
+    EXPECT(splash_on_soldier(0, 0) == 60);
+    EXPECT(splash_on_soldier(12, 0) == 30);
+    EXPECT(splash_on_soldier(0, -18) == 15);
+    EXPECT(splash_on_soldier(10, 10) == 24);     /* d = 14.14: 60 * 9.86 / 24 = 24.6 */
+    EXPECT(splash_on_soldier(20, 20) == 0);      /* inside the square, outside the circle */
+    EXPECT(splash_on_soldier(24, 0) == 0);
+    EXPECT(splash_on_soldier(23, 0) == 2);
+}
+
+/* ClosestBuildingTile (0x4853c0): a building is measured from the centre
+   of its solid cell nearest to the hit tile, not from its picture. */
+static void test_building_splash_from_nearest_solid_cell(void)
+{
+    GameData *data = make_data();
+    BuildingTemplate *b = &data->templates.buildings[TURRET];
+    b->footprint = 0x33;
+    b->solid_mask = 0x02;    /* only the top right cell of the 2 x 2 is solid */
+    b->width_px = 64;
+    b->height_px = 64;
+    b->primary_weapon = 0xff;
+    World *world = make_world(data, 24);
+    uint16_t index = building_spawn(world, 1, TURRET, 10, 10, true, true, true);
+    Building *building = &side_object(&world->sides[1], index)->as.building;
+    combat_damage_tiles(world, 10 * 32 + 16, 11 * 32 + 16, 0, GUN, 0, NO_OBJECT);    /* the bottom left cell */
+    EXPECT(building->hit_points == 500);    /* the solid cell lies 32 * sqrt 2 away */
+    combat_damage_tiles(world, 11 * 32 + 16, 10 * 32 + 16 + 12, 0, GUN, 0, NO_OBJECT);
+    EXPECT(building->hit_points == 470);
+    EXPECT(building->attacker_side == 0 && building->attacker_index == NO_OBJECT);
+    free(world);
+    free(data);
+}
+
+/* A worm brought to 0 hit points keeps 1 (0x485c35); the firer is
+   credited all the same. */
+static void test_worm_survives_damage(void)
+{
+    GameData *data = make_data();
+    data->templates.units[LAUNCHER].special_kind = KIND_SANDWORM;
+    data->templates.units[LAUNCHER].hit_points = 10;
+    World *world = make_world(data, 24);
+    uint16_t worm = unit_spawn(world, 1, LAUNCHER, 8, 8, 8, 8, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], worm)->as.unit;
+    combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, 0, MISSILE, 0, 7);
+    EXPECT(unit->hit_points == 1 && unit->state != UNIT_STATE_DYING);
+    EXPECT(world->sides[0].enemy_units_destroyed == 1 && world->sides[1].units_lost == 0);
+    EXPECT(unit->attacker_side == 0 && unit->attacker_index == 7);
+    free(world);
+    free(data);
+}
+
+/* A ground burst on a mature bloom sets it off and hurts nothing; an
+   immature bloom does not stop the damage. */
+static void test_burst_on_bloom(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 8, 8, 8, 8, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], foot)->as.unit;
+    int entry = specials_add(world, 8, 8, 100, BLOOM_FIRST_STAGE + 1, 0, 0);
+    combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, 0, GUN, 0, NO_OBJECT);
+    EXPECT(unit->hit_points == 100 && !world->specials.entries[entry].active);
+    entry = specials_add(world, 8, 8, 100, BLOOM_FIRST_STAGE, 0, 0);
+    combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, 0, GUN, 0, NO_OBJECT);
+    EXPECT(unit->hit_points == 40 && world->specials.entries[entry].active);
+    free(world);
+    free(data);
+}
+
+/* The neutral side turns hostile when the local player hits it, with
+   the NeutralBecomeHostile text of the victim's house (0x487ad8). */
+static void test_neutral_becomes_hostile(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    world->diplomacy[0][1] = world->diplomacy[1][0] = 2;
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 8, 8, 8, 8, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], foot)->as.unit;
+    combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, 0, SMALL_GUN, 0, NO_OBJECT);
+    EXPECT(world->diplomacy[0][1] == 1 && world->diplomacy[1][0] == 1);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_weapon_choice_and_range();
@@ -330,5 +432,10 @@ int main(void)
     test_homing_missile();
     test_crush_and_cloak();
     test_ground_wear();
+    test_splash_falloff();
+    test_building_splash_from_nearest_solid_cell();
+    test_worm_survives_damage();
+    test_burst_on_bloom();
+    test_neutral_becomes_hostile();
     return 0;
 }

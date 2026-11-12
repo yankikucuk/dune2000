@@ -50,8 +50,14 @@ void specials_tick(struct World *world);
    sand or spice tiles within r tiles. */
 void specials_spread_spice(struct World *world, int x, int y, int radius);
 
-/* 0x486e70: a unit entered (x, y); takes a crate or bursts a mature bloom.
-   Returns true when a special was consumed. */
+/* DamageTiles' bloom test (0x485550..0x4855e3): a ground burst on a
+   mature bloom (stage 8..10) spreads spice 4 / 5 / 6 and starts the
+   bloom over. True when it did, and then the burst hurts nothing. */
+bool specials_hit_bloom(struct World *world, int x, int y);
+
+/* 0x486e70: a unit chose (x, y) as its next tile; takes a crate or bursts
+   a mature bloom there. Returns true only for the unit crate, the one
+   case after which MoveUnit plans its route again. */
 bool specials_enter_cell(struct World *world, int side, uint16_t unit_index, int x, int y);
 
 #endif

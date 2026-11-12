@@ -484,7 +484,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
 
 /* 0x4854d0: the unit stands on a building cell, or reserved one as its
    next tile while that reservation is marked. */
-static bool unit_on_building_cell(World *world, const Unit *unit)
+bool unit_on_building_cell(World *world, const Unit *unit)
 {
     if (map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_BUILDING) return true;
     return (unit->flags & UNIT_BLOCK_TO_MARKED)
@@ -1094,7 +1094,11 @@ static bool state_dying(World *world, Side *side, GameObject *object)
         }
         return true;
     }
-    unit_release_cells(world, object, side->index);
+    /* 0x4820dc: an aircraft clears its bit 23; a used-up unit (0x400000)
+       or an aircraft (0x40) leaves the ground cells alone, so an MCV that
+       became a yard or a unit that changed sides does not free the cell
+       its successor now holds */
+    if ((unit->flags & UNIT_AIR) || !(unit->flags & UNIT_CONSUMED)) unit_release_cells(world, object, side->index);
     return false;
 }
 
@@ -1860,13 +1864,16 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
         unit->cargo--;
         return;
     }
-    /* 0x483665: EX_DEVDEATH (silent) and the blast, which kills the
-       Devastator itself through the ordinary damage path */
-    int death = templates->special_ids[84];    /* EX_DEVDEATH */
+    /* 0x483630: the Devastator turns dying first, so its own blast passes
+       it by: EX_DEVDEATH (silent), the loss booked to its side without a
+       "unit lost" voice or a death explosion, then the blast */
+    unit_set_state(world, object, UNIT_STATE_DYING);
+    int death = templates->special_ids[84];    /* EX_DEVDEATH 0x6cec6c */
     if (death != 0xff) explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
+    side->units_lost++;
+    side->units_lost_per_template[unit->template_index]++;
     int bullet = templates->special_ids[51];   /* the Devastator bullet 0x6cec4b */
     if (bullet != 0xff) combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, 6, bullet, side->index, object->index);    /* raw 6: a ground blast */
-    if (unit->state != UNIT_STATE_DYING) unit_kill(world, side->index, object->index, side->index, object->index, 0);
 }
 
 /* State 32: the thumper. */
@@ -2001,7 +2008,7 @@ static void state_enter_building(World *world, Side *side, GameObject *object)
     unit_set_animation(world, unit, 0);
     side->units_lost++;
     side->units_lost_per_template[unit->template_index]++;
-    unit_kill_body(world, side->index, object->index, side->index, 0);
+    unit_kill(world, side->index, object->index);
 }
 
 /* 0x47ff55, every 16 ticks: while stealth is on the meter drains by 4 and,
@@ -2189,38 +2196,52 @@ bool unit_update(World *world, Side *side, GameObject *object)
     return true;
 }
 
+/* 0x456200 for a vehicle: the old record's next-tile reservation (bit 28)
+   is marked again for the new side, as a vehicle cell. */
+static void mark_transferred_next_tile(World *world, const Unit *unit, int new_side)
+{
+    if (!(unit->flags & UNIT_BLOCK_TO_MARKED) || !map_contains(&world->map, unit->next_tile_x, unit->next_tile_y)) return;
+    MapCell *cell = map_cell(&world->map, unit->next_tile_x, unit->next_tile_y);
+    cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (uint32_t)new_side | CELL_VEHICLE_OR_BUILDING;
+}
+
 uint16_t unit_transfer_side(World *world, int side_index, uint16_t index, int new_side, bool keep_state)
 {
     Side *side = &world->sides[side_index];
     GameObject *old = side_object(side, index);
     Unit *unit = &old->as.unit;
-    const UnitTemplate *template = template_of(world, unit);
-    if (template->infantry) {
-        unit_kill(world, side_index, index, new_side, NO_OBJECT, ANIMATION_DEATH_LAST);
+    if (unit->flags & UNIT_CONSUMED) return NO_OBJECT;
+    /* the cells are released first; the flags (bit 28 included) stay
+       as they were for the copy */
+    uint32_t flags = unit->flags;
+    unit_release_cells(world, old, side_index);
+    unit->flags = flags;
+    if (template_of(world, unit)->infantry) {
+        /* soldiers do not change sides: they vanish, uncounted (0x4562e0) */
+        unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;
+        unit_set_state(world, old, UNIT_STATE_DYING);
         return NO_OBJECT;
     }
-    unit_release_cells(world, old, side_index);
     uint16_t copy = unit_spawn(world, new_side, unit->template_index, unit->tile_x, unit->tile_y, unit->tile_x, unit->tile_y, 0, 0);
-    if (copy == NO_OBJECT) return NO_OBJECT;
-    Unit *fresh = &side_object(&world->sides[new_side], copy)->as.unit;
-    fresh->hit_points = unit->hit_points;
-    fresh->x = unit->x;
-    fresh->y = unit->y;
-    fresh->facing = unit->facing;
-    fresh->turret_facing = unit->turret_facing;
-    fresh->cargo = unit->cargo;
-    fresh->flags |= UNIT_SUPPRESS_HARVATTACK;
+    if (copy == NO_OBJECT) return NO_OBJECT;    /* the old unit stays, its cells already released (as the original) */
+    GameObject *fresh_object = side_object(&world->sides[new_side], copy);
+    Unit *fresh = &fresh_object->as.unit;
+    *fresh = *unit;    /* rep movsd of the whole record (0x45645b) */
+    fresh->selected = 0;
+    fresh->attacker_side = NO_SIDE;
+    fresh->attacker_index = NO_OBJECT;
+    fresh->ticks_since_hit = 0xff;
+    fresh->target_side = NO_SIDE;
     fresh->target_index = NO_OBJECT;
-    fresh->group = 0xff;
-    if (!keep_state) {
-        fresh->state = UNIT_STATE_TRAVEL;
-        fresh->previous_state = 1;
-    } else {
-        fresh->state = unit->state;
-    }
     unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;
-    unit->death_delay = 0;
-    unit->state = UNIT_STATE_DYING;
+    fresh->previous_state = 2;
+    fresh->destination_x = fresh->next_tile_x;
+    fresh->destination_y = fresh->next_tile_y;
+    fresh->group = 0xff;
+    if (!keep_state) unit_set_state(world, fresh_object, UNIT_STATE_TRAVEL);
+    mark_transferred_next_tile(world, fresh, new_side);
+    fresh->flags |= UNIT_SUPPRESS_HARVATTACK;
+    unit_set_state(world, old, UNIT_STATE_DYING);
     return copy;
 }
 

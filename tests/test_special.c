@@ -73,7 +73,7 @@ static GameData *make_data(void)
         t->bullets[b].hit_explosion = -1;
         t->bullet_facing_frames[b] = 1;
     }
-    t->bullets[DEV_BULLET].damage = 500;
+    t->bullets[DEV_BULLET].damage = 1000;    /* 333 at the next tile with the falloff */
     t->bullets[DEVIATOR_BULLET].damage = 1;
     t->bullets[DEVIATOR_BULLET].flags = BULLET_DEVIATES;    /* bullet flag 0x40, as the shipped DEVIATOR gas */
     t->bullets[WARHEAD_BULLET].damage = 200;
@@ -245,7 +245,10 @@ static void test_devastator_deviator_repair(void)
         world_tick(world);
         ticks++;
     }
-    EXPECT(side->lists[OBJECT_UNIT].count == 2 && world->sides[1].lists[OBJECT_UNIT].count == 0);
+    /* the old record stays, invisible and used up, for its dying delay (0x456478) */
+    const Unit *old_record = &side_object(&world->sides[1], enemy)->as.unit;
+    EXPECT(side->lists[OBJECT_UNIT].count == 2 && old_record->state == UNIT_STATE_DYING
+           && (old_record->flags & (UNIT_NOT_DRAWN | UNIT_CONSUMED)) == (UNIT_NOT_DRAWN | UNIT_CONSUMED));
     Unit *turned = NULL;
     for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
         if (side_object(side, i)->as.unit.template_index == TANK) turned = &side_object(side, i)->as.unit;
@@ -530,6 +533,37 @@ static void test_factory_lookup_by_type_id(void)
     free(data);
 }
 
+/* Crate pick-up (0x486e70): only the unit crate answers true, the
+   explosive crate blasts its tile with the crate bullet (0x6cec2f), the
+   cash crate pays, and every crate is used up. */
+static void test_crates(void)
+{
+    GameData *data = make_data();
+    data->templates.special_ids[23] = GUN;    /* the crate bullet */
+    data->vars.crate_cash = 700;
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t picker = unit_spawn(world, 0, TANK, 5, 5, 5, 5, 0, 0);
+    uint16_t bystander = unit_spawn(world, 1, TANK, 6, 6, 6, 6, 0, 0);
+    Unit *victim = &side_object(&world->sides[1], bystander)->as.unit;
+    int32_t cash = side->cash_drip;
+    specials_add(world, 6, 5, 100, CRATE_CASH, 0, 0);
+    EXPECT(!specials_enter_cell(world, 0, picker, 6, 5) && side->cash_drip == cash + 700);
+    EXPECT(!(map_cell(&world->map, 6, 5)->flags & CELL_SPECIAL));
+    specials_add(world, 6, 6, 100, CRATE_EXPLODE, 0, 0);
+    EXPECT(!specials_enter_cell(world, 0, picker, 6, 6));
+    EXPECT(victim->hit_points == 300 - 60 && victim->attacker_side == 0 && victim->attacker_index == NO_OBJECT);
+    int units = side->lists[OBJECT_UNIT].count;
+    specials_add(world, 4, 4, 100, CRATE_UNIT, 0, 0);
+    EXPECT(specials_enter_cell(world, 0, picker, 4, 4));
+    int arrived = side->lists[OBJECT_UNIT].count - units;
+    EXPECT(arrived == 1 || arrived == 5);
+    /* nothing there: false, and so for a worm */
+    EXPECT(!specials_enter_cell(world, 0, picker, 4, 4));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_carryall_lift();
@@ -544,5 +578,6 @@ int main(void)
     test_fremen_call_slots_and_blocked_exit();
     test_factory_lookup_by_type_id();
     test_death_hand_target_and_palace();
+    test_crates();
     return 0;
 }

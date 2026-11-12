@@ -118,7 +118,8 @@ static void land(World *world, Side *side, Bullet *bullet)
     if (bullet->type == templates->special_ids[SPECIAL_ID_SPICE_BULLET]) {
         seed_spice(world, bullet->target_x / TILE_PIXELS, bullet->target_y / TILE_PIXELS);
     }
-    combat_damage_tiles(world, bullet->target_x, bullet->target_y, bullet->height, bullet->type, side->index, bullet->firer_index);
+    combat_damage_tiles_deviating(world, bullet->target_x, bullet->target_y, bullet->height, bullet->type, side->index,
+                                  bullet->firer_index, (bullet->flags & BULLET_DEVIATES) != 0);
     int hit = templates->bullets[bullet->type].hit_explosion;
     if (hit >= 0) {
         explosion_spawn_audible(world, side->index, hit, (int32_t)bullet->target_x << 16, (int32_t)bullet->target_y << 16,

@@ -1,4 +1,5 @@
 #include "core/specials.h"
+#include "core/building.h"
 #include "core/bullet.h"
 #include "core/combat.h"
 #include "core/explosion.h"
@@ -180,85 +181,183 @@ static void deactivate(World *world, SpecialEntry *entry)
     map_cell(&world->map, entry->x, entry->y)->flags &= ~(uint32_t)CELL_SPECIAL;
 }
 
-/* Crate type 4: a random unit template, rerolled for the kinds that cannot
-   stand on the ground; infantry arrive as five. */
-static void deliver_crate_unit(World *world, int side, int x, int y)
+bool specials_hit_bloom(World *world, int x, int y)
+{
+    /* DamageTiles 0x485550..0x4855e3: 0x436600 finds the entry, stages
+       8 / 9 / 10 spread spice 4 / 5 / 6, then 0x436da0 starts it over */
+    if (!map_contains(&world->map, x, y)) return false;
+    int index = find_entry_at(&world->specials, x, y);
+    if (index == NO_SPECIAL) return false;
+    SpecialEntry *entry = &world->specials.entries[index];
+    if (entry->stage <= BLOOM_FIRST_STAGE || entry->stage > BLOOM_LAST_STAGE) return false;
+    specials_spread_spice(world, x, y, entry->stage - 4);
+    bloom_reset(world, entry);
+    return true;
+}
+
+/* 0x436660: take the special at (x, y). A crate is deactivated, a mature
+   bloom (stage 8..10) is started over before it bursts, an immature one
+   stays; returns the type or stage, CRATE_NOTHING when there is none. */
+#define CRATE_NOTHING 0xb
+static int take_special(World *world, int x, int y)
+{
+    int index = find_entry_at(&world->specials, x, y);
+    if (index == NO_SPECIAL) return CRATE_NOTHING;
+    SpecialEntry *entry = &world->specials.entries[index];
+    int stage = entry->stage;
+    if (stage == BLOOM_FIRST_STAGE) return stage;
+    if (stage > BLOOM_FIRST_STAGE && stage <= BLOOM_LAST_STAGE) {
+        bloom_reset(world, entry);
+        return stage;
+    }
+    deactivate(world, entry);
+    return stage;
+}
+
+/* The crate's explosion at the centre of its tile, with the explosion
+   template's sound for the local side only (0x486f12..0x486f63). */
+static void crate_explosion(World *world, int side, int special_id, int x, int y)
+{
+    int type = world->data->templates.special_ids[special_id];
+    if (type == 0xff) return;
+    explosion_spawn(world, side, type, (x * TILE_PIXELS + 16) << 16, (y * TILE_PIXELS + 16) << 16, 0, 0, 0, 0, 0);
+    if (side == world->local_side) world_sound_at(world, world->data->templates.explosions[type].sound, x, y);
+}
+
+/* MyVersionOfUnit (0x455490) of a type drawn as rand % unit template
+   count. A type no template carries gives 0xff in the original, which
+   then reads past the template table; the port draws again. */
+static int draw_crate_unit(World *world, const Side *side)
+{
+    for (;;) {
+        int type = (int)(rng_next(&world->rng) % (uint32_t)world->data->templates.unit_count);
+        int template_index = unit_house_version(world, side, type);
+        if (template_index >= 0) return template_index;
+    }
+}
+
+/* Crate type 4 (0x4870f4..0x487234): a unit of the picker's house, drawn
+   again while it is a sandworm, frigate, ornithopter, carryall or Death
+   Hand. An infantry draw brings five soldiers instead, each drawn anew
+   until it is infantry (any infantry kind, the first draw is not used). */
+static void deliver_crate_unit(World *world, int side_index, int x, int y)
 {
     const Templates *templates = &world->data->templates;
-    int template_index = 0;
-    for (int attempt = 0; attempt < 64; attempt++) {
-        template_index = rng_next(&world->rng) % 24;
-        if (template_index >= templates->unit_count) continue;
-        int kind = templates->units[template_index].special_kind;
-        if (kind != KIND_SANDWORM && kind != KIND_FRIGATE && kind != KIND_ORNITHOPTER && kind != KIND_CARRYALL
-            && kind != KIND_DEATH_HAND) {
-            break;
+    Side *side = &world->sides[side_index];
+    int template_index;
+    int kind;
+    do {
+        template_index = draw_crate_unit(world, side);
+        kind = templates->units[template_index].special_kind;
+    } while (kind == KIND_SANDWORM || kind == KIND_FRIGATE || kind == KIND_ORNITHOPTER || kind == KIND_CARRYALL
+             || kind == KIND_DEATH_HAND);
+    if (!templates->units[template_index].infantry) {
+        unit_spawn(world, side_index, template_index, x, y, x, y, 0, 0);
+        return;
+    }
+    for (int soldier = 0; soldier < 5; soldier++) {
+        do {
+            template_index = draw_crate_unit(world, side);
+        } while (!templates->units[template_index].infantry);
+        unit_spawn(world, side_index, template_index, x, y, x, y, 0, 0);
+    }
+}
+
+/* The hide crate (0x487016..0x4870e2): the whole map and the radar go
+   dark, then 0x487730 uncovers what the side still sees: eight passes of
+   the unit reveal 0x434cc0 (every unit once) and the sight circle of
+   every own building, centred half the template's size in tiles further
+   on (0x435fe0). */
+static void hide_map(World *world, int side_index)
+{
+    shroud_hide_all(&world->map);
+    for (int i = 0; i < world->radar.width * world->radar.height; i++) world->radar.visible[i] = 0;
+    for (int pass = 0; pass < 8; pass++) units_reveal_shroud(world);
+    Side *side = &world->sides[side_index];
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Building *building = &side_object(side, i)->as.building;
+        const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+        int left = (building->x / TILE_PIXELS) / 65536;
+        int top = (building->y / 65536 - template->height_px) / TILE_PIXELS;
+        shroud_reveal_circle(&world->map, &world->data->circles, left + template->width_px / 64,
+                             top + template->height_px / 64, template->sight_range, &world->radar);
+    }
+}
+
+/* The stealth crate (0x487410): units closer than 3 tiles (squared
+   distance below 9) start cloaking; a saboteur gets a full stealth meter
+   instead. */
+static void cloak_units_near(World *world, Side *side, int x, int y)
+{
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        int dx = unit->tile_x - x, dy = unit->tile_y - y;
+        if (dx * dx + dy * dy >= 9) continue;
+        if (world->data->templates.units[unit->template_index].special_kind == KIND_SABOTEUR) {
+            unit->cargo = SABOTEUR_STEALTH_FULL;
+        } else if (!unit_is_hidden(unit)) {
+            unit->cloak_timer = 0;
+            unit->flags |= UNIT_CAN_CLOAK;
         }
     }
-    int count = templates->units[template_index].infantry ? 5 : 1;
-    for (int i = 0; i < count; i++) {
-        unit_spawn(world, side, template_index, x, y, x, y, 0, 0);
+}
+
+#define SPECIAL_ID_CRATE_BULLET 23     /* 0x6cec2f: the explosive crate's bullet */
+#define SPECIAL_ID_CRATE_REVEAL 53     /* 0x6cec4d */
+#define SPECIAL_ID_CRATE_CASH 54       /* 0x6cec4e */
+#define SPECIAL_ID_CRATE_HIDE 55       /* 0x6cec4f */
+#define SPECIAL_ID_CRATE_STEALTH 56    /* 0x6cec50 */
+#define SPECIAL_ID_CRATE_EXPLODE 58    /* 0x6cec52 EX_WHITEN1 */
+
+/* The explosive crate (0x487243): EX_WHITEN1 and the crate bullet's
+   blast at the tile centre, credited to the picker with no firer. */
+static void explode_crate(World *world, int side, int x, int y)
+{
+    crate_explosion(world, side, SPECIAL_ID_CRATE_EXPLODE, x, y);
+    int bullet = world->data->templates.special_ids[SPECIAL_ID_CRATE_BULLET];
+    if (bullet != 0xff) {
+        combat_damage_tiles(world, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, 0, bullet, side, NO_OBJECT);
     }
 }
 
 bool specials_enter_cell(World *world, int side_index, uint16_t unit_index, int x, int y)
 {
-    int index = find_entry_at(&world->specials, x, y);
-    if (index == NO_SPECIAL) {
-        return false;
-    }
-    SpecialEntry *entry = &world->specials.entries[index];
     Side *side = &world->sides[side_index];
     GameObject *object = side_object(side, unit_index);
     if (object->kind != OBJECT_UNIT || world->data->templates.units[object->as.unit.template_index].special_kind == KIND_SANDWORM) {
         return false;
     }
-    if (entry->stage >= BLOOM_FIRST_STAGE) {
-        if (entry->stage == BLOOM_FIRST_STAGE) {
-            return false;    /* an immature bloom is harmless */
-        }
-        specials_spread_spice(world, x, y, entry->stage - 4);   /* stages 8..10 spread 4 / 5 / 6 */
-        bloom_reset(world, entry);
-        return true;
-    }
-    switch (entry->stage) {
+    if (!(map_cell(&world->map, x, y)->flags & CELL_SPECIAL)) return false;
+    int stage = take_special(world, x, y);
+    switch (stage) {
     case CRATE_CASH:
         credits_add_cash(side, world->data->vars.crate_cash);
-        break;
+        crate_explosion(world, side_index, SPECIAL_ID_CRATE_CASH, x, y);
+        return false;
     case CRATE_EXPLODE:
-        /* EX_WHITEN1 and the crate bullet (0x6cec2f) are applied by the combat milestone */
-        break;
+        explode_crate(world, side_index, x, y);
+        return false;
     case CRATE_REVEAL:
-        if (side_index == world->local_side) {
-            shroud_reveal_all(&world->map, &world->radar);
-        }
-        break;
+        crate_explosion(world, side_index, SPECIAL_ID_CRATE_REVEAL, x, y);
+        if (side_index == world->local_side) shroud_reveal_all(&world->map, &world->radar);
+        return false;
     case CRATE_HIDE:
-        if (side_index == world->local_side) {
-            shroud_hide_all(&world->map);
-        }
-        break;
+        crate_explosion(world, side_index, SPECIAL_ID_CRATE_HIDE, x, y);
+        if (side_index == world->local_side) hide_map(world, side_index);
+        return false;
     case CRATE_UNIT:
         deliver_crate_unit(world, side_index, x, y);
-        break;
+        return true;    /* only the unit crate makes MoveUnit plan again (0x4871fa) */
     case CRATE_STEALTH:
-        /* 0x487410: units closer than 3 tiles (squared distance below 9)
-           start cloaking; a saboteur gets a full stealth meter instead */
-        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
-            Unit *unit = &side_object(side, i)->as.unit;
-            int dx = unit->tile_x - x, dy = unit->tile_y - y;
-            if (dx * dx + dy * dy >= 9) continue;
-            if (world->data->templates.units[unit->template_index].special_kind == KIND_SABOTEUR) {
-                unit->cargo = SABOTEUR_STEALTH_FULL;
-            } else if (!unit_is_hidden(unit)) {
-                unit->cloak_timer = 0;
-                unit->flags |= UNIT_CAN_CLOAK;
-            }
-        }
-        break;
+        cloak_units_near(world, side, x, y);
+        crate_explosion(world, side_index, SPECIAL_ID_CRATE_STEALTH, x, y);
+        return false;
+    case BLOOM_FIRST_STAGE + 1:
+    case BLOOM_FIRST_STAGE + 2:
+    case BLOOM_LAST_STAGE:
+        specials_spread_spice(world, x, y, stage - 4);    /* stages 8..10 spread 4 / 5 / 6 */
+        return false;
     default:
-        break;   /* "Someone picked up an unsupported crate type" */
+        return false;   /* nothing there, an immature bloom, or "an unsupported crate type" */
     }
-    deactivate(world, entry);
-    return true;
 }

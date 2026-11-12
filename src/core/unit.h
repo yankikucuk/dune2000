@@ -122,6 +122,10 @@ bool unit_order_move(struct World *world, struct Side *side, GameObject *object,
 /* 0x456200: hand a unit to another side (deviation, capture). Returns the new index. */
 uint16_t unit_transfer_side(struct World *world, int side, uint16_t index, int new_side, bool keep_state);
 
+/* 0x4854d0: the unit stands on a building cell, or has reserved one as
+   its next tile while that reservation is marked (bit 28). */
+bool unit_on_building_cell(struct World *world, const Unit *unit);
+
 /* 0x434cc0: reveal the shroud around one eighth of the friendly units. */
 void units_reveal_shroud(struct World *world);
 
