@@ -666,38 +666,33 @@ static void start_drive_to(World *world, Unit *unit, GameObject *object, int x, 
 
 /* ---- the states ---- */
 
+/* State 2, idle (0x4803a8). Soldiers stand (animation 0) every idle tick,
+   the Death Hand travels on, a bird flies to a random tile, a carrier
+   takes its next job; then a harvester on spice harvests and one off
+   spice does nothing more, while every other unit, on its phase tick or
+   with a target and when not hidden or fading (0x487830), guards, and
+   sweeps its turret when GuardFire finds nothing (0x48106e). */
 static void state_idle(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
-    if (template->special_kind == KIND_HARVESTER && map_spice_level(map_cell(&world->map, unit->tile_x, unit->tile_y)) > 0) {
-        unit_set_state(world, object, UNIT_STATE_HARVEST);
-        return;
-    }
+    if (template->infantry) unit_set_animation(world, unit, 0);
     if (template->special_kind == KIND_DEATH_HAND) {
         unit_set_state(world, object, UNIT_STATE_TRAVEL);    /* 0x480409: the missile never rests */
     }
     if (template->special_kind == KIND_BIRD) {
-        /* 0x48042b: a bird picks a random tile of the map and flies there */
         unit->destination_x = (uint8_t)(rng_next(&world->rng) % (uint32_t)world->map.width);
         unit->destination_y = (uint8_t)(rng_next(&world->rng) % (uint32_t)world->map.height);
         unit_set_state(world, object, UNIT_STATE_TRAVEL);
+    } else if (template->special_kind == KIND_CARRYALL || template->special_kind == KIND_FRIGATE) {
+        transport_carryall_idle(world, side, object);
+    }
+    if (template->special_kind == KIND_HARVESTER) {
+        if (map_spice_level(map_cell(&world->map, unit->tile_x, unit->tile_y)) > 0) {
+            unit_set_state(world, object, UNIT_STATE_HARVEST);
+        }
         return;
     }
-    if (template->special_kind == KIND_CARRYALL || template->special_kind == KIND_FRIGATE) {
-        if (transport_carryall_idle(world, side, object)) return;
-    } else if ((unit->flags & UNIT_AIR) && (unit->flags & UNIT_DELIVERY_FLIGHT)) {
-        unit->flags |= UNIT_LEAVING;
-        int exit_x = unit->tile_x, exit_y = unit->tile_y;
-        delivery_map_edge(world, &exit_x, &exit_y, 0);
-        unit->destination_x = (uint8_t)exit_x;
-        unit->destination_y = (uint8_t)exit_y;
-        unit_set_state(world, object, UNIT_STATE_TRAVEL);
-        return;
-    }
-    /* 0x480691: on the unit's phase tick, or with a target, a unit that is
-       not hidden or fading (0x487830) guards; when GuardFire finds nothing
-       the turret sweeps (0x48106e). Hidden units never open fire alone. */
     if ((world->ticks & 7) != (uint32_t)(object->index & 7) && unit->target_index == NO_OBJECT) return;
     if (unit_is_hidden(unit)) return;
     if (unit_guard_fire(world, side, object)) return;
@@ -1294,11 +1289,21 @@ static void state_leave_pad(World *world, Side *side, GameObject *object)
     unit->countdown = 50;
 }
 
-/* State 30: MCV deploy into a construction yard (spec 7.1.2). */
+/* State 30: MCV deploy into a construction yard (0x4833d9, spec 7.1.2).
+   A step in progress is finished towards the saved destination first;
+   then the MCV turns to facing 29 and the side's first construction-yard
+   template (house mask holds the side's house) is placed one tile up and
+   left. The original searches past the template count without end when
+   no template fits; the port gives up. A blocked area writes state 2
+   directly (no SetUnitState). The yard takes the MCV's share of hit
+   points through a float ratio (0x4834cb); the MCV is used up and dies
+   with its usual dying delay. */
 static void state_mcv_deploy(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     if (unit->steps_left > 0) {
+        unit->destination_x = unit->saved_destination_x;
+        unit->destination_y = unit->saved_destination_y;
         move_unit(world, side, object);
         return;
     }
@@ -1307,31 +1312,29 @@ static void state_mcv_deploy(World *world, Side *side, GameObject *object)
     int yard = -1;
     for (int i = 0; i < templates->building_count; i++) {
         const BuildingTemplate *template = &templates->buildings[i];
-        if (template->kind == BUILDING_KIND_CONSTRUCTION_YARD && (template->house_mask & (1u << side->house))) {
+        if ((template->house_mask & (1u << side->house)) && template->kind == BUILDING_KIND_CONSTRUCTION_YARD) {
             yard = i;
             break;
         }
     }
     if (yard < 0) return;    /* "Cannot find correct construction yard" */
     if (!building_mcv_area_free(world, unit->tile_x, unit->tile_y)) {
-        unit_set_state(world, object, UNIT_STATE_IDLE);
+        unit->state = UNIT_STATE_IDLE;
         return;
     }
     map_cell(&world->map, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_VEHICLE_OR_BUILDING;
+    float share = (float)((double)unit->hit_points / (double)template_of(world, unit)->hit_points);
     /* ModelAddBuilding with the yard animation on (0x4834a0) and S_BUILDUP
        for the local side (0x48350c) */
     uint16_t index = building_spawn(world, side->index, yard, unit->tile_x - 1, unit->tile_y - 1, false, false, false);
-    if (side->index == world->local_side) world_sound_at(world, 41, unit->tile_x, unit->tile_y);    /* S_BUILDUP */
-    if (index != NO_OBJECT) {
-        Building *building = &side_object(side, index)->as.building;
-        const UnitTemplate *template = template_of(world, unit);
-        if (template->hit_points > 0) {
-            building->hit_points = building->hit_points * unit->hit_points / template->hit_points;
-        }
-        building->flags |= BUILDING_HAS_SKIRT | BUILDING_NO_CONCRETE;
+    if (side->index == world->local_side) {
+        int sound = uib_find_key(&world->data->samples, "S_BUILDUP");
+        if (sound >= 0) world_sound_at(world, sound, unit->tile_x, unit->tile_y);
     }
-    unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;
-    unit->death_delay = 0;
+    if (index != NO_OBJECT) {
+        side_object(side, index)->as.building.hit_points = (int32_t)((double)templates->buildings[yard].hit_points * (double)share);
+    }
+    unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;    /* 0x483575: 0x600000 goes to the unit */
     unit_set_state(world, object, UNIT_STATE_DYING);
 }
 
@@ -2086,89 +2089,129 @@ static void saboteur_stealth_meter(Unit *unit)
     }
 }
 
-/* Prologue of UpdateUnit (spec 7.1.2). */
+/* 0x47ffb5..0x48005f: the attacker record is let go once that unit or
+   building is dying. A record of another kind only draws the warning
+   "Attacked by strange type" and stays. */
+static void drop_dead_attacker(World *world, Unit *unit)
+{
+    if (unit->attacker_index == NO_OBJECT) return;
+    GameObject *attacker = object_by_index(world, unit->attacker_side, unit->attacker_index);
+    if (attacker == NULL) return;
+    if ((attacker->kind == OBJECT_UNIT && attacker->as.unit.state == UNIT_STATE_DYING)
+        || (attacker->kind == OBJECT_BUILDING && attacker->as.building.state == BUILDING_STATE_DYING)) {
+        unit->attacker_index = NO_OBJECT;
+    }
+}
+
+/* 0x480063..0x480114: the target is let go when it is dying or no longer
+   a unit or building; a unit target also when it is used up, carried or
+   cloaked and its side is not friendly, or when it rides a carryall. A
+   friendly target stays, so a forced attack on an own or allied object
+   goes on. Carryalls keep their cargo in this field. */
+static void drop_lost_target(World *world, Side *side, Unit *unit)
+{
+    if (unit->target_index == NO_OBJECT || template_of(world, unit)->special_kind == KIND_CARRYALL) return;
+    GameObject *target = target_of(world, unit);
+    bool drop;
+    if (target == NULL) {
+        drop = true;
+    } else if (target->kind == OBJECT_UNIT) {
+        uint32_t flags = target->as.unit.flags;
+        drop = target->as.unit.state == UNIT_STATE_DYING
+            || ((flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_HIDDEN)) && world->diplomacy[side->index][unit->target_side] != 0)
+            || ((flags & UNIT_CARRIED) && !(flags & UNIT_AIR));
+    } else if (target->kind == OBJECT_BUILDING) {
+        drop = target->as.building.state == BUILDING_STATE_DYING;
+    } else {
+        drop = true;
+    }
+    if (drop) unit->target_index = NO_OBJECT;
+}
+
+/* 0x487d80: a deviated unit whose original side still plays (it has a
+   base or units, the flags of 0x43cd00). */
+static bool deviated_and_home_alive(const World *world, const Unit *unit)
+{
+    if (!(unit->flags & UNIT_DEVIATED) || unit->original_side >= SIDE_COUNT) return false;
+    return world->campaign.has_base[unit->original_side] || world->campaign.has_units[unit->original_side];
+}
+
+/* 0x48029f..0x48035c: +0x2a counts the ticks since the last hit (reset
+   by a hit, else counted on the unit's phase tick unless it rides a
+   carryall; past 100 the opponent's protection mark lapses). A
+   deviated unit whose home side still plays has its deviation timer
+   cut by 30 per hit, else run down by one per phase tick; at 0, off a
+   building cell and not used up, it is marked returned and goes home. */
+static void count_hits_and_deviation(World *world, Side *side, GameObject *object, bool phase_tick)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->flags & UNIT_JUST_HIT) {
+        unit->flags &= ~(uint32_t)UNIT_JUST_HIT;
+        unit->ticks_since_hit = 0;
+        if (deviated_and_home_alive(world, unit)) {
+            unit->deviation_timer = unit->deviation_timer < 30 ? 0 : (uint8_t)(unit->deviation_timer - 30);
+        }
+        return;
+    }
+    if (!phase_tick || (unit->flags & UNIT_CARRIED)) return;
+    if (unit->ticks_since_hit < 0xff) unit->ticks_since_hit++;
+    if (unit->ticks_since_hit > 100) unit->flags &= ~(uint32_t)UNIT_PROTECTION_DONE;
+    if (!deviated_and_home_alive(world, unit)) return;
+    if (unit->deviation_timer != 0) {
+        unit->deviation_timer--;
+        return;
+    }
+    if (unit_on_building_cell(world, unit) || (unit->flags & UNIT_CONSUMED)) return;
+    unit->flags = (unit->flags & ~(uint32_t)UNIT_DEVIATED) | UNIT_RETURNED_FROM_DEVIATION;
+    if (unit->original_side != side->index) {
+        unit_transfer_side(world, side->index, object->index, unit->original_side, false);
+    }
+}
+
+/* Smoke of a damaged vehicle (0x480151): none above half hit points;
+   otherwise a puff when ((rand & 1) + tick) & 3 is 0, jittered by
+   (rand & 7) - 4 / (rand & 3) - 2 pixels, and the timer runs down every
+   fourth tick. */
+static void vehicle_smoke(World *world, Side *side, Unit *unit, const UnitTemplate *template)
+{
+    if (template->infantry || unit->smoke_timer == 0) return;
+    if ((uint32_t)unit->hit_points > (uint32_t)template->hit_points / 2) {
+        unit->smoke_timer = 0;
+        return;
+    }
+    if ((((rng_next(&world->rng) & 1) + world->ticks) & 3) == 0) {
+        int jitter_y = (int)(rng_next(&world->rng) & 3) - 2;
+        int jitter_x = (int)(rng_next(&world->rng) & 7) - 4;
+        int smoke = world->data->templates.special_ids[59];   /* 0x6cec53 */
+        explosion_spawn(world, side->index, smoke, (unit->x / 65536 + jitter_x) << 16, (unit->y / 65536 + jitter_y) << 16,
+                        unit->altitude, 0, 0, 0, 0);
+    }
+    if ((world->ticks & 3) == 0) unit->smoke_timer--;
+}
+
+/* Prologue of UpdateUnit (0x47fe60..0x480392, spec 7.1.2). */
 static void prologue(World *world, Side *side, GameObject *object)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
     if (template->infantry) {
-        if (!(unit->flags & UNIT_AIR)) combat_crush_check(world, side, object);
+        combat_crush_check(world, side, object);
         /* 0x47ff03: the frame of every infantry animation (walking, firing,
            crawling, dying, fidgeting) advances here, once per tick in every
            state, not only while idle */
         infantry_fidget(world, unit);
-        if (unit->state == UNIT_STATE_DYING) return;
     }
-    if ((unit->flags & UNIT_REGENERATES) && unit->hit_points < template->hit_points / 2 && (world->ticks & 3) == 0) {
+    /* 0x47ff0b: regeneration below half (hp * 2 < max) every fourth tick */
+    if ((unit->flags & UNIT_REGENERATES) && (uint32_t)unit->hit_points * 2 < (uint32_t)template->hit_points
+        && (world->ticks & 3) == 0) {
         unit->hit_points++;
     }
     if (template->special_kind == KIND_SABOTEUR && (world->ticks & 15) == 0) saboteur_stealth_meter(unit);
-    if (unit->reload_countdown > 0) {
-        unit->reload_countdown--;
-    }
+    if (unit->reload_countdown > 0) unit->reload_countdown--;
     unit_cloak_tick(world, side->index, unit, unit->tile_x, unit->tile_y);
-    if (unit->attacker_index != NO_OBJECT) {
-        GameObject *attacker = object_by_index(world, unit->attacker_side, unit->attacker_index);
-        if (attacker == NULL || attacker->kind == OBJECT_FREE
-            || (attacker->kind == OBJECT_UNIT && attacker->as.unit.state == UNIT_STATE_DYING)
-            || (attacker->kind == OBJECT_BUILDING && attacker->as.building.state == BUILDING_STATE_DYING)) {
-            unit->attacker_index = NO_OBJECT;
-        }
-    }
-    if (unit->target_index != NO_OBJECT && template->special_kind != KIND_CARRYALL) {
-        GameObject *target = target_of(world, unit);
-        bool drop = target == NULL || target->kind == OBJECT_FREE
-                 || (target->kind == OBJECT_UNIT && target->as.unit.state == UNIT_STATE_DYING)
-                 || (target->kind == OBJECT_BUILDING && target->as.building.state == BUILDING_STATE_DYING)
-                 || world->diplomacy[side->index][unit->target_side] == 0;
-        if (!drop && target->kind == OBJECT_UNIT) {
-            /* 0x4800ed: a hostile target that has cloaked, been used up or
-               been picked up is let go, and so is any target riding a
-               carryall (carried but not itself an aircraft) */
-            uint32_t flags = target->as.unit.flags;
-            drop = (flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_HIDDEN))
-                   || ((flags & UNIT_CARRIED) && !(flags & UNIT_AIR));
-        }
-        if (drop) unit->target_index = NO_OBJECT;
-    }
-    if ((unit->flags & UNIT_DEVIATED) && (world->ticks & 7) == 0) {
-        if (unit->deviation_timer > 0) unit->deviation_timer--;
-        if (unit->deviation_timer == 0 && !(map_cell(&world->map, unit->tile_x, unit->tile_y)->flags & CELL_BUILDING)) {
-            unit->flags &= ~(uint32_t)UNIT_DEVIATED;
-            unit_transfer_side(world, side->index, object->index, unit->original_side, false);
-            return;
-        }
-    }
-    /* smoke of a damaged vehicle (0x480151): none above half hit points;
-       otherwise a puff when ((rand & 1) + tick) & 3 is 0, jittered by
-       (rand & 7) - 4 / (rand & 3) - 2 pixels, and the timer runs down every
-       fourth tick */
-    if (!template->infantry && unit->smoke_timer > 0) {
-        if (unit->hit_points > template->hit_points / 2) {
-            unit->smoke_timer = 0;
-        } else {
-            if ((((rng_next(&world->rng) & 1) + world->ticks) & 3) == 0) {
-                int jitter_y = (int)(rng_next(&world->rng) & 3) - 2;
-                int jitter_x = (int)(rng_next(&world->rng) & 7) - 4;
-                int smoke = world->data->templates.special_ids[59];   /* 0x6cec53 */
-                if (smoke != 0xff) {
-                    explosion_spawn(world, side->index, smoke, ((unit->x >> 16) + jitter_x) << 16,
-                                    ((unit->y >> 16) + jitter_y) << 16, unit->altitude, 0, 0, 0, 0);
-                }
-            }
-            if ((world->ticks & 3) == 0) unit->smoke_timer--;
-        }
-    }
-    /* +0x2b (0x480362): reset in the tick a shot is fired, else counted up on
-       the unit's own phase tick ((tick & 7) == (index & 7)); the turret is
-       drawn recoiled while it is 0 */
-    if (!(unit->flags & UNIT_DELIVERY_FLIGHT)) {
-        if (unit->flags & UNIT_FIRED) {
-            unit->ticks_since_shot = 0;
-        } else if ((world->ticks & 7) == (uint32_t)(object->index & 7) && unit->ticks_since_shot < 0xff) {
-            unit->ticks_since_shot++;
-        }
-    }
+    drop_dead_attacker(world, unit);
+    drop_lost_target(world, side, unit);
+    vehicle_smoke(world, side, unit, template);
     bool phase_tick = (world->ticks & 7) == (uint32_t)(object->index & 7);
     /* +0x2c (0x480231): on the phase tick a ground unit whose pixel
        position lies in its own tile counts up, else restarts (aircraft
@@ -2181,16 +2224,16 @@ static void prologue(World *world, Side *side, GameObject *object)
             unit->ticks_stationary = 0;
         }
     }
-    /* +0x2a (0x48029f): reset in the tick the unit is hit, else counted up
-       on its phase tick unless it rides a carryall; past 100 the
-       opponent's protection mark lapses */
-    if (unit->flags & UNIT_JUST_HIT) {
-        unit->ticks_since_hit = 0;
-    } else if (phase_tick && !(unit->flags & UNIT_CARRIED)) {
-        if (unit->ticks_since_hit < 0xff) unit->ticks_since_hit++;
-        if (unit->ticks_since_hit > 100) unit->flags &= ~(uint32_t)UNIT_PROTECTION_DONE;
+    count_hits_and_deviation(world, side, object, phase_tick);
+    /* +0x2b (0x48035f): reset in the tick a shot is fired, else counted up
+       on the unit's phase tick, delivery carriers included; the turret is
+       drawn recoiled while it is 0 */
+    if (unit->flags & UNIT_FIRED) {
+        unit->flags &= ~(uint32_t)UNIT_FIRED;
+        unit->ticks_since_shot = 0;
+    } else if (phase_tick && unit->ticks_since_shot < 0xff) {
+        unit->ticks_since_shot++;
     }
-    unit->flags &= ~(uint32_t)(UNIT_JUST_HIT | UNIT_FIRED);
 }
 
 bool unit_update(World *world, Side *side, GameObject *object)

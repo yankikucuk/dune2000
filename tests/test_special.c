@@ -257,7 +257,13 @@ static void test_devastator_deviator_repair(void)
     side_object(side, deviator)->as.unit.target_index = NO_OBJECT;
     unit_order_move(world, side, side_object(side, deviator), 2, 2);
     run(world, 240 * 8 + 40);
-    EXPECT(world->sides[1].lists[OBJECT_UNIT].count == 1);      /* it went home */
+    EXPECT(turned->flags & UNIT_DEVIATED);    /* a side with nothing left does not take it back (0x487d80) */
+    /* the used-up old record died without freeing the cell its copy holds (0x4820f2) */
+    EXPECT(map_cell(&world->map, turned->tile_x, turned->tile_y)->flags & CELL_VEHICLE_OR_BUILDING);
+    uint16_t home_guard = unit_spawn(world, 1, TANK, 28, 28, 28, 28, 0, 0);
+    run(world, 240 * 8 + 400);    /* the side status (0x43cd00) is refreshed one side at a time */
+    EXPECT(world->sides[1].lists[OBJECT_UNIT].count == 2);      /* it went home */
+    (void)home_guard;
     /* the repair pad: a damaged tank drives on, pays and is repaired */
     building_spawn(world, 1, PAD, 20, 20, true, false, true);
     uint16_t damaged = unit_spawn(world, 1, TANK, 24, 24, 24, 24, 0, 0);
@@ -610,6 +616,38 @@ static void test_sandworm_rules(void)
     free(data);
 }
 
+/* The prologue keeps a forced attack on an own unit (0x480063), and an
+   MCV (state 30, 0x4833d9) hands its share of hit points to the yard,
+   is used up and, dying, leaves the yard's centre cell alone (0x4820f2). */
+static void test_forced_attack_and_mcv(void)
+{
+    GameData *data = make_data();
+    data->templates.units[HARVESTER].special_kind = KIND_MCV;
+    data->templates.buildings[PALACE].kind = BUILDING_KIND_CONSTRUCTION_YARD;
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t tank = unit_spawn(world, 0, TANK, 4, 4, 4, 4, 0, 0);
+    uint16_t friend_tank = unit_spawn(world, 0, TANK, 8, 4, 8, 4, 0, 0);
+    Unit *attacker = &side_object(side, tank)->as.unit;
+    attacker->target_side = 0;
+    attacker->target_index = friend_tank;
+    world_tick(world);
+    EXPECT(attacker->target_index == friend_tank);
+    uint16_t mcv = unit_spawn(world, 0, HARVESTER, 16, 16, 16, 16, 0, 0);
+    GameObject *mcv_object = side_object(side, mcv);
+    mcv_object->as.unit.hit_points = 150;    /* half of 300 */
+    EXPECT(unit_set_state(world, mcv_object, UNIT_STATE_MCV_DEPLOY));
+    for (int i = 0; i < 60 && side->lists[OBJECT_BUILDING].count == 0; i++) world_tick(world);
+    EXPECT(side->lists[OBJECT_BUILDING].count == 1);
+    const Building *yard = &side_object(side, side_first(side, OBJECT_BUILDING))->as.building;
+    EXPECT(yard->hit_points == 500 && !(yard->flags & (BUILDING_HAS_SKIRT | BUILDING_NO_CONCRETE)));
+    EXPECT(mcv_object->as.unit.flags & UNIT_CONSUMED);
+    run(world, 40);
+    EXPECT(mcv_object->kind == OBJECT_FREE && (map_cell(&world->map, 16, 16)->flags & CELL_BUILDING));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_carryall_lift();
@@ -626,5 +664,6 @@ int main(void)
     test_death_hand_target_and_palace();
     test_crates();
     test_sandworm_rules();
+    test_forced_attack_and_mcv();
     return 0;
 }
