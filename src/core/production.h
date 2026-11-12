@@ -77,9 +77,12 @@ void production_cancel_unit(struct World *world, Side *side, int template_index)
    and the tech level of the next upgrade level is within the side's tech level. */
 bool production_can_upgrade(const struct World *world, const struct Side *side, int type_id);
 
+/* ModelUpgradePick (order 45, 0x43ed70): starts the upgrade of a type that
+   can be upgraded (on hold without money), or resumes the held one. */
 bool production_pick_upgrade(struct World *world, Side *side, int type_id);
 /* Order 46 (0x43eeb0): only for the type being upgraded; running -> hold,
-   held -> refund and cleared. */
+   held -> refund and cleared, priced at the level after
+   upgrade_level[template index] as the original reads it. */
 void production_cancel_upgrade(struct World *world, Side *side, int type_id);
 
 /* ProductionTick (0x42e650) for one side. */

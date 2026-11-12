@@ -28,6 +28,14 @@ void interface_init(Interface *interface, const World *world, int local_side)
     interface->place_type = -1;
     interface->radar_fade_next = 1;    /* 0x429bc2 */
     interface->radar_fade_step = -1;
+    /* 0x43080f .. 0x430848: every button shown, then the two tabs, the
+       upgrade page's MAIN and the starport page's two buttons hidden */
+    for (int b = 0; b < UI_BUTTON_COUNT; b++) interface->button_state[b] = 1;
+    interface->button_state[UI_BUTTON_PAGE_STARPORT] = 0;
+    interface->button_state[UI_BUTTON_PAGE_BUILD] = 0;
+    interface->button_state[UI_BUTTON_PAGE_UPGRADE] = 0;
+    interface->button_state[UI_BUTTON_STARPORT_CANCEL] = 0;
+    interface->button_state[UI_BUTTON_STARPORT_ORDER] = 0;
     for (int i = 0; i < VIEW_BOOKMARKS; i++) {
         interface->bookmark_x[i] = 0;
         interface->bookmark_y[i] = 0;
@@ -128,19 +136,16 @@ int interface_buildable_units(const World *world, int side, int *templates, int 
 
 bool interface_button_visible(const Interface *interface, int button)
 {
-    switch (button) {
-    case UI_BUTTON_SCROLL_BUILDINGS_UP: case UI_BUTTON_SCROLL_BUILDINGS_DOWN:
-    case UI_BUTTON_SCROLL_UNITS_UP: case UI_BUTTON_SCROLL_UNITS_DOWN:
-        return interface->sidebar_page != PAGE_STARPORT;
-    case UI_BUTTON_PAGE_BUILD:      /* "UPGRADE" tab */
-        return interface->sidebar_page == PAGE_BUILD && interface->upgrade_tab;
-    case UI_BUTTON_PAGE_STARPORT:   /* "STARPORT" tab */
-        return interface->sidebar_page == PAGE_BUILD && interface->starport_tab;
-    case UI_BUTTON_PAGE_UPGRADE: return interface->sidebar_page == PAGE_UPGRADE;     /* "MAIN" tab */
-    case UI_BUTTON_STARPORT_CANCEL: return interface->sidebar_page == PAGE_STARPORT; /* "MAIN" tab */
-    case UI_BUTTON_STARPORT_ORDER: return interface->sidebar_page == PAGE_STARPORT;
-    default: return true;
-    }
+    return button >= 0 && button < UI_BUTTON_COUNT && interface->button_state[button] != 0;
+}
+
+/* The four scroll buttons of the build page together (0x42c49d .. 0x42c4b2). */
+static void show_scroll_buttons(Interface *interface, bool shown)
+{
+    interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_UP] = shown;
+    interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] = shown;
+    interface->button_state[UI_BUTTON_SCROLL_UNITS_UP] = shown;
+    interface->button_state[UI_BUTTON_SCROLL_UNITS_DOWN] = shown;
 }
 
 int interface_button_at(const Interface *interface, const UiResource *ui, int x, int y)
@@ -543,6 +548,57 @@ static bool crush_wanted(const Interface *interface, const World *world, const I
     return map_contains(&world->map, tile_x, tile_y) && (world->map.cells[tile_y * world->map.width + tile_x].flags & CELL_DRIVE_ON);
 }
 
+/* 0x42b250: the side has picked units on the starport page. */
+static bool starport_units_picked(const World *world, int side)
+{
+    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) {
+        if (world->sides[side].starport_ordered[i] > 0) return true;
+    }
+    return false;
+}
+
+/* The UPGRADE tab. From the build page (0x42c493) the page's scroll buttons
+   and the tab go and MAIN comes; from the starport page, where the tab
+   stays shown (0x42c62e), the starport buttons go, the STARPORT tab comes
+   back, and picked units are given back (order 44) with S_CANCELLED. */
+static void open_upgrade_page(Interface *interface, World *world)
+{
+    bool from_starport = interface->sidebar_page == PAGE_STARPORT;
+    interface->sidebar_page = PAGE_UPGRADE;
+    interface->button_state[UI_BUTTON_PAGE_BUILD] = 0;
+    interface->button_state[UI_BUTTON_PAGE_UPGRADE] = 1;
+    if (!from_starport) {
+        show_scroll_buttons(interface, false);
+        return;
+    }
+    interface->button_state[UI_BUTTON_STARPORT_CANCEL] = 0;
+    interface->button_state[UI_BUTTON_STARPORT_ORDER] = 0;
+    interface->button_state[UI_BUTTON_PAGE_STARPORT] = 1;
+    if (starport_units_picked(world, interface->local_side)) {
+        queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
+        announce(interface, MESSAGE_CANCELLED);
+    }
+}
+
+/* The STARPORT tab, with no test of the starport itself: from the build
+   page (0x42c4df) the scroll buttons and the tab go and the starport
+   buttons come; from the upgrade page, where the tab stays shown
+   (0x42c713), the UPGRADE tab comes back and MAIN goes as well. */
+static void open_starport_page(Interface *interface)
+{
+    bool from_upgrade = interface->sidebar_page == PAGE_UPGRADE;
+    interface->sidebar_page = PAGE_STARPORT;
+    interface->button_state[UI_BUTTON_PAGE_STARPORT] = 0;
+    interface->button_state[UI_BUTTON_STARPORT_CANCEL] = 1;
+    interface->button_state[UI_BUTTON_STARPORT_ORDER] = 1;
+    if (from_upgrade) {
+        interface->button_state[UI_BUTTON_PAGE_BUILD] = 1;
+        interface->button_state[UI_BUTTON_PAGE_UPGRADE] = 0;
+    } else {
+        show_scroll_buttons(interface, false);
+    }
+}
+
 static void press_button(Interface *interface, World *world, int button)
 {
     Side *side = &world->sides[interface->local_side];
@@ -577,15 +633,25 @@ static void press_button(Interface *interface, World *world, int button)
         }
         break;
     }
-    case UI_BUTTON_PAGE_BUILD: interface->sidebar_page = PAGE_UPGRADE; break;
-    case UI_BUTTON_PAGE_STARPORT:
-        if (side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] != NO_OBJECT) interface->sidebar_page = PAGE_STARPORT;
+    case UI_BUTTON_PAGE_BUILD: open_upgrade_page(interface, world); break;
+    case UI_BUTTON_PAGE_STARPORT: open_starport_page(interface); break;
+    case UI_BUTTON_PAGE_UPGRADE:
+        /* MAIN on the upgrade page (0x42c6d2): back to the build page with
+           its scroll buttons and the UPGRADE tab, whatever can be upgraded */
+        interface->sidebar_page = PAGE_BUILD;
+        show_scroll_buttons(interface, true);
+        interface->button_state[UI_BUTTON_PAGE_BUILD] = 1;
+        interface->button_state[UI_BUTTON_PAGE_UPGRADE] = 0;
         break;
-    case UI_BUTTON_PAGE_UPGRADE: interface->sidebar_page = PAGE_BUILD; break;
     case UI_BUTTON_STARPORT_CANCEL:
         queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
         announce(interface, MESSAGE_CANCELLED);          /* leaving the starport page, 0x42c69f */
+        /* 0x42c5c5: the build page with its scroll buttons and the STARPORT tab */
         interface->sidebar_page = PAGE_BUILD;
+        show_scroll_buttons(interface, true);
+        interface->button_state[UI_BUTTON_PAGE_STARPORT] = 1;
+        interface->button_state[UI_BUTTON_STARPORT_CANCEL] = 0;
+        interface->button_state[UI_BUTTON_STARPORT_ORDER] = 0;
         break;
     case UI_BUTTON_STARPORT_ORDER: queue_parameter_order(interface, world, ORDER_STARPORT_PURCHASE, 0, 0, 0); break;
     default: break;
@@ -660,13 +726,47 @@ static void click_icon(Interface *interface, World *world, int column, int row, 
         int slot = row * 2 + column;
         if (slot >= STARPORT_OFFERS || side->starport_offers[slot] == 0xff) return;
         queue_parameter_order(interface, world, right ? ORDER_STARPORT_UNPICK : ORDER_STARPORT_PICK, side->starport_offers[slot], 0, 0);
-    } else {
-        int slot = row * 2 + column;
-        if (slot >= STARPORT_OFFERS) return;
-        int type = side->starport_upgrades[slot];
-        if (type == 0xff) return;
-        queue_parameter_order(interface, world, right ? ORDER_UPGRADE_CANCEL : ORDER_UPGRADE_PICK, type, 0, 0);
     }
+}
+
+/* The upgrade slot under a point as both click tests of the upgrade page
+   take it (0x42c8a2 .. 0x42c911, 0x42e126 .. 0x42e189): strictly inside
+   501 < x < 623 and 184 < y < 372, the right column from x 562 on;
+   -1 outside. */
+int interface_upgrade_slot_at(int x, int y)
+{
+    if (x <= BUILDING_COLUMN_X || x >= UNIT_COLUMN_X + ICON_WIDTH) return -1;
+    if (y <= ICON_COLUMN_Y || y >= ICON_COLUMN_Y + ICON_COLUMN_SIZE * ICON_PITCH) return -1;
+    int row = (y - ICON_COLUMN_Y) / ICON_PITCH;
+    return row * 2 + (x > BUILDING_COLUMN_X + ICON_WIDTH ? 1 : 0);
+}
+
+/* A left release on the upgrade page (0x42c8ea): over a slot whose type can
+   be upgraded (0x42b0b0), order 45 for the type; nothing else. */
+static void release_on_upgrade_page(Interface *interface, World *world, int x, int y)
+{
+    int slot = interface_upgrade_slot_at(x, y);
+    if (slot < 0) return;
+    const Side *side = &world->sides[interface->local_side];
+    int type = side->starport_upgrades[slot];
+    if (type == 0xff || !production_can_upgrade(world, side, type)) return;
+    queue_parameter_order(interface, world, ORDER_UPGRADE_PICK, type, 0, 0);
+}
+
+/* A right click while the upgrade page is up (0x42c08d, 0x42e11d): the
+   cursor mode and a drag end, then over a slot order 46 goes for whatever
+   the slot holds (an empty one gives 0xff, which matches nothing), and
+   anywhere else every side's selection is cleared (0x4a2390). */
+static void right_click_upgrade_page(Interface *interface, World *world, int x, int y)
+{
+    interface->cursor_mode = CURSOR_MODE_NORMAL;
+    interface->dragging = false;
+    int slot = interface_upgrade_slot_at(x, y);
+    if (slot < 0) {
+        clear_selection(interface, world);
+        return;
+    }
+    queue_parameter_order(interface, world, ORDER_UPGRADE_CANCEL, world->sides[interface->local_side].starport_upgrades[slot], 0, 0);
 }
 
 /* ---- map clicks ---- */
@@ -1594,10 +1694,24 @@ int interface_ground_cursor(const Interface *interface, const World *world, uint
 }
 
 
-/* The page tabs, as the main loop sets them each frame (0x431313..0x4313c5):
-   STARPORT while the side owns a starport (losing it leaves the starport
-   page and cancels the order, 0x441ca0), UPGRADE while one of the eight
-   upgrade slots can be upgraded (0x42e5d0). */
+/* 0x42e5d0: one of the eight upgrade slots can be upgraded (0x42b0b0). */
+static bool any_upgrade_possible(const World *world, const Side *side)
+{
+    for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
+        int type = side->starport_upgrades[slot];
+        if (type != 0xff && production_can_upgrade(world, side, type)) return true;
+    }
+    return false;
+}
+
+/* The page tabs, as the main loop sets them each frame (0x431313..0x4313c5).
+   Without a starport (0x42a7f0 kind 13) the starport page closes (order 44,
+   the build page's scroll buttons back, the starport buttons gone) and the
+   STARPORT tab is hidden; with one, the tab is shown again once the build
+   page is up. Likewise the UPGRADE tab is hidden while nothing can be
+   upgraded (0x42e5d0) and shown again on the build page when something can.
+   Neither test switches away from the upgrade page, which stays open with
+   nothing left to upgrade. */
 static void update_tabs(Interface *interface, World *world)
 {
     const Side *side = &world->sides[interface->local_side];
@@ -1606,17 +1720,24 @@ static void update_tabs(Interface *interface, World *world)
         const Building *building = &side_object_const(side, i)->as.building;
         starport = world->data->templates.buildings[building->template_index].kind == BUILDING_KIND_STARPORT;
     }
-    if (!starport && interface->sidebar_page == PAGE_STARPORT) {
-        queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
-        interface->sidebar_page = PAGE_BUILD;
+    uint8_t *state = interface->button_state;
+    if (!starport) {
+        if (interface->sidebar_page == PAGE_STARPORT) {
+            interface->sidebar_page = PAGE_BUILD;
+            queue_parameter_order(interface, world, ORDER_STARPORT_CANCEL, 0, 0, 0);
+            show_scroll_buttons(interface, true);
+            state[UI_BUTTON_STARPORT_CANCEL] = 0;
+            state[UI_BUTTON_STARPORT_ORDER] = 0;
+        }
+        state[UI_BUTTON_PAGE_STARPORT] = 0;
+    } else if (state[UI_BUTTON_PAGE_STARPORT] == 0 && interface->sidebar_page == PAGE_BUILD) {
+        state[UI_BUTTON_PAGE_STARPORT] = 1;
     }
-    interface->starport_tab = starport;
-    bool upgrade = false;
-    for (int slot = 0; slot < STARPORT_OFFERS && !upgrade; slot++) {
-        int type = side->starport_upgrades[slot];
-        upgrade = type != 0xff && production_can_upgrade(world, side, type);
+    if (!any_upgrade_possible(world, side)) {
+        state[UI_BUTTON_PAGE_BUILD] = 0;
+    } else if (state[UI_BUTTON_PAGE_BUILD] == 0 && interface->sidebar_page == PAGE_BUILD) {
+        state[UI_BUTTON_PAGE_BUILD] = 1;
     }
-    interface->upgrade_tab = upgrade;
 }
 
 /* The fade counter 0x50efec of the radar area, as the frame hub drives it:
@@ -1797,7 +1918,12 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
         interface->pressed_button = -1;
     } else if (interface->pressed_button < 0) {
         int column, row;
-        if ((input->left_pressed || input->right_pressed) && interface_icon_at(x, y, &column, &row)) {
+        bool upgrade_page = interface->sidebar_page == PAGE_UPGRADE;
+        if (upgrade_page && input->right_pressed) {
+            right_click_upgrade_page(interface, world, x, y);
+        } else if (upgrade_page && input->left_pressed && interface_icon_at(x, y, &column, &row)) {
+            /* the upgrade icons answer the release */
+        } else if ((input->left_pressed || input->right_pressed) && interface_icon_at(x, y, &column, &row)) {
             click_icon(interface, world, column, row, input->right_pressed);
         } else if (input->left_pressed && in_radar(x, y)) {
             /* the score panel of the map toggle takes no radar clicks (0x42bf32, 0x42cb6b) */
@@ -1820,6 +1946,11 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
             else clear_selection(interface, world);
         }
     }
+    /* 0x42c807: a release that does not end a drag is an icon click; the
+       upgrade page takes it there (the other pages still on the press) */
+    if (input->left_released && !interface->dragging && interface->sidebar_page == PAGE_UPGRADE) {
+        release_on_upgrade_page(interface, world, x, y);
+    }
     if (interface->dragging && input->left_released) {
         interface->dragging = false;
         release_drag(interface, world, input);
@@ -1830,6 +1961,8 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
         interface->placement_valid = in_view(x, y) && template_index >= 0
                                   && interface_placement_valid(world, interface->local_side, template_index, tile_x, tile_y);
     }
+    /* 0x40f0a8: the upgrade page steps its counter each time it is drawn */
+    if (interface->sidebar_page == PAGE_UPGRADE) interface->upgrade_blink = interface->upgrade_blink >= 40 ? 0 : interface->upgrade_blink + 1;
     choose_cursor(interface, world, input);
     if (scroll_cursor >= 0 && interface->cursor_mode == CURSOR_MODE_NORMAL && !interface->dragging) {
         interface->cursor_id = scroll_cursor;

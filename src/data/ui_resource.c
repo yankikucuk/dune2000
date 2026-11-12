@@ -51,7 +51,7 @@ static bool walk(const uint8_t *bytes, size_t size, UiResource *out)
         cursor += 8;
         if (!read_entry(bytes, size, &cursor, &button->up)) return false;
         if (!read_entry(bytes, size, &cursor, &button->down)) return false;
-        if (!read_entry(bytes, size, &cursor, &button->highlight)) return false;
+        if (!read_entry(bytes, size, &cursor, &button->hidden)) return false;
     }
     for (int i = 0; i < UI_SINGLE_COUNT; i++) {
         if (!read_entry(bytes, size, &cursor, &out->singles[i])) return false;

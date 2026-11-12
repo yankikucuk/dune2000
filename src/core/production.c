@@ -555,8 +555,11 @@ void production_cancel_unit(World *world, Side *side, int template_index)
 bool production_pick_upgrade(World *world, Side *side, int type_id)
 {
     /* ModelUpgradePick (0x43ed70): a new upgrade starts with S_BUILDUPGRADE,
-       or waits on hold with S_LOWMONEY when the side has no money; a click
-       while one is on hold resumes it (with money) and says the same */
+       or waits on hold with S_LOWMONEY when the side has no money, queued
+       as 0x458760(id, 1, 0, 0) without the 2000-tick interval (0x43ee19);
+       a click while one is on hold resumes it (with money) and says
+       S_BUILDUPGRADE. The original keeps the template of the side's version
+       in the record (0x43edc4); the port keeps the type, which names it. */
     ProductionRecord *record = &side->upgrade_build;
     if (!production_can_upgrade(world, side, type_id)) return false;    /* 0x42b0b0 */
     if (record->type != -1) {
@@ -569,25 +572,45 @@ bool production_pick_upgrade(World *world, Side *side, int type_id)
     record->type = (int16_t)type_id;
     if (credits_real(side) == 0) {
         record->on_hold = 1;
-        world_announce(world, side->index, MESSAGE_LOW_MONEY);
+        world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
     } else {
         world_announce(world, side->index, MESSAGE_BUILD_UPGRADE);
     }
     return true;
 }
 
+/* The dword 0x42aac0 reads as the price of `level`: cost[level] (+0x1c),
+   and past level 3 the next dwords of the template, build_step[0] (+0x2c)
+   for level 4; scaled like every price (0x42a890). */
+static int32_t upgrade_refund_price(const World *world, const Side *side, int template_index, int level)
+{
+    const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
+    int32_t raw = level <= 3 ? template->cost[level] : template->build_step[level - 4];
+    return raw * credits_cost_percent(production_level(world, side)) / 100;
+}
+
 void production_cancel_upgrade(World *world, Side *side, int type_id)
 {
+    /* order 46 (0x43eeb0): a running upgrade goes on hold (S_ONHOLD), a
+       held one is refunded cost x progress / 0x5a00 and dropped
+       (S_CANCELLED); an upgrade never waits finished, so the original has
+       no progress test */
     ProductionRecord *record = &side->upgrade_build;
     if (record->type == -1 || record->type != type_id) return;    /* 0x43eecd */
-    if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
+    if (!record->on_hold) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_ON_HOLD);
         return;
     }
     int template_index = building_house_version(world, side, record->type);
     if (template_index >= 0) {
-        refund_record(world, side, record, production_building_cost(world, side, template_index, side->upgrade_level[record->type] + 1));
+        /* 0x43eee2: the order's parameter is the slot's template index
+           (0x42e1a4), and the level is read with it as if it were the type
+           id, so the price is that of the level after
+           upgrade_level[template index] (original defect, kept as original,
+           docs/KNOWN-DIFFERENCES.md) */
+        int level = side->upgrade_level[template_index] + 1;
+        refund_record(world, side, record, upgrade_refund_price(world, side, template_index, level));
     }
     clear_record(record);
     world_announce(world, side->index, MESSAGE_CANCELLED);

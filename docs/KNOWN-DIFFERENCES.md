@@ -25,6 +25,34 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Interface and input
 
+- **open — build and starport icons act on the press.** In the original
+  a left click on a sidebar icon acts on the release (`0x42c807`, after a
+  drag test) with strict bounds (`501 < x < 623`, `184 < y < 372`); the
+  upgrade page does so (`interface_upgrade_slot_at`), the build and
+  starport pages still use `interface_icon_at` on the press.
+- **open — every right click ends the cursor mode and a drag first.**
+  `0x42c08d` clears the cursor mode and the drag before the page's own
+  right-click path; the upgrade page follows it, the build page's path
+  (`0x42e1e1..`) and the starport page's (`0x42c0aa..`) are still the
+  port's "cursor mode, else clear the selection".
+- **open — "READY" and "HOLD" on the build page.** `0x40e989` and
+  `0x40e9e1` draw `GetTextString("Hold")` / `("Ready")`, which the
+  shipped text.uib gives as "HOLD" and "READY"; the build page draws the
+  keys themselves in mixed case (FONT.BIN maps lower case to its own
+  glyphs). The upgrade page draws the text.
+- **open — the starport page's two buttons.** ORDER (`0x42c528`) goes
+  back to the build page and orders (with S_PORTORDER) only when units
+  are picked; CANCEL (`0x42c5b6`) says S_CANCELLED only when units are
+  picked. The port's ORDER stays on the page and CANCEL always speaks.
+- **open — the sidebar state in saved games.** The original's save holds
+  the button states (`0x429789`) and the page variables (`0x50efa0`, 0x54
+  bytes); the port's save holds the world only, so a loaded game starts
+  on the build page with the tabs of the next tab update.
+- **awaiting decision — the upgrade page's blink counter restarts with
+  each mission (port only).** `0x50b7cc` is a global that keeps its
+  phase across missions; the port keeps it in the interface, which each
+  mission starts afresh.
+
 - **open — the cursor and click hit test.** The cursor routine and the
   map clicks follow `0x42b3ae..0x42bc13` and `0x42d120..0x42d8fb` branch
   by branch, but the original finds the unit under the pointer with
@@ -298,18 +326,19 @@ or a port-only behaviour; the owner decides whether it stays),
   keeps the plain price, uses rate / period 1 and moves no spice. No
   shipped value reaches them.
 - **open — LOWMONEY intervals.** ProductionTick's LOWMONEY uses a voice
-  interval of 2000 ticks (`0x42ecc1`), the refused starport pick one of 0
-  (`0x43eab9`); the port's audio maps every LOWMONEY to 2000.
+  interval of 2000 ticks (`0x42ecc1`); the refused starport pick
+  (`0x43eab9`), the upgrade pick (`0x43ee19`), the building pick
+  (`0x43da97`) and the unit pick (`0x43d08b`) queue it as
+  `0x458760(id, 1, 0, 0)`, without an interval. The starport and upgrade
+  picks do so in the port; its building and unit picks still use 2000.
 - **open — the rest of the production audit.** Held unit slot keeps the
   factory animating and a complete held unit spawns (`0x42e820`,
   `0x42eef6`); a unit slot is cleared even when ModelAddUnit fails
   (`0x42edbf`); order 39 runs past slot 10 (`0x43cf80`); the building
-  cancel refund reads the record's own template (`0x43dbc6`); the
-  upgrade cancel compares the record's type with the order's template
-  and prices the refund at `+0x24544[template]` (`0x43eecd`, `0x43eee2`);
-  the extra high-tech factory count is one-way (`0x42a950`); palace items
+  cancel refund reads the record's own template (`0x43dbc6`); the extra
+  high-tech factory count is one-way (`0x42a950`); palace items
   are charged in icon order (`0x42e550`); starport offers are in template
-  order and upgrade slots hold templates (`0x4576c0`); ReachedUnitLimit
+  order (`0x4576c0`); ReachedUnitLimit
   is not shown (`0x43e3de`). Details in
   [coverage/buildings-economy.md](coverage/buildings-economy.md).
 - **open — MCV deploy (`0x48346a..0x483587`, `0x42b130`).** The deployed
@@ -328,6 +357,22 @@ or a port-only behaviour; the owner decides whether it stays),
   the map array; out-of-bounds memory cannot be kept as original, so the
   port refuses a ground unit off the map (`src/core/unit.c`,
   `unit_spawn`).
+- **kept as original (original defect), awaiting decision — the refund of
+  a cancelled upgrade reads the wrong level.** The upgrade page's right
+  click sends order 46 with the slot's template index (`0x42e1a4`), and
+  `0x43eee2` reads `upgrade_level[]` with that index as if it were the
+  type id, so the refund is priced at the level after another type's
+  level. With the shipped templates the Atreides barracks (template 13)
+  reads the light factory's level and the Ordos barracks (template 15)
+  the heavy factory's: once that factory was upgraded the barracks
+  upgrade comes back at `cost[2]` = 0 (`src/core/production.c`,
+  `production_cancel_upgrade`).
+- **awaiting decision — more than eight upgradable building types
+  (original defect, not reproduced: memory corruption).** `0x45782c`
+  only logs "Invalid data for upgrade" and keeps writing upgrade slots
+  past the eighth (`+0x262c8`). The port stops at eight; the shipped
+  templates list five (yard, barracks, Atreides high-tech factory, light
+  and heavy factory).
 
 ## Units and transport
 

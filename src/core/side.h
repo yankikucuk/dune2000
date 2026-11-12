@@ -109,13 +109,13 @@ typedef struct Side {
     CarryallRequest requests[CARRYALL_REQUEST_SLOTS];   /* +0x2660c */
     uint8_t request_count;                /* +0x2688c: grows with the carryalls, at most 32 */
     uint8_t starport_offers[STARPORT_OFFERS];   /* +0x262a8 unit templates */
-    uint8_t starport_upgrades[STARPORT_OFFERS]; /* +0x262c8 */
+    uint8_t starport_upgrades[STARPORT_OFFERS]; /* +0x262c8: the upgrade page's eight slots as type ids, 0xff empty
+                                                   (the original keeps the side's template of each type, 0x457862) */
     int32_t starport_stock[MAX_UNIT_TEMPLATES]; /* +0x24358 */
     int32_t starport_order_total; /* +0x24540 */
     ProductionRecord building_build;               /* +0x2651c */
     ProductionRecord unit_queue[UNIT_QUEUE_SLOTS]; /* +0x26530 */
-    ProductionRecord upgrade_build;                /* +0x265f8 */
-    int32_t upgrade_on_hold;      /* +0x26608 */
+    ProductionRecord upgrade_build;                /* +0x265f8; its on_hold is the byte +0x26608 */
     int8_t buildable_building[TYPE_COUNT];        /* template index per building type id, -1 none (0x454d70) */
     int8_t buildable_unit[TYPE_COUNT];            /* template index per unit type id, -1 none */
     uint8_t building_available[MAX_BUILDING_TEMPLATES];  /* +0x24718: set while a yard stands, cleared only without one */

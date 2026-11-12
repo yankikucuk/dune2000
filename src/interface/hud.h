@@ -24,10 +24,12 @@ typedef struct HudAssets {
     const ShadeTables *shade;
     const Palette *palette;          /* the palette the frame is shown with */
     const char *player_name;         /* gNetPlayerName, shown on the score panel */
-    uint8_t grey_remap[256];         /* BlitClipTImageColoured (0x41a810): palette index -> its grey */
+    uint8_t grey_remap[256];         /* 0x510300, the table of BlitClipTImageColoured (0x41a810): palette index -> its grey */
 } HudAssets;
 
-/* Fill grey_remap: g = (R + G + B) / 3 + 3 per entry, matched back to the palette. */
+/* Fill grey_remap as the 8-bit palette set-up does (0x4a0748): per entry
+   g = (R + G + B) / 3 of the 8-bit channels, then the nearest of entries
+   2..255 to the 6-bit grey (g >> 2) + 3. */
 void hud_build_grey_remap(HudAssets *assets, const Palette *palette);
 
 /* Draw a string with the monochrome font (BlitFontChar 0x41a0a0). */

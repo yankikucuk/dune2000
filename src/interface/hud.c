@@ -134,11 +134,12 @@ static void draw_icon_label(Framebuffer *buffer, const ClipRect *clip, const Hud
 
 void hud_build_grey_remap(HudAssets *assets, const Palette *palette)
 {
-    assets->grey_remap[0] = 0;
-    for (int i = 1; i < 256; i++) {
-        int grey = (palette->red[i] + palette->green[i] + palette->blue[i]) / 3 + 3;
-        if (grey > 255) grey = 255;
-        assets->grey_remap[i] = palette_nearest_in_range(palette, grey >> 2, grey >> 2, grey >> 2, 1, 240);
+    /* 0x4a074f .. 0x4a0788: every entry, 0 included, matched with
+       0x419d90(g, g, g, palette, 0, 0, 1), which skips entries 0 and 1 */
+    for (int i = 0; i < 256; i++) {
+        int average = (palette->red[i] + palette->green[i] + palette->blue[i]) / 3;
+        int grey = (average >> 2) + 3;
+        assets->grey_remap[i] = palette_nearest_in_range(palette, grey, grey, grey, 2, 256);
     }
 }
 /* The tangent table of the production clock (0x6d1ce8, filled at
@@ -249,7 +250,9 @@ static void draw_icon(Framebuffer *buffer, const ClipRect *clip, const GameData 
         if (greyed) framebuffer_blit_paletted_grey(buffer, clip, x, y, image->pixels, image->width, image->height, image->palette);
         else framebuffer_blit_paletted(buffer, clip, x, y, image->pixels, image->width, image->height, image->palette, false);
     } else if (greyed) {
-        framebuffer_blit_remap(buffer, clip, x, y, image->pixels, image->width, image->height, assets->shade->darken[16]);
+        /* 0x41a810 8 -> 8: every pixel through the grey table 0x510300 (the
+           icons have no index-0 pixels, so skipping them changes nothing) */
+        framebuffer_blit_remap(buffer, clip, x, y, image->pixels, image->width, image->height, assets->grey_remap);
     } else {
         framebuffer_blit_opaque(buffer, clip, x, y, image->pixels, image->width, image->height);
     }
@@ -421,29 +424,81 @@ static void draw_starport_page(Framebuffer *buffer, const Interface *interface, 
     }
 }
 
+/* The text of a key as GetTextString (0x475f90 / 0x475ff0) gives it: the
+   first key that matches without regard to case, and entry 0 when none
+   does ("Hold" gives "HOLD" with the shipped text.uib). */
+static const char *text_or_first(const GameData *data, const char *key)
+{
+    if (data->text.count == 0) return NULL;
+    int row = uib_find_key_nocase(&data->text, key);
+    return data->text.entries[row >= 0 ? row : 0].value;
+}
+
+/* The held upgrade's label (0x40f263 .. 0x40f2bd): GetTextString("Hold")
+   in the monochrome font 0, centred in the 60-pixel icon width with
+   (60 - width) >> 1, 16 pixels below the icon top (0x416170 -> 0x415d20),
+   in one colour of the page's own blink counter 0x50b7cc (0..40):
+   (R, G, B) = (c + 20, c + 210, c + 20), in 8-bit mode the nearest of
+   entries 2..255 (0x419d90 with 0, 0, 1), in 16-bit mode the exact colour. */
+static void draw_upgrade_hold(Framebuffer *buffer, const HudAssets *assets, const GameData *data, int blink, int x, int y)
+{
+    const char *text = text_or_first(data, "Hold");
+    if (text == NULL) return;
+    const Font *font = assets->font;
+    uint8_t index = palette_nearest_in_range(assets->palette, (blink + 20) >> 2, (blink + 210) >> 2, (blink + 20) >> 2, 2, 256);
+    uint16_t rgb = rgb15(blink + 20, blink + 210, blink + 20);
+    int left = x + ((unsigned)(ICON_WIDTH - font_string_width(font, assets->font_map, text)) >> 1);
+    int top = y + ICON_LABEL_Y;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == ' ') {
+            left += font->space_advance;
+            continue;
+        }
+        const Glyph *glyph = font_glyph(font, assets->font_map, *p);
+        if (glyph == NULL) continue;
+        for (int row = 0; row < glyph->height; row++) {
+            for (int column = 0; column < glyph->width; column++) {
+                if (glyph->pixels[row * glyph->width + column] != 0) put_ready(buffer, &SCREEN_CLIP, left + column, top + row, index, rgb);
+            }
+        }
+        left += glyph->width + font->spacing;
+    }
+}
+
+/* The upgrade page (0x40f090), its eight slots two to a row from (501, 184)
+   and (563, 184), 47 pixels apart:
+   - no type in the slot, or the side owns no building of it: the blank icon;
+   - while an upgrade runs: its own slot shows the icon with the production
+     clock (the greyscale copy turned back to colour by 0x40dba0) and, held,
+     the label; every other slot the greyscale copy (0x41a810);
+   - otherwise the icon in colour while the next level is within the side's
+     tech level (level below 3 and tech byte +0x11 + level at most the tech
+     level, as CanUpgrade 0x42b0b0 tests it), else the greyscale copy.
+   There is no "Ready": a finished upgrade leaves the record at once. */
 static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                               const HudAssets *assets)
 {
     const Side *side = &world->sides[interface->local_side];
+    const ProductionRecord *record = &side->upgrade_build;
     for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
         int x = (slot & 1) ? UNIT_COLUMN_X : BUILDING_COLUMN_X;
         int y = ICON_COLUMN_Y + (slot / 2) * ICON_PITCH;
         int type = side->starport_upgrades[slot];
-        if (type == 0xff) {
+        int template_index = type != 0xff ? building_house_version(world, side, type) : -1;
+        if (template_index < 0 || side->buildings_of_type[type] == 0) {    /* 0x40f1c6, 0x40f1d5 */
             draw_icon(buffer, &SCREEN_CLIP, data, assets, data->sprite_index.blank_icon, x, y, false);
             continue;
         }
-        int template_index = building_house_version(world, side, type);
-        if (template_index < 0) continue;
         int icon = data->sprite_index.building_icon[template_index];
-        if (side->upgrade_build.type == type) {
-            draw_icon_with_progress(buffer, &SCREEN_CLIP, data, assets, icon, x, y, side->upgrade_build.progress);
-            if (side->upgrade_build.on_hold) draw_icon_label(buffer, &SCREEN_CLIP, assets, interface, x, y, "Hold");
-        } else if (production_can_upgrade(world, side, type)) {
-            draw_icon(buffer, &SCREEN_CLIP, data, assets, icon, x, y, false);
+        if (record->type >= 0) {
+            if (record->type == type) {
+                draw_icon_with_progress(buffer, &SCREEN_CLIP, data, assets, icon, x, y, record->progress);
+                if (record->on_hold) draw_upgrade_hold(buffer, assets, data, interface->upgrade_blink, x, y);
+            } else {
+                draw_icon(buffer, &SCREEN_CLIP, data, assets, icon, x, y, true);    /* 0x40f2e6 */
+            }
         } else {
-            /* not upgradeable now: the greyscale copy (0x41a810, the panel 0x40f090) */
-            draw_icon_with_progress(buffer, &SCREEN_CLIP, data, assets, icon, x, y, 0);
+            draw_icon(buffer, &SCREEN_CLIP, data, assets, icon, x, y, !production_can_upgrade(world, side, type));
         }
     }
 }
@@ -732,6 +787,14 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     }
     hud_draw_radar(buffer, interface, world, data, assets, radar_picture);
     draw_power_bar(buffer, world, interface, assets);
+    /* 0x40f4b0: first every hidden button's state-0 picture, then the shown
+       ones over them (the tabs share their places: UPGRADE / MAIN, STARPORT
+       / CANCEL, and ORDER lies over the four scroll buttons) */
+    for (int b = 0; b < UI_BUTTON_COUNT; b++) {
+        if (interface_button_visible(interface, b)) continue;
+        const UiButtonImages *button = &assets->ui->buttons[b];
+        blit_image(buffer, &SCREEN_CLIP, &button->hidden, button->x, button->y);
+    }
     for (int b = 0; b < UI_BUTTON_COUNT; b++) {
         if (!interface_button_visible(interface, b)) continue;
         const UiButtonImages *button = &assets->ui->buttons[b];

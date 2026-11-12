@@ -1,5 +1,5 @@
 /* UI_<language>.R8 (spec 11.5, LoadUIGraphics 0x449fa0): fifteen button
-   groups of (x, y, up, down, highlight) followed by ten single images
+   groups of (x, y, up, down, hidden) followed by ten single images
    (power bars, banners, radar frames). */
 #ifndef DUNE2000_DATA_UI_RESOURCE_H
 #define DUNE2000_DATA_UI_RESOURCE_H
@@ -32,7 +32,7 @@ enum UiSingle {
 
 typedef struct UiButtonImages {
     int x, y;
-    ResourceImage up, down, highlight;
+    ResourceImage up, down, hidden;     /* the state 1, 2 and 0 pictures (0x44a0db .. 0x44a0f4); hidden is drawn while the button is off (0x40f4dd) */
 } UiButtonImages;
 
 typedef struct UiResource {

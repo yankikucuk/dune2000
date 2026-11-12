@@ -242,9 +242,9 @@ static void test_sidebar(void)
     EXPECT(interface_button_at(interface, ui, 500, 150) == UI_BUTTON_REPAIR);
     /* no upgrade possible and no starport: neither tab shows (0x431313) */
     EXPECT(interface_button_at(interface, ui, 510, 170) == -1);
-    interface->upgrade_tab = true;
+    interface->button_state[UI_BUTTON_PAGE_BUILD] = 1;
     EXPECT(interface_button_at(interface, ui, 510, 170) == UI_BUTTON_PAGE_BUILD);
-    interface->upgrade_tab = false;
+    interface->button_state[UI_BUTTON_PAGE_BUILD] = 0;
     EXPECT(interface_button_at(interface, ui, 300, 300) == -1);
     int column, row;
     EXPECT(interface_icon_at(BUILDING_COLUMN_X + 5, ICON_COLUMN_Y + 50, &column, &row) && column == 0 && row == 1);
