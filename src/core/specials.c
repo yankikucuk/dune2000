@@ -268,10 +268,19 @@ static void deliver_crate_unit(World *world, int side_index, int x, int y)
    the unit reveal 0x434cc0 (every unit once) and the sight circle of
    every own building, centred half the template's size in tiles further
    on (0x435fe0). */
+static void reveal_side_after_hide(World *world, int side_index);
+
 static void hide_map(World *world, int side_index)
 {
     shroud_hide_all(&world->map);
     for (int i = 0; i < world->radar.width * world->radar.height; i++) world->radar.visible[i] = 0;
+    reveal_side_after_hide(world, side_index);
+}
+
+/* 0x487730. Main's shroud.c gained the same routine as shroud_reveal_side
+   on another branch; at the merge this function gives way to it. */
+static void reveal_side_after_hide(World *world, int side_index)
+{
     for (int pass = 0; pass < 8; pass++) units_reveal_shroud(world);
     Side *side = &world->sides[side_index];
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {

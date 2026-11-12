@@ -412,7 +412,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
     unit->previous_state = 1;
     unit->hit_points = template->hit_points;
     unit->step = template->speed;
-    unit->flags = template->initial_flags & (UNIT_TURRET_LOCKED | UNIT_REGENERATES);
+    unit->flags = template->initial_flags;    /* copied whole (0x43d3d5); shipped templates hold 0x8000 / 0x800000 only */
     unit->body_turn_countdown = template->body_turn_delay;
     unit->turret_turn_countdown = template->turret_turn_delay;
     unit->reload_countdown = template->rate_of_fire;
@@ -1623,9 +1623,9 @@ static void state_attack_tile_on_route(World *world, Side *side, GameObject *obj
     unit->destination_x = unit->saved_destination_x;
     unit->destination_y = unit->saved_destination_y;
     unit->route_mode = 0;
-    int saved = unit->previous_state;
-    unit->previous_state = 1;
-    unit_set_state(world, object, saved == 1 ? UNIT_STATE_IDLE : saved);
+    /* 0x4815ab: SetUnitState(+0x14) as it is, +0x14 kept (op 1 is no
+       state SetUnitState refuses; the state handler of 1 does nothing) */
+    unit_set_state(world, object, unit->previous_state);
 }
 
 static void state_wait_carryall(World *world, Side *side, GameObject *object)
