@@ -34,11 +34,12 @@ typedef struct MissionEvent {
     uint8_t unit_count;    /* or REVEAL radius */
     uint8_t side;
     uint8_t second_side;
-    uint8_t allegiance_or_message;
+    uint8_t allegiance;    /* +0x11: ALLEGIANCE value, 0 friendly 1 hostile 2 neutral */
     uint8_t deploy_action;
     uint8_t condition[14];
     uint8_t negate[14];
     uint8_t unit[20];
+    int32_t message_id;    /* +0x44: SHOWMESSAGE text.uib id (0x43be88) */
 } MissionEvent;
 
 typedef struct MissionFile {

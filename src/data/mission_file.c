@@ -34,11 +34,12 @@ bool mission_parse(const uint8_t *bytes, size_t size, MissionFile *out)
         event->unit_count = r[0x0e];
         event->side = r[0x0f];
         event->second_side = r[0x10];
-        event->allegiance_or_message = r[0x11];
+        event->allegiance = r[0x11];
         event->deploy_action = r[0x12];
         memcpy(event->condition, r + 0x13, 14);
         memcpy(event->negate, r + 0x21, 14);
         memcpy(event->unit, r + 0x2f, 20);
+        event->message_id = read_i32le(r + 0x44);
     }
     for (int c = 0; c < MAX_CONDITIONS; c++) {
         const uint8_t *r = bytes + MIS_CONDITIONS + c * 28;

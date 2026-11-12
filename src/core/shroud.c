@@ -1,5 +1,8 @@
 #include "core/shroud.h"
 #include "core/radar.h"
+#include "core/building.h"
+#include "core/unit.h"
+#include "core/world.h"
 
 /* Edge shape by neighbour mask (table 0x4dacd0 of the executable). Mask
    bits: up-left 0x01, up 0x02, up-right 0x04, left 0x08, right 0x10,
@@ -94,11 +97,21 @@ void shroud_reveal_all(Map *map, struct Radar *radar)
 {
     for (int y = 0; y < map->height; y++) {
         for (int x = 0; x < map->width; x++) {
-            map_cell(map, x, y)->shroud = (uint8_t)(variant_of(x, y) << 4);
+            map_cell(map, x, y)->shroud = 0;
             if (radar != NULL) {
                 radar_copy_visible(radar, x, y);
             }
         }
+    }
+}
+
+void shroud_reveal_side(World *world, int side_index)
+{
+    for (int pass = 0; pass < 8; pass++) units_reveal_shroud(world);
+    Side *side = &world->sides[side_index];
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        const Building *building = &side_object(side, i)->as.building;
+        building_reveal_shroud(world, building->template_index, building_tile_x(building), building_tile_y(world, building));
     }
 }
 

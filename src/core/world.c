@@ -327,10 +327,43 @@ static void model_tick(World *world)
     }
 }
 
+void world_begin_mission(World *world)
+{
+    shroud_reveal_side(world, world->local_side);
+    campaign_refresh_all(world);
+}
+
+/* ModelTickAll (0x432a80): orders, ModelTick, DoRepairs, power, then the
+   cash drip and silo capacity, each as a pass over the sides. */
+static void model_tick_all(World *world)
+{
+    orders_process(world);
+    model_tick(world);
+    Side *repair_side = &world->sides[world->ticks & 7];
+    if (repair_side->active) production_repairs(world, repair_side);
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        if (world->sides[s].active) production_update_power(world, &world->sides[s]);
+    }
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        if (!side->active) continue;
+        if (credits_update_drip(side) && s == world->local_side) world_voice(world, s, 43, false, 15, 0);   /* S_MONEYTICK */
+        credits_update_capacity(side, &world->data->templates);
+    }
+}
+
+/* 0x42e500: while the shake runs the frame moves by rand % 5 - 2 rows. */
+static void shake_screen(World *world)
+{
+    if (world->screen_shake <= 0) return;
+    world->screen_shake--;
+    world->shake_offset = world->screen_shake > 0 ? (int)(rng_next(&world->rng) % 5) - 2 : 0;
+}
+
 void world_tick(World *world)
 {
-    /* 0x43183c: the per-tick random word is the lock-step sync value. */
-    world->tick_random = (uint16_t)rng_next(&world->rng);
+    /* the per-tick random word 0x510528 is drawn only in network games
+       (0x43186b); single player draws nothing here */
     world->ticks++;
     if (world->mission_timer != -1) {
         world->mission_timer--;
@@ -338,30 +371,18 @@ void world_tick(World *world)
     for (int i = 0; i < SIDE_COUNT; i++) {
         if (world->opponents[i].active) opponent_tick(world, &world->opponents[i]);
     }
-    campaign_check_events(world);
-    specials_tick(world);
-    orders_process(world);
-    model_tick(world);
-    for (int s = 0; s < SIDE_COUNT; s++) {
-        Side *side = &world->sides[s];
-        if (!side->active) continue;
-        if ((world->ticks & 7) == (uint32_t)s) production_repairs(world, side);
-        production_update_power(world, side);
-        if (credits_update_drip(side) && s == world->local_side) world_voice(world, s, 43, false, 15, 0);   /* S_MONEYTICK */
-        credits_update_capacity(side, &world->data->templates);
-    }
-    units_reveal_shroud(world);
-    particles_tick(&world->particles);    /* 0x445770 */
-    /* 0x42e500: while the shake runs the frame moves by rand % 5 - 2 rows */
-    if (world->screen_shake > 0) {
-        world->screen_shake--;
-        world->shake_offset = world->screen_shake > 0 ? (int)(rng_next(&world->rng) % 5) - 2 : 0;
-    }
+    campaign_check_events(world);              /* 0x4318f1 */
+    campaign_expose_cloaked_remnant(world);    /* 0x4318f6 */
+    campaign_arm_end_countdown(world);         /* 0x43191d */
+    specials_tick(world);                      /* 0x43192c MapTick */
     for (int s = 0; s < SIDE_COUNT; s++) {
         if (world->sides[s].active) production_charge_palace_items(world, &world->sides[s]);    /* 0x431931 */
     }
+    shake_screen(world);                       /* 0x431936 */
+    model_tick_all(world);                     /* 0x43193b */
+    units_reveal_shroud(world);                /* 0x43194e */
     for (int s = 0; s < SIDE_COUNT; s++) {
-        if (world->sides[s].active) production_tick(world, &world->sides[s]);
+        if (world->sides[s].active) production_tick(world, &world->sides[s]);    /* 0x431953 */
     }
     Side *phase_side = &world->sides[world->ticks & 7];
     if (phase_side->active) {
@@ -369,4 +390,7 @@ void world_tick(World *world)
         production_starport_tick(world, phase_side);
         delivery_tick(world, phase_side);
     }
+    campaign_record_eliminations(world);       /* 0x43198b */
+    campaign_handle_outcome(world);            /* 0x431990 */
+    particles_tick(&world->particles);         /* 0x431e59 */
 }

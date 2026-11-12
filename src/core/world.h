@@ -52,7 +52,8 @@ typedef struct World {
     Rng rng;
     TrigTables trig;
     uint32_t ticks;                   /* gGameTicks */
-    uint16_t tick_random;             /* per-tick random word, the sync value (0x510528) */
+    uint16_t tick_random;             /* per-tick random word, the sync value (0x510528); drawn only in network games */
+    uint16_t measured_ticks_per_second;   /* MTPS word 0x6b2398: model ticks run in the last second, set by the front end */
     uint8_t diplomacy[SIDE_COUNT][SIDE_COUNT];  /* 0 friendly, 1 hostile, 2 neutral */
     uint8_t local_side;               /* gSideId */
     GameType game_type;
@@ -128,7 +129,12 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
    pre-placed objects). Called by world_start. */
 void world_resolve_specials(World *world);
 
-/* One model tick in the order of spec 6.2. */
+/* The mission prologue steps after the objects are placed (GameLoop
+   0x430a98, 0x430bf0): the local side sees around its units and
+   buildings (0x487730) and every side's status is refreshed (0x437390). */
+void world_begin_mission(World *world);
+
+/* One model tick in the order of GameLoop 0x43183c..0x431e59 (spec 6.2). */
 void world_tick(World *world);
 
 /* Next active side after `side`, wrapping (0x436cc3 idiom). */

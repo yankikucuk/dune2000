@@ -154,6 +154,13 @@ GameObject *building_on_cell(World *world, int x, int y, int *out_side)
     return NULL;
 }
 
+void building_reveal_shroud(World *world, int template_index, int x, int y)
+{
+    const BuildingTemplate *template = &world->data->templates.buildings[template_index];
+    shroud_reveal_circle(&world->map, &world->data->circles, (x & 0xff) + (template->width_px >> 6),
+                         (y & 0xff) + (template->height_px >> 6), template->sight_range, &world->radar);
+}
+
 uint32_t building_placement_mask(const BuildingTemplate *template)
 {
     return template->kind == BUILDING_KIND_CONCRETE ? template->solid_mask : template->footprint;
@@ -161,17 +168,12 @@ uint32_t building_placement_mask(const BuildingTemplate *template)
 
 void building_lay_concrete(World *world, int side, int template_index, uint32_t mask, int x, int y)
 {
-    const BuildingTemplate *template = &world->data->templates.buildings[template_index];
     for (int row = 0; row < FOOTPRINT_SIZE; row++) {
         for (int column = 0; column < FOOTPRINT_SIZE; column++) {
             if (!footprint_bit(mask, column, row)) continue;
             int cx = x + column, cy = y + row;
             if (!map_contains(&world->map, cx, cy)) continue;
-            if (side == world->local_side) {
-                /* 0x435fe0: centred half the template's size in tiles further on */
-                shroud_reveal_circle(&world->map, &world->data->circles, cx + template->width_px / 64,
-                                     cy + template->height_px / 64, template->sight_range, &world->radar);
-            }
+            if (side == world->local_side) building_reveal_shroud(world, template_index, cx, cy);
             MapCell *cell = map_cell(&world->map, cx, cy);
             /* cells under units, buildings, crates or blooms are left out,
                and so is row 0 of the map (0x43dd01) */
@@ -412,11 +414,7 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
             side_object(side, side->primary[yard_slot])->as.building.flags |= BUILDING_ONE_SHOT_ACTIVITY;
         }
     }
-    if (side_index == world->local_side) {
-        int centre_x = x + (far_x - x) / 2;
-        int centre_y = y + (far_y - y) / 2;
-        shroud_reveal_circle(&world->map, &world->data->circles, centre_x, centre_y, template->sight_range, &world->radar);
-    }
+    if (side_index == world->local_side) building_reveal_shroud(world, template_index, x, y);    /* 0x43e28c */
     claim_cells(world, side, object);
     if (template->kind == BUILDING_KIND_REFINERY && !no_extras) {
         int harvester = templates->special_ids[SPECIAL_ID_HARVESTER_UNIT];

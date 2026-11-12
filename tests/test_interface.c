@@ -85,6 +85,9 @@ static World *make_world(GameData *data)
     }
     for (int s = 0; s < SIDE_COUNT; s++) world->sides[s].starting_cash = 3000;
     world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    /* scored like a campaign: the side alone on the map would win the
+       skirmish at once (0x43b9c0) and the outcome would take the keys */
+    world->game_type = GAME_CAMPAIGN;
     return world;
 }
 

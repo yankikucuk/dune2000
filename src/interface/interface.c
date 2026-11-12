@@ -985,7 +985,7 @@ static void handle_keys(Interface *interface, World *world, const InputState *in
     if (world->won || world->lost) {
         /* 0x431b09: Escape held cuts the wait before the score screen short */
         if (input->held[KEY_ESCAPE] && world->campaign.end_countdown > 0) world->campaign.end_countdown = 0;
-        if (world->campaign.end_countdown == 0) interface->continue_requested = true;
+        if (world->campaign.ended) interface->continue_requested = true;    /* the countdown was 0 in the outcome pass */
     } else if (input->pressed[KEY_ESCAPE] || input->pressed[KEY_SPACE]) {
         interface->menu_requested = true;    /* 0x431567: Escape or Space opens the in-game menu */
     }

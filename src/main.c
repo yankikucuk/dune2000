@@ -43,7 +43,6 @@
 /* Frames per second of the frame loop: interface animations count frames,
    so the rate is fixed whatever the display refreshes at. */
 #define FRAME_MILLISECONDS (1000 / 60)
-#define INITIAL_REVEAL_RADIUS 7
 #define LAST_MISSION 9
 
 typedef struct Options {
@@ -433,9 +432,7 @@ static bool start_mission(Session *session)
     session->interface.view.scroll_x = centre_x - VIEW_WIDTH / 2;
     session->interface.view.scroll_y = centre_y - VIEW_HEIGHT / 2;
     map_view_clamp(&session->interface.view, &session->world.map);
-    shroud_reveal_circle(&session->world.map, &session->data.circles, centre_x / TILE_PIXELS, centre_y / TILE_PIXELS,
-                         INITIAL_REVEAL_RADIUS, &session->world.radar);
-    units_reveal_shroud(&session->world);
+    world_begin_mission(&session->world);
     return true;
 }
 
@@ -1341,6 +1338,7 @@ static int run_game(Session *session)
                 session->interface.continue_requested = false;
                 finish_mission(session);
             } else if (game_clock_should_tick(&session->clock)) {
+                session->world.measured_ticks_per_second = (uint16_t)session->clock.measured_ticks_per_second;
                 world_tick(&session->world);
                 session->clock.game_ticks = session->world.ticks;
                 run_speed_order(session);

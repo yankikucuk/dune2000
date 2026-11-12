@@ -9,6 +9,7 @@
 #include <stdbool.h>
 
 struct Radar;
+struct World;
 
 #define SHROUD_INITIAL 0x11
 #define SHROUD_MAX_RADIUS 7
@@ -34,7 +35,13 @@ void shroud_reveal_circle(Map *map, const CircleBitmaps *circles, int x, int y, 
    rectangle [x0, x1] x [y0, y1] (inclusive, clipped to the map). */
 void shroud_recompute_edges(Map *map, int x0, int y0, int x1, int y1, struct Radar *radar);
 
-/* 0x434260: reveal the whole map. */
+/* 0x487730: the full reveal of a side's surroundings, at mission start,
+   after a load and after the hide crate: eight unit passes (0x434cc0,
+   every eighth of the units each) and the circle of every building of the
+   side (0x435fe0). */
+void shroud_reveal_side(struct World *world, int side);
+
+/* 0x434260: reveal the whole map (every shroud byte 0). */
 void shroud_reveal_all(Map *map, struct Radar *radar);
 
 /* Hide crate: reset every cell to the initial byte. */

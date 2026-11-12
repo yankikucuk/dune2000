@@ -81,6 +81,8 @@ static void test_mission(void)
     bytes[0x0ee18 + 1 * 8 + 0] = 1;           /* side 1 hostile to side 0 */
     uint8_t *event = bytes + 0x0ee58 + 72 * 2;
     put_i32(event, 10); put_i32(event + 4, 12); event[0x0d] = 14; event[0x0e] = 3; event[0x0f] = 1;
+    event[0x11] = 2;                          /* ALLEGIANCE value */
+    put_i32(event + 0x44, 596);               /* SHOWMESSAGE text id (0x43be88) */
     uint8_t *condition = bytes + 0x10058 + 28 * 1;
     put_i32(condition, 300); condition[0x19] = 3; condition[0x1b] = 1;
     memcpy(bytes + 0x10598, "BLOXTREE", 9);
@@ -91,6 +93,7 @@ static void test_mission(void)
     EXPECT(m->tech_level[0] == 7 && m->starting_cash[1] == 5000 && m->house[1] == 2);
     EXPECT(opponent_u8(m, 1, 0x1d45) == 1 && m->diplomacy[1][0] == 1);
     EXPECT(m->events[2].x == 10 && m->events[2].action == 14 && m->events[2].unit_count == 3);
+    EXPECT(m->events[2].allegiance == 2 && m->events[2].message_id == 596);
     EXPECT(m->conditions[1].timer == 300 && m->conditions[1].type == 3);
     EXPECT(strcmp(m->tileset, "BLOXTREE") == 0 && m->event_count == 3 && m->timer == -1);
     free(m);

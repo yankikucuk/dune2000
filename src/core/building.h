@@ -115,6 +115,12 @@ int building_primary_slot(int kind);
 static inline int building_tile_x(const Building *building) { return (building->x >> 16) / 32; }
 int building_tile_y(const struct World *world, const Building *building);
 
+/* 0x435fe0: the building template's sight circle around (x + width / 64,
+   y + height / 64) for the top-left tile (x, y), i.e. half the template's
+   size in tiles further on. Used for new buildings of the local side, for
+   every laid concrete cell and by the full side reveal 0x487730. */
+void building_reveal_shroud(struct World *world, int template_index, int x, int y);
+
 /* The building, if any, whose solid footprint covers (x, y) (0x4a2240). */
 GameObject *building_on_cell(struct World *world, int x, int y, int *out_side);
 
