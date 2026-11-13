@@ -129,8 +129,6 @@ int production_unit_factor(const World *world, const Side *side, int template_in
 /* A building template whose tech byte +0x10 is 9 (the construction yards
    of the shipped Templates.bin) lets the side build (0x454e44). */
 #define YARD_TECH_LEVEL 9
-/* Progress of a finished record: refunds pay cost x progress / 0x5a00. */
-#define REFUND_DIVISOR 0x5a00u
 /* Special id 19 (0x6cec2b): the Death Hand missile's unit template. */
 #define SPECIAL_ID_DEATH_HAND_TEMPLATE 19
 
@@ -235,90 +233,144 @@ static bool unit_available(const World *world, const Side *side, const uint8_t m
     return true;
 }
 
-/* 0x4551c3..0x4552b2: a build whose icon went away is refunded
-   cost x progress / 0x5a00 to cash and dropped; for the building record
-   the level-0 cost, for every unit queue slot of a lost unit icon the
-   unit cost. Only the record's type is cleared, as in the original. */
-static void refund_lost_icons(World *world, Side *side, const int8_t old_buildings[TYPE_COUNT], const int8_t old_units[TYPE_COUNT])
+/* Defined with the production records below. */
+static void refund_by_progress(Side *side, int32_t price, const ProductionRecord *record);
+static int building_record_template(const World *world, const Side *side, const ProductionRecord *record);
+
+/* MyVersionOfBuilding (0x455370) with its "not listed" argument: 0xff when
+   a building icon of the group is already in the list; group 0xff gives
+   template 0. Otherwise the last template of the group whose owner mask
+   holds the side's house, else the first; none is the fatal 'didn't find
+   a building', answered 0xff (nothing added) here. */
+static int my_version_of_building(const World *world, const Side *side, int group, bool not_listed)
+{
+    const Templates *templates = templates_of(world);
+    if (group == 0xff) return 0;
+    if (not_listed) {
+        for (int k = 0; k < side->building_icon_count; k++) {
+            if (templates->buildings[side->building_icons[k]].type_id == group) return 0xff;
+        }
+    }
+    int found = building_house_version(world, side, group);
+    return found < 0 ? 0xff : found;
+}
+
+/* MyVersionOfUnit (0x455490) with "not listed": as the building twin, but
+   without the early answer for group 0xff ('didn't find a unit' is fatal). */
+static int my_version_of_unit(const World *world, const Side *side, int group, bool not_listed)
+{
+    const Templates *templates = templates_of(world);
+    if (not_listed) {
+        for (int k = 0; k < side->unit_icon_count; k++) {
+            if (templates->units[side->unit_icons[k]].type_id == group) return 0xff;
+        }
+    }
+    int found = unit_house_version(world, side, group);
+    return found < 0 ? 0xff : found;
+}
+
+/* AddBuildingIcon (0x4555a0): appends a template unless it is 0xff; more
+   than 60 is the fatal 'Too many building icons' (refused here). The
+   per-group map the interface reads follows the list. */
+static void add_building_icon(const World *world, Side *side, int template_index)
+{
+    if (template_index == 0xff) return;
+    if (side->building_icon_count >= ICON_LIST_SIZE) return;
+    side->building_icons[side->building_icon_count++] = (uint8_t)template_index;
+    int group = templates_of(world)->buildings[template_index].type_id;
+    if (group < TYPE_COUNT) side->buildable_building[group] = (int8_t)template_index;
+}
+
+/* AddUnitIcon (0x4555f0), the same for the unit list. */
+static void add_unit_icon(const World *world, Side *side, int template_index)
+{
+    if (template_index == 0xff) return;
+    if (side->unit_icon_count >= ICON_LIST_SIZE) return;
+    side->unit_icons[side->unit_icon_count++] = (uint8_t)template_index;
+    int group = templates_of(world)->units[template_index].type_id;
+    if (group < TYPE_COUNT) side->buildable_unit[group] = (int8_t)template_index;
+}
+
+static bool list_holds(const uint8_t *list, int count, int template_index)
+{
+    for (int k = 0; k < count; k++) {
+        if (list[k] == template_index) return true;
+    }
+    return false;
+}
+
+/* 0x455188..0x4552c4: an old icon missing from the new list refunds its
+   production by progress at the price (not at the money charged) and
+   empties it: the building record when it holds that template, every unit
+   entry of that template. Only the types are cleared. */
+static void refund_lost_icons(World *world, Side *side, const uint8_t *old_buildings, int old_building_count,
+                              const uint8_t *old_units, int old_unit_count)
 {
     ProductionRecord *record = &side->building_build;
-    for (int t = 0; t < TYPE_COUNT; t++) {
-        if (old_buildings[t] < 0 || side->buildable_building[t] == old_buildings[t]) continue;
-        if (record->type != t) continue;
-        uint32_t cost = (uint32_t)production_building_cost(world, side, old_buildings[t], 0);
-        credits_add_cash(side, (int32_t)(cost * (uint16_t)record->progress / REFUND_DIVISOR));
+    for (int i = 0; i < old_building_count; i++) {
+        if (list_holds(side->building_icons, side->building_icon_count, old_buildings[i])) continue;
+        if (record->type < 0 || building_record_template(world, side, record) != old_buildings[i]) continue;
+        refund_by_progress(side, production_building_cost(world, side, old_buildings[i], 0), record);
         record->type = -1;
     }
-    for (int t = 0; t < TYPE_COUNT; t++) {
-        if (old_units[t] < 0 || side->buildable_unit[t] == old_units[t]) continue;
+    for (int i = 0; i < old_unit_count; i++) {
+        if (list_holds(side->unit_icons, side->unit_icon_count, old_units[i])) continue;
         for (int slot = 0; slot < UNIT_QUEUE_SLOTS; slot++) {
             record = &side->unit_queue[slot];
-            if (record->type != old_units[t]) continue;
-            uint32_t cost = (uint32_t)production_unit_cost(world, side, old_units[t]);
-            credits_add_cash(side, (int32_t)(cost * (uint16_t)record->progress / REFUND_DIVISOR));
+            if (record->type < 0 || record->type != old_units[i]) continue;
+            refund_by_progress(side, production_unit_cost(world, side, old_units[i]), record);
             record->type = -1;
         }
     }
 }
 
-static bool icons_hold(const int8_t icons[TYPE_COUNT], int template_index)
-{
-    for (int t = 0; t < TYPE_COUNT; t++) {
-        if (icons[t] == template_index) return true;
-    }
-    return false;
-}
-
 /* 0x4552ca: the local side hears DEATHPREPPING when the Death Hand's
-   icon appears. */
-static void announce_death_prepping(World *world, const Side *side, const int8_t old_units[TYPE_COUNT])
+   template (special id 19, 0x6cec2b) was not in the old unit list and is
+   in the new one. */
+static void announce_death_prepping(World *world, const Side *side, const uint8_t *old_units, int old_unit_count)
 {
+    if (side->index != world->local_side) return;
     int death_hand = templates_of(world)->special_ids[SPECIAL_ID_DEATH_HAND_TEMPLATE];
-    if (side->index != world->local_side || death_hand == 0xff) return;
-    if (!icons_hold(old_units, death_hand) && icons_hold(side->buildable_unit, death_hand)) {
+    if (list_holds(old_units, old_unit_count, death_hand)) return;
+    if (list_holds(side->unit_icons, side->unit_icon_count, death_hand)) {
         world_announce(world, side->index, MESSAGE_DEATH_PREPPING);
     }
 }
 
+/* BuildableSet (0x454d70): the two icon lists are rebuilt in template
+   order, one icon per group (the side's own version of it): buildings from
+   the availability marks, which only a side without a tech-level-9
+   building loses; units from their rules, recomputed every call. Then the
+   refunds of lost icons and the Death Hand speech. */
 void production_recompute_buildable(World *world, Side *side)
 {
-    /* BuildableSet (0x454d70). The sidebar holds the side's own version
-       (MyVersionOfBuilding 0x455370 / MyVersionOfUnit 0x455490, one icon
-       per type) of every type with an available template; the house
-       masks of the dependencies are matched against the owners of the
-       buildings the side actually has. */
     const Templates *templates = templates_of(world);
-    int8_t old_buildings[TYPE_COUNT], old_units[TYPE_COUNT];
-    memcpy(old_buildings, side->buildable_building, sizeof old_buildings);
-    memcpy(old_units, side->buildable_unit, sizeof old_units);
+    uint8_t old_buildings[ICON_LIST_SIZE], old_units[ICON_LIST_SIZE];
+    int old_building_count = side->building_icon_count, old_unit_count = side->unit_icon_count;
+    memcpy(old_buildings, side->building_icons, sizeof old_buildings);
+    memcpy(old_units, side->unit_icons, sizeof old_units);
+    side->building_icon_count = 0;    /* 0x455560 */
+    side->unit_icon_count = 0;
     memset(side->buildable_building, -1, sizeof side->buildable_building);
     memset(side->buildable_unit, -1, sizeof side->buildable_unit);
-    side->building_icon_count = 0;
-    side->unit_icon_count = 0;
     uint8_t masks[TYPE_COUNT];
     bool yard = owned_house_masks(world, side, masks);
+    if (!yard) memset(side->building_available, 0, sizeof side->building_available);
     update_base_box(world, side);
     if (yard) mark_available_buildings(world, side, masks);
-    else memset(side->building_available, 0, sizeof side->building_available);
     for (int i = 0; i < templates->building_count; i++) {
-        int type = templates->buildings[i].type_id;
-        if (!side->building_available[i] || type >= TYPE_COUNT || side->buildable_building[type] >= 0) continue;
-        int version = building_house_version(world, side, type);
-        if (version < 0) continue;
-        side->buildable_building[type] = (int8_t)version;
-        side->building_icon_count++;
+        if (side->building_available[i]) {
+            add_building_icon(world, side, my_version_of_building(world, side, templates->buildings[i].type_id, true));
+        }
     }
     for (int i = 0; i < templates->unit_count; i++) {
         const UnitTemplate *template = &templates->units[i];
-        int type = template->type_id;
-        if (type >= TYPE_COUNT || side->buildable_unit[type] >= 0 || !unit_available(world, side, masks, template)) continue;
-        int version = unit_house_version(world, side, type);
-        if (version < 0) continue;
-        side->buildable_unit[type] = (int8_t)version;
-        side->unit_icon_count++;
+        if (unit_available(world, side, masks, template)) {
+            add_unit_icon(world, side, my_version_of_unit(world, side, template->type_id, true));
+        }
     }
-    refund_lost_icons(world, side, old_buildings, old_units);
-    announce_death_prepping(world, side, old_units);
+    refund_lost_icons(world, side, old_buildings, old_building_count, old_units, old_unit_count);
+    announce_death_prepping(world, side, old_units, old_unit_count);
 }
 
 void production_local_announcements(World *world)
@@ -516,14 +568,15 @@ bool production_can_build_unit(const World *world, const Side *side, int templat
 
 void production_charge_palace_items(World *world, Side *side)
 {
-    /* 0x42e550, every tick for every side: each palace item of the sidebar
-       is picked (order 39 0x43cf80 directly), so the air strike, the
-       saboteur, the Fremen and the Death Hand charge on their own and
-       start again after use */
+    /* QueueSpecialUnits (0x42e550), every tick for every side: each unit
+       icon of class 9, 0xa, 4 or 0xc is picked in list order (0x43cf80
+       directly), so the air strike, the Death Hand, the saboteur and the
+       Fremen charge on their own and start again after use; the count is
+       read again each pass */
     const Templates *templates = templates_of(world);
-    for (int type = 0; type < TYPE_COUNT; type++) {
-        int template_index = side->buildable_unit[type];
-        if (template_index < 0 || !is_palace_item(templates->units[template_index].special_kind)) continue;
+    for (int i = 0; i < side->unit_icon_count; i++) {
+        int template_index = side->unit_icons[i];
+        if (!is_palace_item(templates->units[template_index].special_kind)) continue;
         production_pick_unit(world, side, template_index);
     }
 }
@@ -982,27 +1035,46 @@ void production_update_power(World *world, Side *side)
 
 /* ---- starport ---- */
 
+/* ISideList (0x4576c0), once per mission. The starport list: in template
+   order, every unit template the starport sells (+0x25) whose group is not
+   listed yet adds the side's version of that group (MyVersionOfUnit 0x455490
+   without "not listed"). The upgrade list: in template order, every
+   building template with a first upgrade level (+0x11 != 0xff) whose group
+   is new adds that group (the original keeps the side's template of it,
+   0x457862, whose group is what every reader takes). Both lists stop at
+   eight here: the original writes a ninth starport group into the first
+   upgrade word and goes on past the eighth upgrade
+   (docs/KNOWN-DIFFERENCES.md). Then the order counts, stock and prices
+   are cleared (0x4578aa). */
 void production_starport_offers(World *world, Side *side)
 {
     const Templates *templates = templates_of(world);
     int count = 0;
     for (int i = 0; i < STARPORT_OFFERS; i++) side->starport_offers[i] = 0xff;
-    for (int type = 0; type < TYPE_COUNT && count < STARPORT_OFFERS; type++) {
-        int version = unit_house_version(world, side, type);
-        if (version < 0 || !templates->units[version].starport) continue;
+    for (int t = 0; t < templates->unit_count && count < STARPORT_OFFERS; t++) {
+        const UnitTemplate *template = &templates->units[t];
+        if (!template->starport) continue;
+        bool listed = false;
+        for (int k = 0; k < count; k++) {
+            if (templates->units[side->starport_offers[k]].type_id == template->type_id) listed = true;
+        }
+        if (listed) continue;
+        int version = my_version_of_unit(world, side, template->type_id, false);
+        if (version == 0xff) continue;    /* 'MyVersionOfUnit didn't find a unit' ends the program */
         side->starport_offers[count++] = (uint8_t)version;
     }
-    /* the eight upgrade slots: every building type with a tech level for upgrade
-       level 1 (template +0x11 != 0xff), in template order, once per type */
-    bool listed[TYPE_COUNT] = {false};
+    bool seen[TYPE_COUNT] = {false};
     count = 0;
     for (int i = 0; i < STARPORT_OFFERS; i++) side->starport_upgrades[i] = 0xff;
     for (int i = 0; i < templates->building_count && count < STARPORT_OFFERS; i++) {
         const BuildingTemplate *template = &templates->buildings[i];
-        if (template->tech_level[1] == 0xff || template->type_id >= TYPE_COUNT || listed[template->type_id]) continue;
-        listed[template->type_id] = true;
+        if (template->tech_level[1] == 0xff || template->type_id >= TYPE_COUNT || seen[template->type_id]) continue;
+        seen[template->type_id] = true;
         side->starport_upgrades[count++] = template->type_id;
     }
+    memset(side->starport_ordered, 0, sizeof side->starport_ordered);
+    memset(side->starport_stock, 0, sizeof side->starport_stock);
+    memset(side->starport_price, 0, sizeof side->starport_price);
 }
 
 bool production_can_upgrade(const World *world, const Side *side, int type_id)

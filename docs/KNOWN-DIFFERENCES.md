@@ -300,19 +300,32 @@ or a port-only behaviour; the owner decides whether it stays),
   activity rate of 0 (`0x483b6d`), a smoke period of 0 (`0x483ddc`) and
   the capture of a storage building from a side with capacity 0
   (`0x4567b2`) and a power producer template with 0 hit points
-  (UpdatePower `0x455970`) divide by zero in the original. The port answers false,
-  keeps the plain price, uses rate / period 1 and moves no spice. No
-  shipped value reaches them.
-- **open — the rest of the production audit.** Held unit slot keeps the
-  factory animating and a complete held unit spawns (`0x42e820`,
-  `0x42eef6`); a unit slot is cleared even when ModelAddUnit fails
-  (`0x42edbf`); order 39 runs past slot 10 (`0x43cf80`); the building
-  cancel refund reads the record's own template (`0x43dbc6`); the extra
-  high-tech factory count is one-way (`0x42a950`); palace items
-  are charged in icon order (`0x42e550`); starport offers are in template
-  order (`0x4576c0`); ReachedUnitLimit
-  is not shown (`0x43e3de`). Details in
-  [coverage/buildings-economy.md](coverage/buildings-economy.md).
+  (UpdatePower `0x455970`) divide by zero in the original. The port
+  answers false,
+  keeps the plain price, uses rate / period 1, counts the producer at
+  full health and moves no spice. No shipped value reaches them.
+- **awaiting decision — fatal errors of the production orders and lists
+  (not reproduced: they end the program).** 'MAX_BUILDABLE_UNITS
+  exceeded' (`0x43cf80`, an eleventh unit type), 'buildingType >=
+  kMaxAllowableBuildingTypes' (`0x43da00`, `0x43ed70`), 'Invalid index'
+  (`0x43db30`), 'Unit expects to arrive from unknown building type'
+  (`0x42ab00`, see FR NON STEALTH above), 'Too many building / unit
+  icons' (`0x4555a0`, `0x4555f0`, more than 60) and 'MyVersionOf...
+  didn't find ...' (`0x455370`, `0x455490`). The port refuses the order or
+  adds nothing and goes on.
+- **open — the sidebar shows the icons in group order (interface).**
+  BuildableSet now keeps the two icon lists in the original's template
+  order (`Side.building_icons` / `unit_icons`, `+0x260bc` / `+0x261b4`),
+  and QueueSpecialUnits (`0x42e550`) picks in that order; the sidebar
+  (`src/interface/interface.c`, `interface_buildable_buildings` /
+  `interface_buildable_units`) still lists the per-group maps by group
+  number. Both orders agree while every group's templates come before
+  the next group's.
+- **awaiting decision — a ninth starport group (not reproduced: writes
+  past the list).** ISideList `0x4576c0` tests the count only above 8
+  (`cmp 8; jbe`), so a ninth group lands in the first upgrade word and is
+  overwritten by the upgrade list. The port stops at eight; the shipped
+  templates have eight groups.
 - **open — MCV deploy (`0x48346a..0x483587`, `0x42b130`).** The deployed
   yard's hit points are `(float)(hp / max) x template hp`; the port
   multiplies the concrete-adjusted value and writes `0x600000` into the

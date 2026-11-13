@@ -18,6 +18,7 @@
 #define PRIMARY_KIND_COUNT 20
 #define CARRYALL_REQUEST_SLOTS 32
 #define TYPE_COUNT 100
+#define ICON_LIST_SIZE 60    /* building and unit icon lists, 'Too many ... icons' above (0x4555a0) */
 
 typedef struct ObjectList {
     uint16_t head;
@@ -120,8 +121,11 @@ typedef struct Side {
     ProductionRecord building_build;               /* +0x2651c */
     ProductionRecord unit_queue[UNIT_QUEUE_SLOTS]; /* +0x26530 */
     ProductionRecord upgrade_build;                /* +0x265f8; its on_hold is the byte +0x26608 */
-    int8_t buildable_building[TYPE_COUNT];        /* template index per building type id, -1 none (0x454d70) */
-    int8_t buildable_unit[TYPE_COUNT];            /* template index per unit type id, -1 none */
+    int8_t buildable_building[TYPE_COUNT];        /* template index per building type id, -1 none (0x454d70);
+                                                     follows building_icons */
+    int8_t buildable_unit[TYPE_COUNT];            /* template index per unit type id, -1 none; follows unit_icons */
+    uint8_t building_icons[ICON_LIST_SIZE];       /* +0x260bc: the building icon list, templates in BuildableSet's order */
+    uint8_t unit_icons[ICON_LIST_SIZE];           /* +0x261b4: the unit icon list */
     uint8_t building_available[MAX_BUILDING_TEMPLATES];  /* +0x24718: set while a yard stands, cleared only without one */
     int32_t building_icon_count;                  /* +0x260b4 */
     int32_t unit_icon_count;                      /* +0x261ac */

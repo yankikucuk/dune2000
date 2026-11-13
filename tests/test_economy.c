@@ -336,6 +336,45 @@ static void test_upgrade_record(void)
     release(world, data);
 }
 
+/* ---- BuildableSet 0x454d70 and ISideList 0x4576c0 ---- */
+
+/* The icon lists follow the template order, not the group order. */
+static void test_icon_lists_in_template_order(void)
+{
+    GameData *data = make_data();
+    data->templates.buildings[WALL].type_id = 1;    /* a group below the windtrap's */
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    EXPECT(side->building_icon_count == 7);
+    EXPECT(side->building_icons[0] == WINDTRAP && side->building_icons[4] == WALL);
+    EXPECT(side->buildable_building[1] == WALL && side->buildable_building[TYPE_WINDTRAP] == WINDTRAP);
+    release(world, data);
+}
+
+/* ISideList: a group is listed when any of its templates is sold at the
+   starport, with the side's own version of it, which need not be sold. */
+static void test_starport_list_by_group(void)
+{
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->unit_count = 7;
+    t->units[6] = t->units[ORNITHOPTER];
+    t->units[ORNITHOPTER].special_kind = KIND_NONE;
+    t->units[ORNITHOPTER].house_mask = 0x01;
+    t->units[6].special_kind = KIND_NONE;
+    t->units[6].house_mask = 0xfe;
+    t->units[6].starport = 1;
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    side->house = 0;
+    side->starport_stock[TRIKE] = 3;
+    production_starport_offers(world, side);
+    EXPECT(side->starport_offers[0] == TRIKE && side->starport_offers[1] == ORNITHOPTER);
+    EXPECT(side->starport_offers[2] == 0xff && side->starport_stock[TRIKE] == 0);
+    release(world, data);
+}
+
 int main(void)
 {
     test_smoke_uses_full_height();
@@ -347,5 +386,7 @@ int main(void)
     test_building_step_zero_pays();
     test_unit_entry_flags();
     test_upgrade_record();
+    test_icon_lists_in_template_order();
+    test_starport_list_by_group();
     return 0;
 }
