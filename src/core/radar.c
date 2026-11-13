@@ -30,9 +30,17 @@ void radar_setup(Radar *radar, const Map *map, const Palette *palette, const uin
     memset(radar->visible16, 0, sizeof radar->visible16);
     /* 0x432cea ..: the 8-bit matches search gPalette_794170, which
        DoPaletteStuff (0x453920 -> SetupSideColours 0x44ace0) has already
-       given the eight house ramps in entries 128..255 */
+       given the eight house ramps in entries 128..255. The indexes are used
+       only in an 8-bit game, and there the ramps arrive as GetColourTables
+       left them: an 8-bit surface has no red mask 0x7c00, so the pixel
+       format is 0xfbce (0x4a0bbb) and the ramps went through the 5-6-5
+       conversion (0x44ae76), which loses each colour's lowest green bit */
+    uint16_t ramps_8bit[8][16];
+    for (int colour = 0; colour < 8; colour++) {
+        for (int i = 0; i < 16; i++) ramps_8bit[colour][i] = (uint16_t)(house_ramps[colour][i] & ~0x20u);
+    }
     Palette patched;
-    palette_apply_house_colours(&patched, palette, house_ramps);
+    palette_apply_house_colours(&patched, palette, (const uint16_t (*)[16])ramps_8bit);
     radar->colours.spice = interface_colour(&patched, 0x19, 0x19, 0x19, 100, 100, 100);
     radar->colours.sand = interface_colour(&patched, 7, 7, 7, 30, 30, 30);
     radar->colours.drive_on = interface_colour(&patched, 0xf, 0xc, 0xc, 60, 50, 50);

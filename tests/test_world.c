@@ -7,6 +7,7 @@
 #include "core/shroud.h"
 #include "core/unit.h"
 #include "core/orders.h"
+#include "core/radar.h"
 #include "core/world.h"
 #include "test_support.h"
 
@@ -478,8 +479,40 @@ static void test_order_sequence(void)
     free(data);
 }
 
+/* BuildInterfaceColours (0x432aa0) matches the radar's 8-bit colours in
+   the palette with the house ramps of an 8-bit game: those went through
+   GetColourTables' 5-6-5 conversion (0x44ae76), which drops each colour's
+   lowest green bit. A ramp entry that is (14, 14, 14) in 6-bit levels
+   becomes (14, 12, 14) and beats an earlier grey (14, 14, 14) for the
+   drive-on colour (15, 12, 12): distance 5 against 9. */
+static void test_radar_colours_with_8bit_ramps(void)
+{
+    Palette palette;
+    memset(&palette, 0, sizeof palette);
+    palette.red[13] = palette.green[13] = palette.blue[13] = 14 << 2;
+    for (int i = 2; i < 256; i++) {
+        if (i == 13) continue;
+        palette.red[i] = palette.green[i] = palette.blue[i] = 63 << 2;    /* far white */
+    }
+    uint16_t ramps[8][16];
+    for (int c = 0; c < 8; c++) {
+        for (int i = 0; i < 16; i++) ramps[c][i] = 0x7fff;
+    }
+    ramps[4][4] = (uint16_t)((7 << 10) | (7 << 5) | 7);    /* 5-bit 7 = 6-bit 14 in every channel */
+    Map map;
+    memset(&map, 0, sizeof map);
+    map.width = 4;
+    map.height = 4;
+    uint8_t side_colour[SIDE_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
+    Radar *radar = calloc(1, sizeof *radar);
+    radar_setup(radar, &map, &palette, (const uint16_t (*)[16])ramps, side_colour);
+    EXPECT(radar->colours.drive_on.index == 128 + 4 * 16 + 4);
+    free(radar);
+}
+
 int main(void)
 {
+    test_radar_colours_with_8bit_ramps();
     test_order_sequence();
     test_mission_seed();
     test_model_tick_all_sides();
