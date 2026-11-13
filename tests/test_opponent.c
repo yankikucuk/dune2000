@@ -1190,6 +1190,28 @@ static void test_attack_stage_seven(void)
     free(data);
 }
 
+/* FindGroupForDelivery (0x406f60) with all 31 groups taken uses "group
+   -1", the record's own bytes +0x00..+0x2b, and sets them up as a
+   Deploying group when byte +0x26 is 0 (an original defect, kept). */
+static void test_delivery_group_minus_one(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    world_activate_opponent(world, 1);
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        opponent->groups[g].active = true;
+        opponent->groups[g].purpose = PURPOSE_BASE;
+    }
+    opponent->remembered_x = 21;
+    opponent_delivery_landed(world, 1, 3);
+    EXPECT(opponent->remembered_x == 21 + 0x10000 && opponent->params[0x1d] == 3 && opponent->params[0x1c] == PURPOSE_DEPLOYING);
+    EXPECT(opponent->empty_slot_passes == 100 && opponent->cached_target_side == 0xff && opponent->params[0x03] == 0xff);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -1222,5 +1244,6 @@ int main(void)
     test_upgrade_ignores_the_price();
     test_attack_approachers();
     test_attack_stage_seven();
+    test_delivery_group_minus_one();
     return 0;
 }

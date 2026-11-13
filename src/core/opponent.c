@@ -2254,9 +2254,28 @@ static int refinery_count(World *world, const Opponent *opponent)
     return type != 0xff ? own_side(world, opponent)->buildings_of_type[type] : 0;
 }
 
+/* With every group taken FindGroupForDelivery sign-extends its 0xff to
+   group -1, whose fields are the record's own bytes +0x00..+0x2b
+   (0x406fa7): when byte +0x26 (the third byte of the remembered base x)
+   is 0 they are set up as a Deploying group - +0x26 = 1, +0x1d (the
+   DefendArea flag) the slot, +0x1c (SquishInfantry) 13, +0x0c (the empty
+   queue counter) 100 and the word +0x02 (the cached target side and
+   EnablePractice) 0xffff. Original defect, reproduced. */
+static void set_up_group_minus_one(Opponent *opponent, int slot)
+{
+    if ((((uint32_t)opponent->remembered_x >> 16) & 0xff) != 0) return;
+    opponent->remembered_x = (int32_t)(((uint32_t)opponent->remembered_x & 0xff00ffffu) | 0x10000u);
+    opponent->params[P_DEFEND_AREA_FLAG] = (uint8_t)slot;
+    opponent->params[P_SQUISH_INFANTRY] = PURPOSE_DEPLOYING;
+    opponent->empty_slot_passes = 100;
+    opponent->cached_target_side = 0xff;
+    opponent->params[P_ENABLE_PRACTICE] = 0xff;
+}
+
 /* FindGroupForDelivery (0x406f60): the Deploying group whose stage holds
    the delivery slot (the last such one), else the first free group, which
-   is then set up for it; -1 when every group is taken. */
+   is then set up for it; -1 when every group is taken (after the record
+   bytes of "group -1" were set up, above). */
 static int find_group_for_delivery(Opponent *opponent, int slot)
 {
     int found = -1;
@@ -2265,7 +2284,10 @@ static int find_group_for_delivery(Opponent *opponent, int slot)
         if (!record->active && found < 0) found = g;
         if (record->active && record->purpose == PURPOSE_DEPLOYING && record->stage == slot) found = g;
     }
-    if (found < 0) return -1;
+    if (found < 0) {
+        set_up_group_minus_one(opponent, slot);
+        return -1;
+    }
     OpponentGroup *record = &opponent->groups[found];
     if (!record->active) {
         record->active = true;
