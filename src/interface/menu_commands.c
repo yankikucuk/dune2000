@@ -762,36 +762,6 @@ static bool enum_constant(const char *text, int32_t *value)
     }
     return false;
 }
-/* GetMapList (0x462590): every .MAP of Data/maps, shown through the map_<stem> text keys. */
-typedef struct MapListing {
-    MenuSystem *menu;
-    MenuWidget *list;
-} MapListing;
-
-static bool list_map(const char *name, void *context)
-{
-    MapListing *listing = context;
-    char stem[MENU_NAME_LENGTH - 4];    /* room for the "map_" key prefix */
-    text_copy(stem, sizeof stem, name);
-    size_t length = strlen(name);
-    if (length - 4 < sizeof stem) stem[length - 4] = '\0';
-    char key[MENU_NAME_LENGTH];
-    snprintf(key, sizeof key, "map_%s", stem);
-    int id = menu_text_id(listing->menu, key);
-    menu_list_add(listing->list, id >= 0 ? menu_text(listing->menu, id) : stem, COLOUR_NONE);
-    text_copy(listing->menu->map_stems[listing->list->entry_count - 1], sizeof listing->menu->map_stems[0], stem);
-    return true;
-}
-
-static void fill_map_list(MenuSystem *menu, MenuWidget *list)
-{
-    menu_list_clear(list);
-    char directory[1024];
-    file_path_join(directory, sizeof directory, menu->data_directory, "maps");
-    MapListing listing = {menu, list};
-    file_list_directory(directory, ".map", list_map, &listing);
-}
-
 static int compare_stems(const void *left, const void *right)
 {
     return text_compare_nocase((const char *)left, (const char *)right);
@@ -855,6 +825,137 @@ static void fill_save_list(MenuSystem *menu, MenuWidget *list)
 }
 
 
+/* ---- the skirmish map list (map-list.md) ---- */
+
+/* CListBox::SetCurrentRow (0x46fed0) from code: the same row again does
+   nothing; otherwise the row is taken, the list's special commands run
+   and the list boxes of the page shown refresh (RefreshPageValues(0)). */
+static void list_set_current_row(MenuSystem *menu, MenuPage *page, MenuWidget *list, int row)
+{
+    if (list_selection(list) == row) return;
+    list->selected = row;
+    menu_command_value_changed(menu, page, list);
+    menu_command_refresh_page(menu, menu_top(menu), false);
+}
+
+/* SetNetMap (0x47b380): the map name and its description; a name without
+   a map_<name> text, or none, leaves gNetMap empty and 'NoMapSelected'. */
+static void set_net_map(MenuSystem *menu, const char *map)
+{
+    char key[MENU_NAME_LENGTH];
+    snprintf(key, sizeof key, "map_%s", map);
+    bool known = map[0] != 0 && find_text_id(menu, key) != 0;
+    menu_set_string(menu, "gNetMap", known ? map : "");
+    menu_set_string(menu, "gNetMapDesc", menu_text(menu, find_text_id(menu, known ? key : "NoMapSelected")));
+}
+
+void menu_command_reset_net_map(MenuSystem *menu)
+{
+    set_net_map(menu, "");
+}
+
+/* Whether <maps>/<name>.map exists (the _findfirst test of 0x462590). */
+static bool map_file_exists(const MenuSystem *menu, const char *name)
+{
+    char directory[1024], file[MENU_NAME_LENGTH + 8], path[1200];
+    file_path_join(directory, sizeof directory, menu->data_directory, "maps");
+    snprintf(file, sizeof file, "%s.map", name);
+    return file_find_nocase(directory, file, path, sizeof path);
+}
+
+/* The first visible row after a selection (0x462711..0x46275b): the row
+   above the selection, held inside 0..count - visible rows. */
+static void scroll_to_selection(MenuWidget *list, int selected, int visible_rows)
+{
+    int top = selected - 1;
+    if (top >= 0 && top > list->entry_count - visible_rows) top = list->entry_count - visible_rows;
+    if (top < 0) top = 0;
+    list->top = top;
+}
+
+/* GetMapList (0x462590): every map_<name> text whose map file exists, in
+   text-table order and in white; the current map is selected and scrolled
+   into view, or else the first map becomes the current one. */
+static void fill_map_list(MenuSystem *menu, MenuPage *page, MenuWidget *list)
+{
+    menu_list_clear(list);
+    int selected = -1;
+    char first[MENU_NAME_LENGTH] = "";
+    const char *current = menu_get_string(menu, "gNetMap");
+    MenuColour white = menu_colour(menu, "White");
+    for (size_t row = 0; row < menu->data->text.count; row++) {
+        const char *key = menu->data->text.entries[row].key;
+        if (strncmp(key, "map_", 4) != 0 || !map_file_exists(menu, key + 4)) continue;
+        if (first[0] == 0) text_copy(first, sizeof first, key + 4);
+        menu_list_add(list, menu->data->text.entries[row].value, white);
+        if (current != NULL && strcmp(current, key + 4) == 0) selected = list->entry_count;
+    }
+    if (selected == -1) {
+        /* with no map at all the original passes an unset buffer
+           (0x46283d); the port passes an empty name */
+        set_net_map(menu, first);
+        list_set_current_row(menu, page, list, 1);
+        return;
+    }
+    list_set_current_row(menu, page, list, selected);
+    scroll_to_selection(list, selected, menu_list_visible_rows(menu, list));
+}
+
+/* The chosenMap text box shows the description when it differs. */
+static void show_chosen_map(MenuSystem *menu, MenuPage *page)
+{
+    MenuWidget *chosen = find_widget_of_type(page, "chosenMap", WIDGET_TEXTBOX);
+    const char *description = menu_get_string(menu, "gNetMapDesc");
+    if (chosen == NULL || description == NULL) return;
+    if (chosen->has_text_override && strcmp(chosen->text, description) == 0) return;
+    menu_widget_set_text(chosen, description);
+}
+
+/* gNetMap and gNetMapDesc from the selected row: the first text whose
+   string equals the row's (any key), its key past "map_". */
+static void take_map_row(MenuSystem *menu, MenuPage *page, const MenuWidget *list)
+{
+    int row = list_selection(list) - 1;
+    if (row < 0 || row >= list->entry_count) return;
+    for (size_t text = 0; text < menu->data->text.count; text++) {
+        const UibEntry *entry = &menu->data->text.entries[text];
+        if (strcmp(entry->value, list->entries[row]) != 0) continue;
+        menu_set_string(menu, "gNetMap", strlen(entry->key) >= 4 ? entry->key + 4 : "");
+        menu_set_string(menu, "gNetMapDesc", entry->value);
+        show_chosen_map(menu, page);
+        return;
+    }
+}
+
+/* MapListTakeSelection (0x478ed0, GetMapFromList). The network messages
+   of its tail need a session object and do nothing in a skirmish. */
+static void map_list_take_selection(MenuSystem *menu, MenuPage *page, MenuWidget *list)
+{
+    if (list_selection(list) > 0) {
+        take_map_row(menu, page, list);
+        return;
+    }
+    if (list->entry_count == 0) {
+        menu_set_string(menu, "gNetMap", "");
+        menu_set_string(menu, "gNetMapDesc", menu_text(menu, find_text_id(menu, "NoMapSelected")));
+        show_chosen_map(menu, page);
+        return;
+    }
+    list_set_current_row(menu, page, list, 1);
+    list->top = 0;       /* the scroll reset quirk: always the top */
+    take_map_row(menu, page, list);
+}
+
+/* ListBoxEnsureSelection (0x4793f0 StaySelected, 0x479520
+   StaySelectedSpecial): a list without a selection takes row 1 and
+   scrolls to the top. */
+static void list_ensure_selection(MenuSystem *menu, MenuPage *page, MenuWidget *list)
+{
+    if (list->type != WIDGET_LISTBOX || list_selection(list) != 0 || list->entry_count == 0) return;
+    list_set_current_row(menu, page, list, 1);
+    list->top = 0;
+}
+
 /* ---- RunInitCommand (0x46c420) ---- */
 
 void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command)
@@ -871,10 +972,10 @@ void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget
         return;
     }
     case CMD_GET_MAP_LIST:
-        if (widget->type == WIDGET_LISTBOX) fill_map_list(menu, widget);
+        if (widget->type == WIDGET_LISTBOX) fill_map_list(menu, page, widget);
         return;
     case CMD_STAY_SELECTED:
-        if (widget->type == WIDGET_LISTBOX) widget->stay_selected = true;
+        list_ensure_selection(menu, page, widget);
         return;
     case CMD_REDRAW_EACH_TIME: widget->redraw_each_time = true; return;
     case CMD_GRAB_BGD_EACH_TIME: widget->grab_background = true; return;
@@ -1116,7 +1217,10 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
         return true;
     }
     case CMD_START_GAME: {
-        /* 0x461fc0: a skirmish goes straight into the game with gNetMap */
+        /* 0x461fc0: a skirmish sets GameStateMainLoop and loads gNetMap;
+           the rest needs a network session. An empty map name, which the
+           original would hand to LoadMission, starts nothing in the port. */
+        if (menu_get_int(menu, "gGameType") != GAME_TYPE_SKIRMISH) return true;
         const char *map = menu_get_string(menu, "gNetMap");
         if (map == NULL || map[0] == 0) return true;
         menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
@@ -1354,12 +1458,10 @@ void menu_command_value_changed(MenuSystem *menu, MenuPage *page, MenuWidget *wi
         }
         switch (code) {
         case CMD_STAY_SELECTED_SPECIAL:
-            if (widget->type == WIDGET_LISTBOX) widget->stay_selected = true;
+            list_ensure_selection(menu, page, widget);
             break;
         case CMD_GET_MAP_FROM_LIST:
-            if (widget->type == WIDGET_LISTBOX && widget->selected > 0) {
-                menu_set_string(menu, "gNetMap", menu->map_stems[widget->selected - 1]);
-            }
+            if (widget->type == WIDGET_LISTBOX) map_list_take_selection(menu, page, widget);
             break;
         case CMD_COPY_TO_EDIT_BOX:
         case CMD_COPY_TO_EDIT_BOX_ALL: {

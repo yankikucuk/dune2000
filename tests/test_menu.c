@@ -635,6 +635,31 @@ static void test_command_rules(MenuSystem *menu)
     add_line(menu, page, bar, "GetValueU1Init gNetUnitCount");
     EXPECT(bar->value == 25 && menu_get_int(menu, "gNetUnitCount") == 25);
 
+    /* the skirmish map list (0x462590, 0x478ed0): map_<name> texts with a
+       map file, in text-table order; with no current map the first one is
+       chosen and selected, and a new row sets gNetMap and its description */
+    test_make_directory(TEST_ROOT "/maps");
+    write_file(TEST_ROOT "/maps/TWO.map", "x");
+    write_file(TEST_ROOT "/maps/ONE.map", "x");
+    menu_command_reset_net_map(menu);
+    EXPECT(strcmp(menu_get_string(menu, "gNetMapDesc"), "No map") == 0);
+    list->command_count = 0;
+    list->height = 40;
+    add_line(menu, page, list, "GetMapFromList");
+    add_line(menu, page, list, "GetMapList");
+    EXPECT(list->entry_count == 2 && strcmp(list->entries[0], "Two Map") == 0 && strcmp(list->entries[1], "One Map") == 0);
+    EXPECT(list->selected == 1 && strcmp(menu_get_string(menu, "gNetMap"), "TWO") == 0);
+    EXPECT(strcmp(menu_get_string(menu, "gNetMapDesc"), "Two Map") == 0);
+    list->selected = 2;
+    menu_command_value_changed(menu, page, list);
+    EXPECT(strcmp(menu_get_string(menu, "gNetMap"), "ONE") == 0);
+    /* StaySelected (0x4793f0) gives a list without a selection row 1 */
+    list->selected = 0;
+    add_line(menu, page, list, "StaySelected");
+    EXPECT(list->selected == 1 && strcmp(menu_get_string(menu, "gNetMap"), "TWO") == 0);
+    free(list->entries);
+    free(list->entry_colours);
+
     menu->pages[--menu->page_count] = NULL;
     free(page);
 }
@@ -687,8 +712,10 @@ int main(void)
         data.palette.green[i] = (uint8_t)(i / 2);
         data.palette.blue[i] = (uint8_t)(255 - i);
     }
-    static const char *const texts[][2] = {{"TitleOne", "Page One"}, {"Go", "Go"}, {"Cancel", "Cancel"}, {"Ok", "Ok"}, {"NoText", ""}};
-    build_strings(&data.text, texts, 5);
+    static const char *const texts[][2] = {{"NoText", ""}, {"TitleOne", "Page One"}, {"Go", "Go"}, {"Cancel", "Cancel"},
+                                           {"Ok", "Ok"}, {"map_TWO", "Two Map"}, {"map_ONE", "One Map"},
+                                           {"map_GONE", "Gone Map"}, {"NoMapSelected", "No map"}};
+    build_strings(&data.text, texts, 9);
     static const char *const menus[][2] = {{"ONE", "One.uid"}, {"TWO", "TWO.uid"}, {"MAINMENU", "One.uid"},
                                            {"INGAME", "One.uid"}, {"LOADMISSION", "One.uid"}, {"CREDITS", "One.uid"},
                                            {"SCORE_SINGLE", "TWO.uid"}, {"HOUSESELECTION", "TWO.uid"},

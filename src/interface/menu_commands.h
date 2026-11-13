@@ -101,6 +101,10 @@ void menu_command_value_changed(MenuSystem *menu, MenuPage *page, MenuWidget *wi
    page's list boxes, or with `all` of every widget class in slot order. */
 void menu_command_refresh_page(MenuSystem *menu, MenuPage *page, bool all);
 
+/* SetNetMap("") of the UI manager's constructor (0x459935): no map,
+   gNetMapDesc 'NoMapSelected'. */
+void menu_command_reset_net_map(MenuSystem *menu);
+
 /* The full refresh of a page (RefreshPageValues(1)). */
 void menu_command_refresh(MenuSystem *menu, MenuPage *page);
 

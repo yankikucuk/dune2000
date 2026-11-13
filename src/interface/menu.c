@@ -643,6 +643,7 @@ bool menu_init(MenuSystem *menu, const GameData *data, const char *data_director
     GameConfig defaults;
     config_defaults(&defaults);
     config_to_menu(&defaults, menu);
+    menu_command_reset_net_map(menu);   /* 0x459935 */
     menu->cd_check_passed = true;
     menu->input_enabled = true;      /* 0x4e1c60 ships as 1 */
     return true;
@@ -879,6 +880,11 @@ static int list_visible_rows(const MenuSystem *menu, const MenuWidget *list)
 {
     int rows = list->height / list_row_height(menu);
     return rows > 0 ? rows : 1;
+}
+
+int menu_list_visible_rows(const MenuSystem *menu, const MenuWidget *list)
+{
+    return list_visible_rows(menu, list);
 }
 
 static void value_bar_from_mouse(MenuSystem *menu, MenuPage *page, MenuWidget *bar, int x)

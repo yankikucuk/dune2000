@@ -196,7 +196,6 @@ typedef struct MenuSystem {
     MenuSaveSlot save_slots[MENU_SAVE_SLOTS];
     char player_name[MENU_STRING_LENGTH];
     char chosen_stem[16];        /* the globe's pick */
-    char map_stems[MENU_LIST_ENTRIES][16];   /* GetMapList rows -> map file stems */
     char music_directory[1024];  /* the .aud music tracks (set by the application), "" none */
     char track_stems[MENU_LIST_ENTRIES][16]; /* GetCDTracks rows -> music file stems */
     const char *playing_track;   /* stem of the music playing (gCurrentCDTrack's name, 0x790568), may be NULL */
@@ -318,6 +317,8 @@ const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *nam
 void menu_widget_set_text(MenuWidget *widget, const char *text);
 void menu_list_clear(MenuWidget *list);
 void menu_list_add(MenuWidget *list, const char *text, MenuColour colour);
+/* The rows a list box shows at once (+0x788). */
+int menu_list_visible_rows(const MenuSystem *menu, const MenuWidget *list);
 /* AddEntry with the word wrap of 0x46f3e0: one row per line that fits the list's text width. */
 void menu_list_add_wrapped(MenuSystem *menu, MenuWidget *list, const char *text, MenuColour colour);
 void menu_request(MenuSystem *menu, MenuRequestType type, const char *text, int value);

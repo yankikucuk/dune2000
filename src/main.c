@@ -1647,6 +1647,10 @@ static int run_skirmish_test(Session *session)
     MenuSystem *menu = &session->menu;
     const char *wanted = session->options->skirmish_test;
     if (strcmp(wanted, "defaults") != 0) menu_set_int(menu, "gNetAIPlayers", wanted[0] - '0');
+    /* what the main menu's Practice button sets before it opens SKIRMISH;
+       StartGame (0x461fc0) starts only a skirmish */
+    menu_set_int(menu, "gNetNetworkType", 0);
+    menu_set_int(menu, "gGameType", GAME_TYPE_SKIRMISH);
     menu_open(menu, "MAINMENU");
     if (!menu_open(menu, "SKIRMISH")) return 1;
     unsigned now = 0;
