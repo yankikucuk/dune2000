@@ -664,6 +664,73 @@ static void test_command_rules(MenuSystem *menu)
     free(page);
 }
 
+static bool request_seen(MenuSystem *menu, MenuRequestType type, const char *text)
+{
+    MenuRequest requests[MENU_REQUESTS];
+    int count = menu_take_requests(menu, requests, MENU_REQUESTS);
+    bool seen = false;
+    for (int i = 0; i < count; i++) seen |= requests[i].type == type && (text == NULL || strcmp(requests[i].text, text) == 0);
+    return seen;
+}
+
+/* ProcessMenuCommand (0x45ba20), ClosePage (0x45b2a0), OpenPage (0x45b650). */
+static void test_navigation_rules(MenuSystem *menu)
+{
+    InputState input;
+    memset(&input, 0, sizeof input);
+    unsigned now = 50000;
+    menu_close_all(menu);
+    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+    request_seen(menu, MENU_REQUEST_NONE, NULL);     /* drop what came before */
+
+    /* uncovering the main menu plays its music and refreshes it once;
+       covering it with another page stops the music in the menus */
+    EXPECT(menu_open(menu, "MAINMENU") && request_seen(menu, MENU_REQUEST_MUSIC, "options"));
+    EXPECT(menu_open(menu, "TWO") && request_seen(menu, MENU_REQUEST_STOP_TRACK, NULL));
+    menu_close_top(menu);
+    EXPECT(request_seen(menu, MENU_REQUEST_MUSIC, "options") && menu_top(menu)->needs_refresh);
+    menu->transition.active = false;
+    menu_update(menu, &input, now += 16);
+    EXPECT(!menu_top(menu)->needs_refresh);
+
+    /* JumpToMenu refuses only a second ERROR_MESSAGE; an empty name does nothing */
+    menu_navigate(menu, NAV_JUMP, "", NULL, 0);
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->page_count == 1);
+    menu_navigate(menu, NAV_JUMP, "ONE", NULL, 0);
+    menu->transition.active = false;
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->page_count == 2 && strcmp(menu_top(menu)->name, "ONE") == 0);
+
+    /* BackMenuAndJumpTo LOBBY_SCREEN opens nothing in a campaign */
+    menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
+    menu_navigate(menu, NAV_BACK_AND_JUMP, "LOBBY_SCREEN", NULL, 0);
+    menu->transition.active = false;
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->page_count == 1 && strcmp(menu_top(menu)->name, "MAINMENU") == 0);
+
+    /* BackTo a page that is not open closes nothing */
+    EXPECT(menu_open(menu, "TWO"));
+    menu_navigate(menu, NAV_BACK_TO_AND_JUMP, "NOWHERE", "ONE", 0);
+    menu->transition.active = false;
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->page_count == 3 && strcmp(menu_top(menu)->name, "ONE") == 0);
+
+    /* RemoveMenu does nothing outside the menus */
+    menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
+    menu_navigate(menu, NAV_REMOVE, "", NULL, 0);
+    menu->transition.active = false;
+    menu_update(menu, &input, now += 16);
+    EXPECT(menu->page_count == 3);
+    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+
+    /* CloseAllPages: with three pages the middle one is current once */
+    request_seen(menu, MENU_REQUEST_NONE, NULL);     /* drop what came before */
+    menu_close_all(menu);
+    EXPECT(menu->page_count == 0 && request_seen(menu, MENU_REQUEST_STOP_TRACK, NULL));
+    menu->transition.active = false;
+}
+
 int main(void)
 {
     /* ---- the script parser ---- */
@@ -980,6 +1047,7 @@ int main(void)
     EXPECT(buffer->pixels[150 * SCREEN_WIDTH + 100] == (uint8_t)menu_colour(menu, "Red"));   /* the group box border */
     free(buffer);
     test_command_rules(menu);
+    test_navigation_rules(menu);
     menu_free(menu);
     free(menu);
 

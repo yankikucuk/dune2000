@@ -1451,6 +1451,7 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
             session->interface.menu_requested = false;
             refresh_save_slots(session);
             menu->over_game = true;
+            menu->pressed_outside = false;    /* the options button's press clears 0x790068 */
             /* 0x4315e1: the skirmish has its own page (no Briefing, the multiplayer options) */
             bool skirmish = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH;
             menu_open(menu, skirmish ? "INGAME_SKIRMISH" : "INGAME");

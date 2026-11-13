@@ -537,6 +537,23 @@ static bool page_runs_navigation(const char *name)
     return true;
 }
 
+/* The music of the page that becomes current (OpenPage 0x45b88b,
+   ClosePage 0x45b2e2): the main menu plays options.aud and restarts the
+   eye and logo timers, a SCORE page plays score.aud, any other page in
+   the menus stops the music. */
+static void current_page_music(MenuSystem *menu, const char *name)
+{
+    if (strcmp(name, "MAINMENU") == 0) {
+        menu->eyes_ms = menu->now_ms;
+        menu->logo_ms = menu->now_ms;
+        menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
+    } else if (strncmp(name, "SCORE", 5) == 0) {
+        menu_request(menu, MENU_REQUEST_MUSIC, "score", 0);
+    } else if (menu_get_int(menu, "gGameState") == GAME_STATE_BRIEFING) {
+        menu_request(menu, MENU_REQUEST_STOP_TRACK, NULL, 0);
+    }
+}
+
 bool menu_open(MenuSystem *menu, const char *name)
 {
     if (menu->page_count == MENU_PAGE_SLOTS) return false;
@@ -584,21 +601,57 @@ bool menu_open(MenuSystem *menu, const char *name)
     return true;
 }
 
-void menu_close_top(MenuSystem *menu)
+/* The CInterface destructor's part (0x41f170): an emptied player name
+   takes the NONAME text again, the code-built parts go, the leaving
+   transition is armed. */
+static void destroy_page(MenuSystem *menu, MenuPage *page)
 {
-    if (menu->page_count == 0) return;
-    MenuPage *page = menu->pages[--menu->page_count];
+    const char *player = menu_get_string(menu, "gNetPlayerName");
+    if (player == NULL || player[0] == 0) {
+        menu_set_string(menu, "gNetPlayerName", menu_text(menu, menu_text_id(menu, "NONAME")));
+    }
     if (strcmp(page->name, "GLOBE") == 0) globe_close(menu);
     if (strncmp(page->name, "SCORE", 5) == 0) score_close(menu);
     if (strcmp(page->name, "CREDITS") == 0) credits_close(menu);
     arm_transition(menu, page, false);
     free_page(page);
-    menu->pages[menu->page_count] = NULL;
 }
 
+/* What ClosePage does to the page that becomes current (0x45b2e2..
+   0x45b407): its music, its widgets enabled again, and a full refresh
+   on its next update. */
+static void page_uncovered(MenuSystem *menu, MenuPage *page)
+{
+    current_page_music(menu, page->name);
+    for (int i = 0; i < page->widget_count; i++) page->widgets[i].disabled = false;   /* EnableAll 0x425230 */
+    page->needs_refresh = true;                                                       /* +0x3c */
+}
+
+void menu_close_top(MenuSystem *menu)
+{
+    if (menu->page_count == 0) return;
+    MenuPage *page = menu->pages[--menu->page_count];
+    menu->pages[menu->page_count] = NULL;
+    destroy_page(menu, page);
+    MenuPage *top = menu_top(menu);
+    if (top != NULL) page_uncovered(menu, top);
+}
+
+/* CloseAllPages (0x45b260) closes the slots from the bottom up while the
+   current index steps down one per close, so the last leaving transition
+   is the top page's and, with three or more pages, the page below the
+   top is current once (its music plays). */
 void menu_close_all(MenuSystem *menu)
 {
-    while (menu->page_count > 0) menu_close_top(menu);
+    int count = menu->page_count;
+    for (int slot = 0; slot < count; slot++) {
+        MenuPage *page = menu->pages[slot];
+        menu->pages[slot] = NULL;
+        destroy_page(menu, page);
+        int current = count - 2 - slot;
+        if (current > slot) page_uncovered(menu, menu->pages[current]);
+    }
+    menu->page_count = 0;
 }
 
 MenuPage *menu_top(MenuSystem *menu)
@@ -695,22 +748,36 @@ void menu_navigate_if_idle(MenuSystem *menu, MenuNavigation kind, const char *ta
     menu_navigate(menu, kind, target, target2, count);
 }
 
-/* JumpToMenu redirections (11.2.5). */
-static const char *redirect_jump(MenuSystem *menu, const char *target)
+/* JumpToMenu's substitutions (0x45be1f..0x45bea7): LOAD without a saved
+   game becomes NO_SAVED_GAMES (CONFIRM_ABORT_MP of a modem or serial
+   game, ABORT_CONNECTION, is network). */
+static const char *jump_target(MenuSystem *menu, const char *target)
 {
     if (strcmp(target, "LOAD") == 0) {
         bool any = false;
         for (int i = 0; i < MENU_SAVE_SLOTS; i++) any |= menu->save_slots[i].used;
         if (!any) return "NO_SAVED_GAMES";
     }
-    if (strcmp(target, "LOBBY_SCREEN") == 0) {
-        return menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH ? "SKIRMISH" : "MULTIPLAYERTYPE";
-    }
     return target;
 }
 
+/* BackMenuAndJumpTo's LOBBY_SCREEN (0x45bb9d): a skirmish goes back to
+   SKIRMISH, an internet game to MULTIPLAYERTYPE; the network lobbies need
+   a session and a campaign opens nothing. */
+static const char *lobby_target(MenuSystem *menu, const char *target)
+{
+    if (strcmp(target, "LOBBY_SCREEN") != 0) return target;
+    int type = menu_get_int(menu, "gGameType");
+    if (type == GAME_TYPE_SKIRMISH) return "SKIRMISH";
+    if (type == GAME_TYPE_INTERNET) return "MULTIPLAYERTYPE";
+    return NULL;
+}
+
+/* BackTo / BackToAndJumpTo (0x45c22c, 0x45c2d1): close pages down to the
+   named one; nothing is closed when no open page has that name. */
 static void pop_until(MenuSystem *menu, const char *name)
 {
+    if (menu_find_page(menu, name) == NULL) return;
     while (menu->page_count > 0 && strcmp(menu_top(menu)->name, name) != 0) menu_close_top(menu);
 }
 
@@ -773,13 +840,18 @@ static void process_navigation(MenuSystem *menu)
     char target[MENU_NAME_LENGTH], target2[MENU_NAME_LENGTH];
     snprintf(target, sizeof target, "%s", menu->pending_target);
     snprintf(target2, sizeof target2, "%s", menu->pending_target2);
+    const char *opened = target;
     switch (kind) {
     case NAV_QUIT:
         /* QuitMenu (0x45ba5f) closes every page (0x45b260) */
         menu_close_all(menu);
         break;
     case NAV_REMOVE:
+        /* RemoveMenu (0x45b470): only in the menus; the last page closed
+           ends the program (gGameState 5) */
+        if (menu_get_int(menu, "gGameState") != GAME_STATE_BRIEFING) break;
         menu_close_top(menu);
+        if (menu->page_count == 0) menu_set_int(menu, "gGameState", GAME_STATE_QUIT);
         break;
     case NAV_BACK:
         menu_close_top(menu);
@@ -789,14 +861,21 @@ static void process_navigation(MenuSystem *menu)
         break;
     case NAV_BACK_AND_JUMP:
         menu_close_top(menu);
-        menu_open(menu, redirect_jump(menu, target));
+        opened = lobby_target(menu, target);
+        if (opened != NULL) menu_open(menu, opened);
+        opened = target;
         break;
     case NAV_GO_BACK_AND_JUMP:
         for (int i = 0; i < menu->pending_count; i++) menu_close_top(menu);
-        menu_open(menu, redirect_jump(menu, target));
+        menu_open(menu, target2);
+        opened = target2;
         break;
     case NAV_JUMP:
-        if (!menu_is_open(menu, "ERROR_MESSAGE")) menu_open(menu, redirect_jump(menu, target));
+        /* 0x45bdfc: an empty name does nothing; a second ERROR_MESSAGE is refused */
+        if (target[0] == 0) return;
+        opened = jump_target(menu, target);
+        if (strcmp(opened, "ERROR_MESSAGE") == 0 && menu_find_page(menu, "ERROR_MESSAGE") != NULL) return;
+        menu_open(menu, opened);
         break;
     case NAV_QUIT_AND_JUMP:
         quit_and_jump(menu, target);
@@ -806,14 +885,14 @@ static void process_navigation(MenuSystem *menu)
         break;
     case NAV_BACK_TO_AND_JUMP:
         pop_until(menu, target);
-        menu_open(menu, redirect_jump(menu, target2));
+        menu_open(menu, target2);
+        opened = target2;
         break;
     default:
         break;
     }
     /* 0x45bb3e, 0x45bde2, 0x45c1f5, 0x45c355: a jump to a film page (MVE_*)
        switches the menus' input off until the film ends (0x475cc4) */
-    const char *opened = kind == NAV_BACK_TO_AND_JUMP ? target2 : target;
     bool jumped = kind == NAV_BACK_AND_JUMP || kind == NAV_GO_BACK_AND_JUMP || kind == NAV_JUMP ||
                   kind == NAV_QUIT_AND_JUMP || kind == NAV_BACK_TO_AND_JUMP;
     if (jumped && strncmp(opened, "MVE_", 4) == 0) menu_set_input_enabled(menu, false);
@@ -825,6 +904,10 @@ static void process_navigation(MenuSystem *menu)
         } else if (menu_get_int(menu, "gGameState") == GAME_STATE_MAIN_LOOP) {
             /* a briefing page closed with the state set: the application starts the mission */
         } else {
+            /* RemoveMenu set gGameState 5 (0x45b63d); any other command that
+               empties the stack in the menus leaves the original's menu loop
+               drawing no page for ever, which the port ends instead
+               (docs/KNOWN-DIFFERENCES.md) */
             menu_request(menu, MENU_REQUEST_QUIT, NULL, 0);
         }
     }
@@ -1210,20 +1293,21 @@ static void play_once(MenuPage *page, const char *name, unsigned now_ms)
     anim->frame_time_ms = now_ms;
 }
 
+/* UpdatePages (0x45a5f1): in the menus, while the main menu is the
+   current page, the eyes blink when 300 s have passed since their timer
+   and the logo shimmers after 20 s; both timers restart whenever the main
+   menu becomes current (current_page_music). */
 static void main_menu_animations(MenuSystem *menu, MenuPage *page)
 {
-    if (strcmp(page->name, "MAINMENU") != 0) return;
-    /* the timers start at zero against GetTickCount, so both play when the menu first shows */
-    if (!menu->eyes_started || menu->now_ms - menu->eyes_ms > EYES_INTERVAL_MS) {
+    if (menu_get_int(menu, "gGameState") != GAME_STATE_BRIEFING || strcmp(page->name, "MAINMENU") != 0) return;
+    if (menu->now_ms - menu->eyes_ms > EYES_INTERVAL_MS) {
         play_once(page, "l_eye", menu->now_ms);
         play_once(page, "r_eye", menu->now_ms);
         menu->eyes_ms = menu->now_ms;
-        menu->eyes_started = true;
     }
-    if (!menu->logo_started || menu->now_ms - menu->logo_ms > LOGO_INTERVAL_MS) {
+    if (menu->now_ms - menu->logo_ms > LOGO_INTERVAL_MS) {
         play_once(page, "duneLogo", menu->now_ms);
         menu->logo_ms = menu->now_ms;
-        menu->logo_started = true;
     }
 }
 
@@ -1372,19 +1456,20 @@ bool menu_set_background(MenuSystem *menu, MenuPage *page, const char *name)
    follows the widgets' (0x41fbf6). */
 static void mouse_events(MenuSystem *menu, MenuPage *page, const InputState *input)
 {
-    if (input->left_pressed) menu->pressed_outside = false;
     if (input->left_pressed && menu_input_allowed(menu)) {
         mouse_down(menu, page, input->mouse_x, input->mouse_y);
-        if (outside_page(page, input->mouse_x, input->mouse_y)) menu->pressed_outside = true;
+        /* 0x45a4ab: a press beside one of the in-game pages is remembered */
+        if (closes_on_outside_click(page) && outside_page(page, input->mouse_x, input->mouse_y)) menu->pressed_outside = true;
         if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) globe_mouse_down(menu, input->mouse_x, input->mouse_y);
     }
     if (input->left_released && menu_input_allowed(menu)) {
         mouse_up(menu, page, input->mouse_x, input->mouse_y);
-        if (menu->pressed_outside && closes_on_outside_click(page) && outside_page(page, input->mouse_x, input->mouse_y) &&
-            menu->pending == NAV_NONE) {
-            menu_navigate(menu, NAV_QUIT, NULL, NULL, 0);
+        /* 0x45a3db: released beside the page after such a press, QuitMenu replaces any queued command */
+        if (menu->pressed_outside && closes_on_outside_click(page) && outside_page(page, input->mouse_x, input->mouse_y)) {
+            menu_navigate(menu, NAV_QUIT, "", NULL, 0);
         }
     }
+    if (input->right_released) menu->pressed_outside = false;    /* 0x45a4f0 */
 }
 
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
@@ -1402,12 +1487,17 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     /* the update runs the queued navigation only for a page that allows it
        (0x45a805: +0x28); with no page the menu loop runs it on entry (0x42a625) */
     MenuPage *top = menu_top(menu);
+    if (top != NULL) main_menu_animations(menu, top);
+    /* 0x45a7cd: the page a close uncovered refreshes every widget once */
+    if (top != NULL && top->needs_refresh) {
+        menu_command_refresh_page(menu, top, true);
+        top->needs_refresh = false;
+    }
     if (top == NULL || top->runs_navigation) process_navigation(menu);
     MenuPage *page = menu_top(menu);
     if (page == NULL) return;
     /* CInterface::Draw (0x424685): the credits page on top keeps the input off */
     if (strcmp(page->name, "CREDITS") == 0) menu_set_input_enabled(menu, false);
-    if (menu->page_count > 0) main_menu_animations(menu, menu->pages[0]);
     bool move_accepted = !pointer_moved || menu_input_allowed(menu);
     /* a movie page asks the application to play its film and waits for it */
     for (int i = 0; i < page->widget_count; i++) {

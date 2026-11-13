@@ -120,6 +120,7 @@ typedef struct MenuPage {
     unsigned opened_ms;
     bool over_game;                     /* opened above a running game: in-game palette */
     bool runs_navigation;               /* +0x28: its update carries out the queued navigation */
+    bool needs_refresh;                 /* +0x3c: a close uncovered it; the next update refreshes it */
 } MenuPage;
 
 typedef struct MenuVariable {
@@ -202,7 +203,6 @@ typedef struct MenuSystem {
     bool mission_failed;         /* byte 0x510410: set by a lost campaign mission, cleared when the globe opens again */
     bool cd_check_passed;
     unsigned eyes_ms, logo_ms;   /* the main menu's animation timers (0x790058, 0x79005c) */
-    bool eyes_started, logo_started;
     struct ScoreScreen *score;   /* the score page state (score.h), NULL when none */
     struct GlobeScreen *globe;
     struct CreditsScroller *credits; /* the credits page state (credits_page.h), NULL when none */
@@ -212,7 +212,7 @@ typedef struct MenuSystem {
     MenuTransition transition;   /* the page transition (+0x114..+0x13c of CUIManager) */
     uint16_t *screen_before;     /* the last frame shown, 5:5:5 (set by the application) */
     bool screen_before_valid;
-    bool pressed_outside;        /* byte 0x790068: the last press fell outside the top page */
+    bool pressed_outside;        /* byte 0x790068: a press beside an in-game page, cleared by a right release */
     bool speech_playing;         /* 0x78e16c: a speech sample is queued or playing (set by the application) */
     int32_t previous_player_side; /* 0x7908b0: the side before the last gNetPlayerSide change (0x478640) */
 } MenuSystem;
