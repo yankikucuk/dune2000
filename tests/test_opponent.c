@@ -913,6 +913,45 @@ static void test_override_sale_precision(void)
     free(data);
 }
 
+/* DoProtection (0x402b50) asks for a pickup slot (0x455bc0) before it
+   touches the unit: without a carryall the airlift draw changes nothing,
+   the unit keeps its destination and the escort is formed. */
+static void test_protection_airlift_needs_a_slot(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    for (int i = 0; i < 4; i++) unit_spawn(world, 1, TANK, 26 + i, 34, 26 + i, 34, 0, 0);
+    run(world, 40);
+    uint16_t victim = unit_spawn(world, 1, TANK, 20, 20, 20, 20, 0, 0);
+    run(world, 40);
+    Unit *unit = &side_object(side, victim)->as.unit;
+    opponent->params[0x1cc8 + TANK] = 1;        /* ProtectUnit[TANK] */
+    opponent->params[0x1d1f] = 99;              /* AirliftPercentage: every draw lifts */
+    opponent->params[0xf3e] = 100;
+    opponent->params[0xf43] = 4;
+    unit->destination_x = 11;
+    unit->destination_y = 12;
+    unit->ticks_since_hit = 0;
+    for (int t = 0; t < 8 && !(unit->flags & UNIT_PROTECTION_DONE); t++) {
+        world->ticks++;
+        opponent_tick(world, opponent);
+    }
+    EXPECT(unit->flags & UNIT_PROTECTION_DONE);
+    EXPECT(unit->destination_x == 11 && unit->destination_y == 12 && unit->state != UNIT_STATE_WAIT_CARRYALL);
+    int rampaging = 0;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        rampaging += opponent->groups[g].active && opponent->groups[g].purpose == PURPOSE_RAMPAGING;
+    }
+    EXPECT(rampaging == 1);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -937,5 +976,6 @@ int main(void)
     test_record_groups_travel();
     test_money_without_drips();
     test_override_sale_precision();
+    test_protection_airlift_needs_a_slot();
     return 0;
 }

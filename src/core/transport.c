@@ -40,6 +40,11 @@ static int free_request_slot(const Side *side, const Unit *unit)
     return NO_REQUEST;
 }
 
+int transport_free_request_slot(const Side *side, const Unit *unit)
+{
+    return free_request_slot(side, unit);
+}
+
 bool transport_request(World *world, Side *side, GameObject *object, int state)
 {
     Unit *unit = &object->as.unit;

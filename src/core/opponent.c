@@ -3217,10 +3217,12 @@ static void do_repairs(World *world, Opponent *opponent)
 
 /* ---- DoProtection and DoSpecialWeapons (9.6) ---- */
 
+/* NumberOfGroupsDoingTask (0x4071a0): the groups in use with the purpose,
+   the reserved group 0 included. */
 static int groups_with_purpose(const Opponent *opponent, int purpose)
 {
     int count = 0;
-    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+    for (int g = 0; g < OPPONENT_GROUPS; g++) {
         if (opponent->groups[g].active && opponent->groups[g].purpose == purpose) count++;
     }
     return count;
@@ -3248,7 +3250,12 @@ static void do_protection(World *world, Opponent *opponent)
         if ((unit->flags & UNIT_PROTECTION_DONE) || unit->state == UNIT_STATE_WAIT_CARRYALL) continue;
         unit->flags |= UNIT_PROTECTION_DONE;
         bool airlifted = false;
-        if (rng_next(&world->rng) % 100 <= opponent_param_u8(opponent, P_AIRLIFT_PERCENTAGE)) {
+        /* 0x402c2b: only with a free pickup slot (0x455bc0) does the unit get
+           the map centre and then the base position as its destination */
+        if (rng_next(&world->rng) % 100 <= opponent_param_u8(opponent, P_AIRLIFT_PERCENTAGE)
+            && transport_free_request_slot(side, unit) != NO_REQUEST) {
+            unit->destination_x = (uint8_t)(world->map.width / 2);
+            unit->destination_y = (uint8_t)(world->map.height / 2);
             int x, y;
             base_position(world, opponent, &x, &y);
             unit->destination_x = (uint8_t)x;

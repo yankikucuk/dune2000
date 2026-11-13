@@ -24,6 +24,11 @@ struct Side;
    state 18 and keeps `state` for its return. */
 bool transport_request(struct World *world, struct Side *side, GameObject *object, int state);
 
+/* FindFreePickupEntry (0x455bc0): the request slot transport_request
+   would take for the unit, NO_REQUEST when it already waits, the side has
+   no carryall or every slot is taken. */
+int transport_free_request_slot(const struct Side *side, const Unit *unit);
+
 /* FindRequestForCarrier (0x455d20): the pending request this carrier is
    nearest to, NO_REQUEST when none. */
 int transport_find_request(struct World *world, struct Side *side, const GameObject *carrier);
