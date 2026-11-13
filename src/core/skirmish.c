@@ -186,6 +186,15 @@ void skirmish_setup(World *world, const SkirmishOptions *options)
     apply_options(world, options);
     world->local_side = 0;
     world->crates_enabled = options->crates;
+    /* GameLoop 0x4325ee: crates off leave the limit 0 (0x4305b8); with
+       CratesPerPlayer the limit is NumberOfCrates times the player count
+       (a byte product, the count 1 in a skirmish), else NumberOfCrates */
+    const GameVars *vars = &world->data->vars;
+    world->crate_limit = 0;
+    if (options->crates) {
+        world->crate_limit = vars->crates_per_player ? (uint8_t)((int8_t)vars->number_of_crates * 1)
+                                                     : vars->number_of_crates;
+    }
     world->worms_option = options->worms != 0;
     /* 0x452c7e..0x452d4f: one human player; every opponent record loses
        its computer flag (+1), records 1..7 become copies of record 0 with

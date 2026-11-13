@@ -176,6 +176,21 @@ int main(void)
     EXPECT(coloured->rng.seed == replay.seed);
     free(coloured);
 
+    /* the crate limit (0x4325ee): NumberOfCrates with crates on, 0 with
+       crates off (0x4305b8), so the stalemate rule of CheckEvents can apply */
+    data->vars.number_of_crates = 5;
+    World *crates_on = make_world(data);
+    options.opponents = 1;
+    options.crates = true;
+    skirmish_setup(crates_on, &options);
+    EXPECT(crates_on->crate_limit == 5);
+    World *crates_off = make_world(data);
+    options.crates = false;
+    skirmish_setup(crates_off, &options);
+    EXPECT(crates_off->crate_limit == 0 && !crates_off->crates_enabled);
+    free(crates_on);
+    free(crates_off);
+
     free(crowded);
     free(world);
     free(data);

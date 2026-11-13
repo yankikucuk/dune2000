@@ -272,8 +272,10 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
         side_colour[i] = side->colour;
     }
     world->mission_timer = mission != NULL ? mission->timer : -1;
+    /* GameLoop 0x4305b8: the crate limit is 0 in the campaign; a skirmish
+       sets it from its options in skirmish_setup (0x4325ee) */
     world->crates_enabled = type == GAME_SKIRMISH;
-    world->crate_limit = world->data->vars.number_of_crates;
+    world->crate_limit = 0;
     world_resolve_specials(world);
     radar_setup(&world->radar, &world->map, &world->data->palette, side_colour);
     radar_rebuild(&world->radar, &world->map);
