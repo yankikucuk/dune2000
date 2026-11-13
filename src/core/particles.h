@@ -31,8 +31,8 @@ typedef struct ParticleList {
 } ParticleList;
 
 /* 0x4459b0: four tries at a point within 12 px of (x, y); each hit adds two
-   specks there (lives 10..39 and 50..79) moving outwards at up to 0.2 px
-   per tick. */
+   specks there: one moving outwards at up to 0.2 px per tick for 10..39
+   ticks, one standing still for 50..79 ticks. */
 void particles_spawn_sand(ParticleList *list, Rng *rng, const Map *map, int x, int y);
 
 /* 0x445770: move every speck by its speed, remove those whose life ran out. */

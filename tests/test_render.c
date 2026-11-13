@@ -1,6 +1,7 @@
 /* Software renderer pieces that need no game data (engine-spec-v2
    10-render: blit-copy.md, blit-variants-*.md, image-convert.md,
    palettes.md, world-frame.md). */
+#include "core/particles.h"
 #include "render/framebuffer.h"
 #include "render/image_blit.h"
 #include "render/shade.h"
@@ -226,8 +227,32 @@ static void test_grey_map(void)
     free(shade);
 }
 
+/* EmitSandDust (0x4459b0): each accepted try adds a moving speck that
+   lives 10..39 ticks and a still one that lives 50..79. */
+static void test_sand_dust(void)
+{
+    ParticleList *list = calloc(1, sizeof *list);
+    Map *map = calloc(1, sizeof *map);
+    map->width = 8;
+    map->height = 8;
+    Rng rng;
+    rng_seed(&rng, 12345);
+    particles_spawn_sand(list, &rng, map, 100, 100);
+    EXPECT(list->count > 0 && list->count % 2 == 0);
+    for (int i = 0; i < list->count; i += 2) {
+        const Particle *moving = &list->items[i], *still = &list->items[i + 1];
+        EXPECT(moving->life >= 10 && moving->life <= 39);
+        EXPECT(still->life >= 50 && still->life <= 79);
+        EXPECT(still->velocity_x == 0.0f && still->velocity_y == 0.0f);
+        EXPECT(still->x == moving->x && still->y == moving->y);
+    }
+    free(map);
+    free(list);
+}
+
 int main(void)
 {
+    test_sand_dust();
     test_lens();
     test_clip_quirk();
     test_grey();
