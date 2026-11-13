@@ -80,9 +80,11 @@ static bool parse_bmp(const uint8_t *bytes, size_t size, UiImage *out)
     uint16_t bits = read_u16(bytes + 28);
     uint32_t compression = read_u32(bytes + 30);
     uint32_t colours = read_u32(bytes + 46);
-    if (bits != 8 || compression != 0 || width <= 0 || height == 0) return false;
-    bool bottom_up = height > 0;
-    int rows = height > 0 ? height : -height;
+    /* LoadBMP (0x416d00) stores rows bottom-up and does not handle a negative
+       (top-down) height; the port refuses such a file (owner decisions 22
+       and 24, 2026-11-13: it no longer reads top-down files) */
+    if (bits != 8 || compression != 0 || width <= 0 || height <= 0) return false;
+    int rows = height;
     if (colours == 0 || colours > 256) colours = 256;
     const uint8_t *table = bytes + 14 + header_size;
     if ((size_t)(table - bytes) + colours * 4 > size) return false;
@@ -92,7 +94,7 @@ static bool parse_bmp(const uint8_t *bytes, size_t size, UiImage *out)
     out->indices = malloc((size_t)width * (size_t)rows);
     if (out->indices == NULL) return false;
     for (int y = 0; y < rows; y++) {
-        const uint8_t *row = bytes + pixel_offset + stride * (size_t)(bottom_up ? rows - 1 - y : y);
+        const uint8_t *row = bytes + pixel_offset + stride * (size_t)(rows - 1 - y);
         for (int x = 0; x < width; x++) {
             out->indices[(size_t)y * (size_t)width + (size_t)x] = row[x];
             const uint8_t *entry = table + (size_t)row[x] * 4;
@@ -103,59 +105,34 @@ static bool parse_bmp(const uint8_t *bytes, size_t size, UiImage *out)
     return true;
 }
 
+/* LoadTGA (0x416780) and the flip of CreateTImageWithTGA (0x4173c3): only
+   the width, height and pixel depth of the 18-byte header are read; the
+   16-bit 5-5-5 pixels follow the header at once and are stored bottom-up.
+   The ID length, colour map, image type and the descriptor's top-down bit
+   are ignored, as in the original. Any other depth ends the original
+   ('Pixel Depth %d not supported'); the port refuses the image and goes on
+   (owner decision 21). The port no longer decodes 24-bit or colour-mapped
+   files nor honours the top-down bit (owner decision 24, 2026-11-13). */
 static bool parse_tga(const uint8_t *bytes, size_t size, UiImage *out)
 {
-    if (size < 18) return false;
-    int id_length = bytes[0];
-    int colour_map_type = bytes[1];
-    int image_type = bytes[2];
-    int map_first = read_u16(bytes + 3), map_length = read_u16(bytes + 5), map_bits = bytes[7];
+    enum { TGA_HEADER_SIZE = 18, TGA_PIXEL_DEPTH = 16 };
+    if (size < TGA_HEADER_SIZE) return false;
     int width = read_u16(bytes + 12), height = read_u16(bytes + 14);
-    int bits = bytes[16];
-    bool top_down = (bytes[17] & 0x20) != 0;
+    if (bytes[16] != TGA_PIXEL_DEPTH) return false;
     if (width <= 0 || height <= 0) return false;
-    size_t offset = 18 + (size_t)id_length;
-    uint8_t map_rgb[256][3] = {{0}};
-    bool map_key[256] = {false};
-    if (colour_map_type == 1) {
-        int entry_bytes = (map_bits + 7) / 8;
-        if (offset + (size_t)map_length * (size_t)entry_bytes > size) return false;
-        for (int i = 0; i < map_length && map_first + i < 256; i++) {
-            const uint8_t *entry = bytes + offset + (size_t)i * (size_t)entry_bytes;
-            int red, green, blue;
-            if (entry_bytes == 2) {
-                uint16_t v = read_u16(entry);
-                red = ((v >> 10) & 31) << 3; green = ((v >> 5) & 31) << 3; blue = (v & 31) << 3;
-            } else {
-                blue = entry[0]; green = entry[1]; red = entry[2];
-            }
-            map_rgb[map_first + i][0] = (uint8_t)red;
-            map_rgb[map_first + i][1] = (uint8_t)green;
-            map_rgb[map_first + i][2] = (uint8_t)blue;
-            map_key[map_first + i] = is_key_colour(red, green, blue);
-        }
-        offset += (size_t)map_length * (size_t)entry_bytes;
-    }
-    int bytes_per_pixel = (bits + 7) / 8;
-    if (image_type != 2 && image_type != 1) return false;
-    if (offset + (size_t)width * (size_t)height * (size_t)bytes_per_pixel > size) return false;
+    const uint8_t *pixels = bytes + TGA_HEADER_SIZE;
+    /* the original reads the whole block without checking the count; a
+       short file is refused here (owner decision 22) */
+    if (TGA_HEADER_SIZE + (size_t)width * (size_t)height * 2 > size) return false;
     if (!allocate(out, width, height)) return false;
     for (int y = 0; y < height; y++) {
-        const uint8_t *row = bytes + offset + (size_t)(top_down ? y : height - 1 - y) * (size_t)width * (size_t)bytes_per_pixel;
+        const uint8_t *row = pixels + (size_t)(height - 1 - y) * (size_t)width * 2;
         for (int x = 0; x < width; x++) {
-            const uint8_t *p = row + (size_t)x * (size_t)bytes_per_pixel;
-            size_t index = (size_t)y * (size_t)width + (size_t)x;
-            if (image_type == 1) {
-                put_rgba(out->rgba, index, map_rgb[p[0]][0], map_rgb[p[0]][1], map_rgb[p[0]][2], map_key[p[0]]);
-            } else if (bytes_per_pixel == 2) {
-                /* 1-5-5-5 with the magenta key 0x7c1f; channels widened with their top bits */
-                uint16_t v = read_u16(p);
-                int red = (v >> 10) & 31, green = (v >> 5) & 31, blue = v & 31;
-                put_rgba(out->rgba, index, (red << 3) | (red >> 2), (green << 3) | (green >> 2), (blue << 3) | (blue >> 2),
-                         (v & 0x7fff) == 0x7c1f);
-            } else {
-                put_rgba(out->rgba, index, p[2], p[1], p[0], is_key_colour(p[2], p[1], p[0]));
-            }
+            /* 1-5-5-5 with the magenta key 0x7c1f; channels widened with their top bits */
+            uint16_t v = read_u16(row + (size_t)x * 2);
+            int red = (v >> 10) & 31, green = (v >> 5) & 31, blue = v & 31;
+            put_rgba(out->rgba, (size_t)y * (size_t)width + (size_t)x, (red << 3) | (red >> 2), (green << 3) | (green >> 2),
+                     (blue << 3) | (blue >> 2), (v & 0x7fff) == 0x7c1f);
         }
     }
     return true;

@@ -32,7 +32,8 @@ void palette_matcher_free(PaletteMatcher *matcher);
 /* Nearest palette entry among 1..255 for 8-bit channel values. */
 uint8_t palette_matcher_index(PaletteMatcher *matcher, int red, int green, int blue);
 
-/* Decode a BMP (8-bit, uncompressed) or a TGA (16-bit, type 2, or 8-bit colour-mapped type 1). */
+/* Decode a BMP (8-bit, uncompressed, bottom-up) or a TGA (16-bit 5-5-5 pixels after the
+   18-byte header, bottom-up; LoadTGA 0x416780). Other depths are refused. */
 bool ui_image_parse(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, UiImage *out);
 
 /* Map the source colours to another palette. */

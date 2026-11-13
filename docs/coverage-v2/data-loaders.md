@@ -65,12 +65,12 @@ original's CreateTImageWithTGA / CreateSurfaceWithBMP (area 10) do.
 
 | Address | Name | Port | Status | Notes |
 |---------|------|------|--------|-------|
-| 0x416780 | LoadTGA | `src/data/ui_image.c` `parse_tga` | DIFFERENT-kept | Same 16-bit 5-5-5 pixels bottom-up for every shipped 16-bit file. The port also decodes 24-bit and colour-mapped files and honours the top-down bit; the original stops the program on another depth ('Pixel Depth %d not supported', only `Regions/O7TEST.TGA`, which no page names) and ignores the ID, colour map and descriptor (no shipped file has them). |
+| 0x416780 | LoadTGA | `src/data/ui_image.c` `parse_tga` | EXACT | 16-bit 5-5-5 pixels right after the 18-byte header, bottom-up; the ID, colour map, image type and descriptor are ignored as in the original. Another depth ends the original ('Pixel Depth %d not supported', only `Regions/O7TEST.TGA`, which no page names); the port refuses the image and goes on (owner decision 21). The port's 24-bit, colour-mapped and top-down decoding was removed on 2026-11-13 (owner decision 24). |
 | 0x416930 | GetTGASize | `src/data/ui_image.c` `parse_tga` | EXACT | Width and height words at 0x0c / 0x0e. |
 | 0x4169d0 | GetPaletteFromBMP | `src/data/ui_image.c` `parse_bmp` | DIFFERENT-kept | The `count` quads after the 54-byte header. Entries past a short table: the original keeps the caller's stack bytes, the port reads the bytes after the table; none of the 15 shipped files with a short table uses such an index (checked 2026-11-13; KNOWN-DIFFERENCES, awaiting decision). |
 | 0x416bc0 | BMPColourCount | `src/data/ui_image.c` `parse_bmp` | EXACT | biClrUsed, else 256 for the 8-bit files (the port accepts only 8-bit files, as every live caller passes depth 8). |
 | 0x416c00 | GetBMPData | `src/data/ui_image.c` `parse_bmp` | EXACT | 'BM', width, height, bit count. |
-| 0x416d00 | LoadBMP | `src/data/ui_image.c` `parse_bmp` | EXACT | Seek to bfOffBits, rows bottom-up; widths are multiples of 4 in every shipped file, so the original's missing row padding is the same. The port also reads a negative (top-down) height, which the original does not handle (none ship). |
+| 0x416d00 | LoadBMP | `src/data/ui_image.c` `parse_bmp` | EXACT | Seek to bfOffBits, rows bottom-up; widths are multiples of 4 in every shipped file, so the original's missing row padding is the same. A negative (top-down) height, which the original does not handle (none ship), is refused (owner decisions 22 and 24, 2026-11-13). |
 
 ## Saved games
 
