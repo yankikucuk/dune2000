@@ -610,7 +610,9 @@ static void draw_starport_page(Framebuffer *buffer, const Interface *interface, 
         int count = side->starport_ordered[template_index];
         int digit = count >= 0 && count < 10 ? data->sprite_index.digit[count] : SPRITE_NONE;
         if (digit != SPRITE_NONE && (size_t)digit < sprites->count) {
-            image_blit_keyed(buffer, &SCREEN_CLIP, x + 4, y + 4, &sprites->images[digit], NULL, assets->shade);
+            /* in 8-bit through the remap the world draw left (side 7's) */
+            const uint8_t *remap = assets->shade != NULL ? map_view_last_side_remap(world, assets->shade) : NULL;
+            image_blit_keyed(buffer, &SCREEN_CLIP, x + 4, y + 4, &sprites->images[digit], remap, assets->shade);
         }
     }
 }

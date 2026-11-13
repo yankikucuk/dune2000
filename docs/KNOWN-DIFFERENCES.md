@@ -121,6 +121,14 @@ or a port-only behaviour; the owner decides whether it stays),
   is painted in full before it is first shown (a page's first frame
   rebuilds), so the start picture shows only through a unit clock slot
   whose entry starts mid-way in the incremental mode.
+- **unverified — the sidebar buttons after a load from the in-game menu.**
+  The load through the GameLoop set-up writes +0x15 = 3 for every button
+  record (0x430814) before LoadGame (0x430a26), so every button is drawn
+  again; the load from the in-game menu (0x45da51) calls LoadGame without
+  the set-up, so a button whose loaded state equals the state it was
+  last drawn in is not drawn and shows what the back buffer holds there
+  after the menu pages close (area 8's page restore decides). The port
+  draws every button after any load (`hud_forget_kept`).
 - **awaiting decision — both depths of the radar and the build clocks
   (port only).** The original keeps those images at the game's depth; the
   port keeps an 8-bit and a 16-bit copy side by side, each with its own
