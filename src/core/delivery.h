@@ -17,8 +17,14 @@ enum DeliveryKind {
 #define DELIVERY_UNIT_DELIVERED 0xfe
 #define DELIVERY_END 0xff
 
+/* The action argument of delivery_add for a booking that leaves the
+   entry's action byte (+0x36) as the entry's previous use left it: the
+   starport purchase (0x43eb70) never writes it. */
+#define DELIVERY_ACTION_UNCHANGED (-1)
+
 /* Book a delivery; units is 0xff-terminated. False when the queue is full
-   ("Too many deliveries"). */
+   ("Too many deliveries"). `action` is the deploy action (+0x36), or
+   DELIVERY_ACTION_UNCHANGED. */
 bool delivery_add(struct World *world, Side *side, int x, int y, int kind, int action, const uint8_t *units,
                   int32_t due_tick);
 

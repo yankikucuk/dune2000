@@ -268,6 +268,23 @@ static void test_building_orders_read_the_list(void)
     free(data);
 }
 
+/* ModelStarportPurchase (0x43ebfc..0x43ec4e) fills a free delivery entry
+   without writing its action byte +0x36, which keeps the value of the
+   entry's previous use (rig, A7V1 tick 2000). */
+static void test_purchase_keeps_the_action_byte(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    const uint8_t units[] = {TRIKE, 0xff};
+    EXPECT(delivery_add(world, side, 3, 3, DELIVERY_CARRYALL, 4, units, 0));
+    side->deliveries[0].active = 0;
+    EXPECT(delivery_add(world, side, 0, 0, DELIVERY_FRIGATE, DELIVERY_ACTION_UNCHANGED, units, 0));
+    EXPECT(side->deliveries[0].active && side->deliveries[0].action == 4 && side->deliveries[0].kind == DELIVERY_FRIGATE);
+    free(world);
+    free(data);
+}
+
 /* One frame of GameLoop with no page open: the frame draw (whose power bar
    stores +0x245b4, 0x430ee7) before the tick. */
 static void run_frames(World *world, int frames)
@@ -930,6 +947,7 @@ int main(void)
     test_placement_and_cells();
     test_production_and_power();
     test_records_hold_templates();
+    test_purchase_keeps_the_action_byte();
     test_building_orders_read_the_list();
     test_power_details();
     test_retreat_point();

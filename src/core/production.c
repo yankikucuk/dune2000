@@ -1238,7 +1238,8 @@ bool production_starport_purchase(World *world, Side *side)
     }
     if (count == 0) return false;
     units[count] = 0xff;
-    delivery_add(world, side, 0, 0, DELIVERY_FRIGATE, 0, units, (int32_t)world->ticks + world->data->vars.starport_frigate_delay);
+    /* 0x43ebfc..0x43ec4e: the purchase leaves +0x36 as it was */
+    delivery_add(world, side, 0, 0, DELIVERY_FRIGATE, DELIVERY_ACTION_UNCHANGED, units, (int32_t)world->ticks + world->data->vars.starport_frigate_delay);
     side->starport_order_pending = true;
     return true;
 }

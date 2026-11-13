@@ -61,12 +61,13 @@ bool delivery_add(World *world, Side *side, int x, int y, int kind, int action, 
     for (int i = 0; i < DELIVERY_SLOTS; i++) {
         Delivery *delivery = &side->deliveries[i];
         if (delivery->active) continue;
+        uint8_t previous_action = delivery->action;
         memset(delivery, 0, sizeof *delivery);
         delivery->active = 1;
         delivery->x = (uint8_t)x;
         delivery->y = (uint8_t)y;
         delivery->kind = (uint8_t)kind;
-        delivery->action = (uint8_t)action;
+        delivery->action = action == DELIVERY_ACTION_UNCHANGED ? previous_action : (uint8_t)action;
         delivery->due_tick = due_tick;
         int n = 0;
         while (n < DELIVERY_UNITS - 1 && units[n] != DELIVERY_END) {
