@@ -649,7 +649,9 @@ void building_destroy(World *world, int side_index, uint16_t index, bool no_surv
         for (int bit = 0; bit < 16; bit++) solid += (template->solid_mask >> bit) & 1;
         world_sound_at(world, templates->explosions[death].sound, left / TILE_PIXELS, top / TILE_PIXELS);
         if (template->screen_shake) world->screen_shake = 10;
-        /* the debris start: the middle of the body frame 0 image, or the base */
+        /* the debris start (0x484e7b): half the uncropped width / height
+           (image bytes +0x1a / +0x19) of the body frame 0 image, or of the
+           base image when frame 0 is missing */
         int centre_x = left, centre_y = top;
         int element = template->element;
         if (element >= 0 && element < MAX_GRAPHICS_ELEMENTS) {
@@ -658,8 +660,8 @@ void building_destroy(World *world, int side_index, uint16_t index, bool no_surv
                 sprite = world->data->sprite_index.building_base[element];
             }
             if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) {
-                centre_x += world->data->sprites.images[sprite].width / 2;
-                centre_y += world->data->sprites.images[sprite].height / 2;
+                centre_x += world->data->sprites.images[sprite].full_width >> 1;
+                centre_y += world->data->sprites.images[sprite].full_height >> 1;
             }
         }
         int debris_count = templates->special_ids[SPECIAL_ID_DEBRIS_COUNT];

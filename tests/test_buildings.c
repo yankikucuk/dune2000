@@ -285,6 +285,50 @@ static void test_purchase_keeps_the_action_byte(void)
     free(data);
 }
 
+/* DestroyBuilding (0x484e7b) throws its debris from the building's top
+   left plus half the UNCROPPED width and height of the body frame 0
+   (image bytes +0x1a / +0x19), not of the cropped picture (rig, H5V1
+   tick 2422). */
+static void test_debris_from_the_uncropped_frame(void)
+{
+    GameData *data = make_data();
+    static const uint8_t pixel = 1;
+    static ResourceImage frame;
+    frame.width = 20;
+    frame.height = 10;
+    frame.full_width = 40;
+    frame.full_height = 30;
+    frame.pixels = &pixel;
+    data->sprites.images = &frame;
+    data->sprites.count = 1;
+    BuildingTemplate *b = &data->templates.buildings[WINDTRAP];
+    b->death_explosion = 0;
+    b->element = 0;
+    data->sprite_index.building_frame[0][0] = 0;
+    data->templates.explosion_count = 1;
+    data->templates.bullet_count = 1;
+    data->templates.bullets[0].flags = BULLET_DROPPED;    /* debris starts on its target */
+    data->templates.special_ids[49] = 1;    /* one debris bullet type (0x6cec49) */
+    data->templates.special_ids[25] = 0;    /* the first debris bullet (0x6cec31) */
+    World *world = make_world(data, 24, 5000);
+    uint16_t index = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    const Building *building = &side_object(&world->sides[0], index)->as.building;
+    int left = building->x / 65536, top = (uint16_t)(building->y / 65536 - b->height_px);
+    building_destroy(world, 0, index, true);
+    const Side *side = &world->sides[0];
+    int debris = 0, misplaced = 0;
+    for (uint16_t i = side_first(side, OBJECT_BULLET); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const Bullet *bullet = &side_object_const(side, i)->as.bullet;
+        debris++;
+        if (bullet->target_x != left + 20 || bullet->target_y != top + 15) misplaced++;
+    }
+    EXPECT(debris > 0 && misplaced == 0);
+    data->sprites.images = NULL;
+    data->sprites.count = 0;
+    free(world);
+    free(data);
+}
+
 /* One frame of GameLoop with no page open: the frame draw (whose power bar
    stores +0x245b4, 0x430ee7) before the tick. */
 static void run_frames(World *world, int frames)
@@ -947,6 +991,7 @@ int main(void)
     test_placement_and_cells();
     test_production_and_power();
     test_records_hold_templates();
+    test_debris_from_the_uncropped_frame();
     test_purchase_keeps_the_action_byte();
     test_building_orders_read_the_list();
     test_power_details();
