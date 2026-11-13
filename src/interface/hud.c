@@ -399,12 +399,17 @@ static void draw_icon(Framebuffer *buffer, const ClipRect *clip, const GameData 
 
 /* The credits counter (0x40cd80 / 0x40ccc0): eight digit cells of the
    UI_0to9 sprites from x 390 at the top of the screen, 10 px apart,
-   leading zeros drawn with the blank cell, the value capped at 9,999,999. */
-static void draw_credits(Framebuffer *buffer, const GameData *data, int value)
+   leading zeros drawn with the blank cell, the value taken unsigned and
+   capped at 9,999,999. The cells are BlitClipTImage with transparency and
+   shadow, so in 8-bit their indexes go through the current remap: the
+   side 7 colour's table the world draw left (each digit has one pixel in
+   240..255). */
+static void draw_credits(Framebuffer *buffer, const World *world, const GameData *data, const HudAssets *assets, uint32_t amount)
 {
     const Resource *sprites = game_data_sprites(data, buffer->true_colour);
-    if (value < 0) value = 0;
-    if (value > 9999999) value = 9999999;
+    const uint8_t *remap = assets->shade != NULL ? map_view_last_side_remap(world, assets->shade) : NULL;
+    if (amount >= 9999999) amount = 9999999;    /* unsigned clamp of DrawNumber 0x40ccc0 */
+    int value = (int)amount;
     int x = CREDITS_X;
     bool started = false;
     for (int divisor = 10000000; divisor >= 1; divisor /= 10) {
@@ -413,7 +418,7 @@ static void draw_credits(Framebuffer *buffer, const GameData *data, int value)
         if (digit != 0) started = true;
         int sprite = (started || divisor == 1) ? data->sprite_index.small_digit[digit] : data->sprite_index.small_digit[10];
         if (sprite != SPRITE_NONE && (size_t)sprite < sprites->count && sprites->images[sprite].pixels != NULL) {
-            framebuffer_blit_image(buffer, &SCREEN_CLIP, &sprites->images[sprite], x, CREDITS_Y, NULL);
+            image_blit_keyed(buffer, &SCREEN_CLIP, x, CREDITS_Y, &sprites->images[sprite], remap, assets->shade);
         }
         x += CREDITS_DIGIT_PITCH;
     }
@@ -808,25 +813,30 @@ static uint16_t blend15(uint16_t under, uint16_t emblem, int weight)
    byte for byte. The radar area uses it for the plain frame (0x40d82b,
    0x40d492) and the emblem (0x40d200), whose index 0 rows would otherwise
    let the previous picture show through. */
-static void blit_image_opaque(Framebuffer *buffer, const ResourceImage *image, int x, int y)
+static void blit_image_opaque_clipped(Framebuffer *buffer, const ClipRect *clip, const ResourceImage *image, int x, int y)
 {
     if (image == NULL || image->pixels == NULL || image->depth != 8) {
-        blit_image(buffer, &SCREEN_CLIP, image, x, y);
+        blit_image(buffer, clip, image, x, y);
         return;
     }
     if (!buffer->true_colour) {
-        framebuffer_blit_opaque(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
+        framebuffer_blit_opaque(buffer, clip, x, y, image->pixels, image->width, image->height);
         return;
     }
     for (int row = 0; row < image->height; row++) {
         for (int column = 0; column < image->width; column++) {
             int screen_x = x + column, screen_y = y + row;
-            if (screen_x < 0 || screen_x >= SCREEN_WIDTH || screen_y < 0 || screen_y >= SCREEN_HEIGHT) continue;
+            if (screen_x < clip->left || screen_x >= clip->right || screen_y < clip->top || screen_y >= clip->bottom) continue;
             uint8_t index = image->pixels[row * image->width + column];
             buffer->rgb[screen_y * SCREEN_WIDTH + screen_x] =
                 image->palette != NULL ? (uint16_t)(image->palette[index] & 0x7fff) : buffer->lut[index];
         }
     }
+}
+
+static void blit_image_opaque(Framebuffer *buffer, const ResourceImage *image, int x, int y)
+{
+    blit_image_opaque_clipped(buffer, &SCREEN_CLIP, image, x, y);
 }
 
 /* ColourFadeIn (0x40d200), 16-bit path: every emblem pixel blended into the
@@ -927,7 +937,8 @@ void hud_draw_radar(Framebuffer *buffer, const Interface *interface, const World
 static void draw_power_bar(Framebuffer *buffer, const World *world, const Interface *interface, const HudAssets *assets)
 {
     const Side *side = &world->sides[interface->local_side];
-    blit_image(buffer, &SCREEN_CLIP, &assets->ui->singles[UI_SINGLE_POWER_BACK], POWER_BAR_X, POWER_BAR_Y);
+    /* BlitTImage with no flags: opaque, index 0 included */
+    blit_image_opaque(buffer, &assets->ui->singles[UI_SINGLE_POWER_BACK], POWER_BAR_X, POWER_BAR_Y);
     int ratio = side->power_ratio;
     if (ratio <= 0) return;
     const ResourceImage *bar = &assets->ui->singles[ratio >= 100 ? UI_SINGLE_POWER_GREEN : ratio > 50 ? UI_SINGLE_POWER_YELLOW
@@ -935,7 +946,7 @@ static void draw_power_bar(Framebuffer *buffer, const World *world, const Interf
     if (bar->pixels == NULL) return;
     int height = ratio < bar->height ? ratio : bar->height;
     ClipRect clip = {POWER_BAR_X, POWER_BAR_Y + bar->height - height, POWER_BAR_X + bar->width, POWER_BAR_Y + bar->height};
-    framebuffer_blit_image(buffer, &clip, bar, POWER_BAR_X, POWER_BAR_Y, NULL);
+    blit_image_opaque_clipped(buffer, &clip, bar, POWER_BAR_X, POWER_BAR_Y);
 }
 
 /* The mission timer and the message lines (0x40ce00): the timer as
@@ -1108,7 +1119,7 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     }
     hud_draw_radar(buffer, interface, world, data, assets, &kept->radar);
     draw_power_bar(buffer, world, interface, assets);
-    draw_credits(buffer, data, side->spice + side->cash);
+    draw_credits(buffer, world, data, assets, (uint32_t)side->spice + (uint32_t)side->cash);
     draw_timer_and_messages(buffer, interface, world, assets);
     /* under the menus the clocks are shown as kept, not refreshed */
     bool advance = !menus_open;

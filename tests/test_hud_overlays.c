@@ -136,6 +136,14 @@ static void test_sidebar_buttons(void)
     assets.font_colour = &font;
     assets.palette = &palette;
     assets.shade = &shade;
+    /* the credits digits (DrawNumber 0x40ccc0, transparent and shadow)
+       go through the same side 7 table */
+    static uint8_t digit_pixels[10 * 14];
+    memset(digit_pixels, 250, sizeof digit_pixels);
+    static ResourceImage digit_image;
+    digit_image = (ResourceImage){10, 14, 0, 0, 8, digit_pixels, NULL, 0, 0};
+    data->sprites = (Resource){NULL, 0, &digit_image, 1};
+    for (int k = 0; k < 11; k++) data->sprite_index.small_digit[k] = 0;
     HudKept *kept = calloc(1, sizeof *kept);
     hud_forget_kept(kept);
     Framebuffer *buffer = calloc(1, sizeof *buffer);
@@ -144,6 +152,7 @@ static void test_sidebar_buttons(void)
     interface->button_state[UI_BUTTON_REPAIR] = 1;
     hud_draw_sidebar(buffer, interface, world, data, &assets, kept, false);
     EXPECT(BUTTON_PIXEL(0, 0) == 5);
+    EXPECT(buffer->pixels[(CREDITS_Y + 3) * SCREEN_WIDTH + CREDITS_X + 73] == 77);
     /* a shadow pixel through the side 7 table leaves half of 40 in its entry 1 */
     static const uint8_t shadow = 1;
     ResourceImage dot = {1, 1, 0, 0, 8, &shadow, NULL, 0, 0};
