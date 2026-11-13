@@ -1438,8 +1438,10 @@ static bool send_some_units_to_attack_building(World *world, Opponent *opponent,
    has stood for more than 200 counts, or wins a 1-in-128 roll, moves to a
    random cell of the area that is unoccupied (0x103f8 clear) and drivable.
    With record byte +0x0b set a cell is also refused by the original's
-   test against the pending building's box (0x404778). An area of zero
-   width divides by zero in the original; no unit moves here. */
+   test against the pending building's box (0x404778): inside its columns
+   at or below its top row, or in any column at or above its bottom row,
+   so every cell above the bottom row is refused. An area of zero width
+   divides by zero in the original; no unit moves here. */
 static void spread_defend_units(World *world, Opponent *opponent, int group, int area)
 {
     Side *side = own_side(world, opponent);
@@ -1461,7 +1463,9 @@ static void spread_defend_units(World *world, Opponent *opponent, int group, int
         uint32_t flags = world->map.cells[y * world->map.width + x].flags;
         if ((flags & (CELL_SAND | 0x3f8u)) || !(flags & CELL_DRIVE_ON)) continue;
         if (opponent_param_u8(opponent, P_SPREAD_AVOIDS_BOX)) {
-            bool refused = (x >= opponent->box_x1 && x <= opponent->box_x2) ? y >= opponent->box_y1 : y <= opponent->box_y2;
+            /* 0x404778..0x404796, signed: inside the columns and at or below
+               the top row, or else (any column) at or above the bottom row */
+            bool refused = (x >= opponent->box_x1 && x <= opponent->box_x2 && y >= opponent->box_y1) || y <= opponent->box_y2;
             if (refused) continue;
         }
         clear_marks(world, opponent);
@@ -2973,6 +2977,7 @@ static void place_building_step(World *world, Opponent *opponent)
     parameter_order(world, opponent, ORDER_BUILD_CANCEL, build->type, 0, 0);
     opponent->concrete_mask = 0;
     opponent->pick_next = false;
+    opponent->params[P_SPREAD_AVOIDS_BOX] = 0;     /* 0x405fd6 */
 }
 
 /* 0x406040: the next item for the pending building - another slab while

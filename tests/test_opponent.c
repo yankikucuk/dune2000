@@ -952,6 +952,55 @@ static void test_protection_airlift_needs_a_slot(void)
     free(data);
 }
 
+/* The DefendArea patrol (0x40461d) with record byte +0x0b set refuses a
+   cell inside the build box's columns at or below its top row, or else
+   any cell at or above its bottom row (0x404778..0x404796): a box whose
+   columns cover the area and whose rows lie below it refuses every
+   patrol cell. Without the byte the unit patrols. */
+static void test_patrol_box_refusal(void)
+{
+    for (int avoid = 0; avoid < 2; avoid++) {
+        GameData *data = make_data();
+        World *world = make_world(data, 5000);
+        Opponent *opponent = &world->opponents[1];
+        opponent->params[0x1d51] = 1;                    /* one defend area, index 0 */
+        uint8_t *area = &opponent->params[0x1d54];
+        area[0] = 5; area[1] = 30; area[2] = 10; area[3] = 20;   /* left, right, top, bottom */
+        put_param_i32(opponent, 0x1d54 + 8, 1000);
+        put_param_i32(opponent, 0x1d54 + 0xc, 1u << 30);        /* DoDefendChecks never runs */
+        building_spawn(world, 1, YARD, 30, 30, true, false, true);
+        uint16_t index = unit_spawn(world, 1, TANK, 8, 8, 8, 8, 0, 0);
+        world_activate_opponent(world, 1);
+        opponent->params[0x0b] = (uint8_t)avoid;
+        opponent->box_x1 = 0; opponent->box_x2 = 39;           /* every column */
+        opponent->box_y1 = 30; opponent->box_y2 = 35;          /* rows below the area */
+        OpponentGroup *group = &opponent->groups[5];
+        group->active = true;
+        group->purpose = PURPOSE_DEFEND_AREA;
+        group->defend_area = 0;
+        group->strength = 200;
+        Unit *unit = &side_object(&world->sides[1], index)->as.unit;
+        unit->group = 5;
+        for (int y = 10; y < 20; y++) {
+            for (int x = 5; x < 30; x++) world->map.cells[y * 40 + x].flags &= ~(uint32_t)CELL_SAND;   /* patrols go to rock */
+        }
+        int moves = 0;
+        for (int visit = 0; visit < 24; visit++) {
+            unit->ticks_stationary = 250;                       /* stood long enough to move */
+            unit->ticks_since_hit = 0xff;
+            unit->ticks_since_shot = 0xff;
+            unit->state = UNIT_STATE_IDLE;
+            world->orders.count = 0;
+            world->ticks = 5 + 32u * (uint32_t)(visit + 1);    /* MonitorGroups visits group 5 */
+            opponent_tick(world, opponent);
+            moves += queued_orders_of(world, 1, ORDER_MOVE);
+        }
+        EXPECT(avoid ? moves == 0 : moves > 0);
+        free(world);
+        free(data);
+    }
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -977,5 +1026,6 @@ int main(void)
     test_money_without_drips();
     test_override_sale_precision();
     test_protection_airlift_needs_a_slot();
+    test_patrol_box_refusal();
     return 0;
 }
