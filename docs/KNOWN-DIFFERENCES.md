@@ -573,13 +573,6 @@ or a port-only behaviour; the owner decides whether it stays),
   (`0x4479ce`, `0x447a36`) over the 4 it already holds. None of them
   changes behaviour; the port keeps the double try and the entry list
   and has no counterpart for the dead tests and stores.
-- **open — UpdateShroudEdges' radar copy (`0x434bd1`).** The original
-  copies the radar pixel of every cell of the rectangle whose shroud
-  nibble is not 1, revealed cells included; `shroud_recompute_edges`
-  copies it only for cells that were hidden. The two shots set the radar
-  pixel of the shooter's newly uncovered cell themselves
-  (`reveal_shooter`, `src/core/combat.c`), which gives the same picture
-  there; other callers of the edge update were not checked.
 - **kept as original (original defect), awaiting decision — a soldier
   crushed by itself.** The crush check (`0x487c90`) scans every unit of
   the cell's occupant side, the soldier included, so a soldier standing
