@@ -737,17 +737,6 @@ static void refresh_value(MenuSystem *menu, MenuWidget *widget, MenuVariableKind
     }
 }
 
-/* CAnimation::SetMode (0x475570) with StartMode (0x4755c0): a new mode
-   starts from the first frame, the backward modes from the last. */
-static void animation_set_mode(MenuWidget *anim, int mode)
-{
-    if (anim->mode == (MenuAnimationMode)mode) return;
-    anim->mode = (MenuAnimationMode)mode;
-    bool backward = mode == ANIM_LOOP_BACKWARD_CYCLE || mode == ANIM_LOOP_BACKWARD_ONCE;
-    anim->direction = backward ? -1 : 1;
-    anim->frame = backward && anim->frame_count > 0 ? anim->frame_count - 1 : 0;
-}
-
 /* GetEnumConstant (0x476560): a number, or a named constant. */
 static bool enum_constant(const char *text, int32_t *value)
 {
@@ -1110,7 +1099,7 @@ void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget
         /* 0x46cab4: an animation takes the mode; an unknown name is 0 */
         if (widget->type != WIDGET_ANIMATION) return;
         int index = menu_enum_find(a0);
-        animation_set_mode(widget, index >= 0 ? (int)menu_enum_value(index) : 0);
+        menu_animation_set_mode(widget, index >= 0 ? (int)menu_enum_value(index) : 0);
         return;
     }
     case CMD_GET_STRING_INIT: get_string_init(menu, widget, a0); return;
@@ -1289,7 +1278,7 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
         /* 0x45ca40 */
         MenuWidget *anim = find_widget_of_type(page, a0, WIDGET_ANIMATION);
         int32_t mode;
-        if (anim != NULL && enum_constant(a1, &mode)) animation_set_mode(anim, mode);
+        if (anim != NULL && enum_constant(a1, &mode)) menu_animation_set_mode(anim, mode);
         return true;
     }
     case CMD_JUMP_IF_SELECTED: {

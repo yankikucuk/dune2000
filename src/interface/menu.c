@@ -967,9 +967,10 @@ static void focus_edit(MenuPage *page, MenuWidget *target)
     }
 }
 
+/* The row height of a list box is the font's height (+0x779, rows = h / fh, 0x46e910). */
 static int list_row_height(const MenuSystem *menu)
 {
-    return menu->hud->font->line_height + 2;
+    return menu->hud->font->line_height;
 }
 
 static int list_visible_rows(const MenuSystem *menu, const MenuWidget *list)
@@ -1246,49 +1247,117 @@ static void key_text(MenuSystem *menu, MenuPage *page, const InputState *input)
     if (input->pressed[KEY_TAB] && !special_page_key(menu, page)) edit_cycle_focus(page);
 }
 
-/* CAnimation::DoAnimation (0x475630): advance by the mode at the widget's fps. */
+void menu_animation_set_mode(MenuWidget *anim, int mode)
+{
+    if (anim->mode == (MenuAnimationMode)mode) return;
+    anim->mode = (MenuAnimationMode)mode;
+    switch (mode) {        /* StartMode 0x4755c0 */
+    case ANIM_LOOP_FORWARD_CYCLE: case ANIM_LOOP_TOGGLE_CYCLE: case ANIM_LOOP_FORWARD_ONCE: case ANIM_LOOP_TOGGLE_ONCE:
+        anim->frame = 0;
+        anim->direction = 1;
+        break;
+    case ANIM_LOOP_BACKWARD_CYCLE: case ANIM_LOOP_BACKWARD_ONCE:
+        anim->frame = anim->frame_count - 1;
+        anim->direction = -1;
+        break;
+    default:
+        break;             /* the step modes keep the frame */
+    }
+}
+
+/* CAnimation::DoAnimation (0x475630): one step of the mode when a frame
+   time (1000 / fps ms) has passed. The Step* modes move one frame and
+   stop; LoopToggleOnce does nothing. */
 static void advance_animation(MenuSystem *menu, MenuWidget *anim)
 {
-    if (anim->frame_count <= 1 || anim->mode == ANIM_STOPPED) return;
+    if (anim->frame_count <= 0 || anim->mode == ANIM_STOPPED || anim->mode == ANIM_LOOP_TOGGLE_ONCE) return;
     unsigned interval = 1000u / (unsigned)anim->fps;
     if (menu->now_ms - anim->frame_time_ms < interval) return;
     anim->frame_time_ms = menu->now_ms;
     anim->hidden_until_step = false;
-    int last = anim->frame_count - 1;
+    int count = anim->frame_count;
+    int next;
     switch (anim->mode) {
-    case ANIM_LOOP_FORWARD_CYCLE: case ANIM_STEP_FORWARD_CYCLE:
-        anim->frame = (anim->frame + 1) % anim->frame_count;
+    case ANIM_LOOP_FORWARD_CYCLE:
+        anim->frame = anim->frame + 1 >= count ? 0 : anim->frame + 1;
         break;
-    case ANIM_LOOP_BACKWARD_CYCLE: case ANIM_STEP_BACKWARD_CYCLE:
-        anim->frame = anim->frame > 0 ? anim->frame - 1 : last;
+    case ANIM_LOOP_BACKWARD_CYCLE:
+        anim->frame = anim->frame - 1 < 0 ? count - 1 : anim->frame - 1;
         break;
-    case ANIM_LOOP_TOGGLE_CYCLE: case ANIM_STEP_TOGGLE_CYCLE:
-        if (anim->frame + anim->direction < 0 || anim->frame + anim->direction > last) anim->direction = -anim->direction;
-        anim->frame += anim->direction;
+    case ANIM_LOOP_TOGGLE_CYCLE:
+        /* 0x4756d9: an end frame is shown twice, the turn happens on it */
+        if (anim->direction > 0) {
+            anim->frame++;
+            if (anim->frame >= count) {
+                anim->frame = count - 1;
+                anim->direction = -1;
+            }
+        } else {
+            anim->frame--;
+            if (anim->frame < 0) {
+                anim->frame = 0;
+                anim->direction = 1;
+            }
+        }
         break;
     case ANIM_LOOP_FORWARD_ONCE:
         /* 0x47575b: one pass, then stopped on the first frame */
-        if (anim->frame < last) anim->frame++;
-        else {
-            anim->mode = ANIM_STOPPED;
+        if (anim->frame + 1 < count) {
+            anim->frame++;
+        } else {
+            menu_animation_set_mode(anim, ANIM_STOPPED);
             anim->frame = 0;
         }
         break;
+    case ANIM_LOOP_BACKWARD_ONCE:
+        /* 0x4757bf: one pass back, then stopped on the last frame */
+        if (anim->frame - 1 >= 0) {
+            anim->frame--;
+        } else {
+            menu_animation_set_mode(anim, ANIM_STOPPED);
+            anim->frame = count - 1;
+        }
+        break;
+    case ANIM_STEP_FORWARD_CYCLE:
+        anim->frame = anim->frame + 1 < count ? anim->frame + 1 : 0;
+        menu_animation_set_mode(anim, ANIM_STOPPED);
+        break;
+    case ANIM_STEP_BACKWARD_CYCLE:
+        anim->frame = anim->frame - 1 < 0 ? count - 1 : anim->frame - 1;
+        menu_animation_set_mode(anim, ANIM_STOPPED);
+        break;
+    case ANIM_STEP_TOGGLE_CYCLE:
+        /* 0x47587f: the turn goes to the frame before the end (count - 2) or to frame 1 */
+        if (anim->direction > 0) {
+            anim->frame++;
+            if (anim->frame >= count) {
+                anim->frame = count - 2;
+                anim->direction = -1;
+            }
+        } else {
+            anim->frame--;
+            if (anim->frame < 0) {
+                anim->frame = 1;
+                anim->direction = 1;
+            }
+        }
+        menu_animation_set_mode(anim, ANIM_STOPPED);
+        break;
     case ANIM_STEP_FORWARD_TO_END:
-        if (anim->frame < last) anim->frame++; else anim->mode = ANIM_STOPPED;
+        next = anim->frame + 1;
+        if (next >= count) return;
+        anim->frame = next;
+        menu_animation_set_mode(anim, ANIM_STOPPED);
         break;
-    case ANIM_LOOP_BACKWARD_ONCE: case ANIM_STEP_BACKWARD_TO_START:
-        if (anim->frame > 0) anim->frame--; else anim->mode = ANIM_STOPPED;
-        break;
-    case ANIM_LOOP_TOGGLE_ONCE:
-        if (anim->direction > 0 && anim->frame == last) anim->direction = -1;
-        else if (anim->direction < 0 && anim->frame == 0) anim->mode = ANIM_STOPPED;
-        else anim->frame += anim->direction;
+    case ANIM_STEP_BACKWARD_TO_START:
+        next = anim->frame - 1;
+        if (next < 0) return;
+        anim->frame = next;
+        menu_animation_set_mode(anim, ANIM_STOPPED);
         break;
     default:
         break;
     }
-    if (anim->mode >= ANIM_STEP_FORWARD_CYCLE) anim->mode = ANIM_STOPPED;   /* Step* modes move one frame */
 }
 
 /* The main menu's own motion (0x45a612): the eyes blink every five minutes and
@@ -1296,13 +1365,12 @@ static void advance_animation(MenuSystem *menu, MenuWidget *anim)
 #define EYES_INTERVAL_MS 300000u
 #define LOGO_INTERVAL_MS 20000u
 
+/* SetMode(4) of a main-menu animation (0x45a62a): nothing while it still runs that mode. */
 static void play_once(MenuPage *page, const char *name, unsigned now_ms)
 {
     MenuWidget *anim = menu_find_widget(page, name);
-    if (anim == NULL || anim->type != WIDGET_ANIMATION) return;
-    anim->mode = ANIM_LOOP_FORWARD_ONCE;
-    anim->direction = 1;
-    anim->frame = 0;
+    if (anim == NULL || anim->type != WIDGET_ANIMATION || anim->mode == ANIM_LOOP_FORWARD_ONCE) return;
+    menu_animation_set_mode(anim, ANIM_LOOP_FORWARD_ONCE);
     anim->frame_time_ms = now_ms;
 }
 
@@ -1602,7 +1670,8 @@ void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, 
         hud_draw_text(buffer, menu->hud, left, top + i * line_height, lines[i], (uint8_t)colour);
         if (underline) {
             MenuColour line_colour = underline_colour != COLOUR_NONE ? underline_colour : colour;
-            framebuffer_hline(buffer, &SCREEN_CLIP, left, top + i * line_height + line_height - 1, text_width, (uint8_t)line_colour);
+            /* 0x473ed0: the underline runs one pixel below the text cell */
+            framebuffer_hline(buffer, &SCREEN_CLIP, left, top + i * line_height + line_height, text_width, (uint8_t)line_colour);
         }
     }
 }
@@ -1674,11 +1743,12 @@ static const char *widget_text(MenuSystem *menu, const MenuWidget *widget)
 static void draw_button(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
     bool down = (w->pressed && w->hover) || w->forced_down || (w->type == WIDGET_TOGGLE && w->toggle_state);
-    const UiImage *image = down && w->image[1] != NULL ? w->image[1] : w->image[0];
+    /* 0x46dc78: down without a down picture is the bevel box, even over an up picture */
+    const UiImage *image = down ? w->image[1] : w->image[0];
     int text_shift = 0;
     if (image != NULL) {
         blit(buffer, image, w->x, w->y);
-        if (down && w->image[1] != w->image[0]) text_shift = 1;
+        if (down && w->command_count != 0 && w->image[1] != w->image[0]) text_shift = 1;
     } else {
         fill(buffer, w->x, w->y, w->width, w->height, down ? w->colour[3] : w->colour[2]);
         bevel(buffer, w->x, w->y, w->width, w->height, down ? w->colour[1] : w->colour[0], down ? w->colour[0] : w->colour[1]);
@@ -1690,10 +1760,13 @@ static void draw_button(MenuSystem *menu, Framebuffer *buffer, const MenuWidget 
 
 static void draw_textbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
+    /* CTextBox::Draw (0x473ed0): an opaque box has its lowlight edge on the
+       top-left; left and right text sit 5 pixels in */
     fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
-    if (w->colour[0] != COLOUR_NONE) bevel(buffer, w->x, w->y, w->width, w->height, w->colour[1], w->colour[2]);
-    menu_draw_text_in_box(menu, buffer, w->x, w->y, w->width, w->height, widget_text(menu, w), w->colour[3], w->align,
-                          w->underline, w->colour[1]);
+    if (w->colour[0] != COLOUR_NONE) bevel(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[1]);
+    int inset = w->align == TEXT_CENTRE ? 0 : 5;
+    menu_draw_text_in_box(menu, buffer, w->x + inset, w->y, w->width - 2 * inset, w->height, widget_text(menu, w),
+                          w->colour[3], w->align, w->underline && w->colour[0] == COLOUR_NONE, w->colour[1]);
 }
 
 static void draw_listbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
@@ -1702,15 +1775,28 @@ static void draw_listbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
     if (w->colour[2] != COLOUR_NONE) bevel(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[2]);
     int row_height = list_row_height(menu);
     int rows = list_visible_rows(menu, w);
-    int text_width = w->width - 18;
+    bool scroll_column = w->height >= 36 && !w->cropped;     /* 0x470ac0: the bar needs 36 pixels */
+    int row_width = w->width - (scroll_column ? 16 : 0);
     for (int r = 0; r < rows; r++) {
         int index = w->top + r;
         if (index >= w->entry_count) break;
         int y = w->y + r * row_height;
-        if (index + 1 == w->selected && !w->no_highlight) fill(buffer, w->x + 1, y, text_width, row_height, w->colour[3]);
+        if (w->empty_slot && index == 0) {
+            /* 0x470d2b: the empty slot shows the EmptySlot text 5 pixels in;
+               it is highlighted only on an opaque list */
+            if (w->selected == 1 && !w->no_highlight && w->colour[0] != COLOUR_NONE) {
+                fill(buffer, w->x, y, row_width, row_height, w->colour[3]);
+            }
+            hud_draw_text(buffer, menu->hud, w->x + 5, y, menu_text(menu, menu_text_id(menu, "EmptySlot")),
+                          (uint8_t)w->colour[1]);
+            continue;
+        }
+        /* 0x470e1d, 0x471b0f: the selected row filled over its whole width, the text 2 pixels in */
+        if (index + 1 == w->selected && !w->no_highlight) fill(buffer, w->x, y, row_width, row_height, w->colour[3]);
         MenuColour colour = w->entry_colours[index] != COLOUR_NONE ? w->entry_colours[index] : w->colour[1];
-        hud_draw_text(buffer, menu->hud, w->x + 3, y + 1, w->entries[index], (uint8_t)colour);
+        hud_draw_text(buffer, menu->hud, w->x + 2, y, w->entries[index], (uint8_t)colour);
     }
+    if (!scroll_column) return;
     /* the scroll column: arrows and the slider */
     int column_x = w->x + w->width - 16;
     if (w->image[2] != NULL) blit(buffer, w->image[2], column_x, w->y);
@@ -1759,10 +1845,10 @@ static void draw_multistate(Framebuffer *buffer, const MenuWidget *w)
     int state = w->state < 10 ? w->state : 0;
     if (w->image[state] != NULL) {
         blit(buffer, w->image[state], w->x, w->y);
-    } else {
-        fill(buffer, w->x, w->y, w->width, w->height, w->colour[1 + (state < 7 ? state : 6)]);
+        return;
     }
-    bevel(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[0]);
+    fill(buffer, w->x, w->y, w->width, w->height, w->colour[1 + (state < 7 ? state : 6)]);
+    bevel(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[0]);    /* 0x473525 */
 }
 
 /* CEditBox::Draw (0x473950): the box filled with the bar colour and edged
@@ -1803,6 +1889,7 @@ static void draw_valuebar(MenuSystem *menu, Framebuffer *buffer, const MenuWidge
     }
     /* the knob is width / 5 wide (0x4743f0); the bar picture is blitted with the
        knob rectangle as its clip (0x4750d1), so only its left part shows, moving */
+    if (w->maximum == 0) return;      /* 0x474f70: no thumb and no number */
     int range = w->maximum - w->minimum;
     int knob = w->width / 5;
     int offset = range > 0 ? (w->width - knob) * (w->value - w->minimum) / range : 0;
@@ -1816,10 +1903,10 @@ static void draw_valuebar(MenuSystem *menu, Framebuffer *buffer, const MenuWidge
     if (w->shows_number) {
         char number[16];
         snprintf(number, sizeof number, "%d", w->value);
-        int number_width = font_string_width(menu->hud->font, menu->hud->font_map, number) + 4;
-        fill(buffer, w->x + w->width + 4, w->y, number_width, w->height, w->colour[5]);
-        menu_draw_text_in_box(menu, buffer, w->x + w->width + 4, w->y, number_width, w->height, number, w->colour[4],
-                              TEXT_CENTRE, false, COLOUR_NONE);
+        /* 0x47516e: a 40-pixel box right of the bar, the number 3 pixels in at its top */
+        int box_x = w->x + w->width + 1;
+        fill(buffer, box_x, w->y, 0x28, w->height, w->colour[5]);
+        if (w->colour[4] != COLOUR_NONE) hud_draw_text(buffer, menu->hud, box_x + 3, w->y, number, (uint8_t)w->colour[4]);
     }
 }
 

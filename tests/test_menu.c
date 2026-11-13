@@ -754,6 +754,49 @@ static void test_save_pages(MenuSystem *menu)
     free(confirm);
 }
 
+/* CAnimation::SetMode / DoAnimation (0x475570, 0x475630). */
+static void test_animation_modes(MenuSystem *menu)
+{
+    MenuWidget widgets[1];
+    memset(widgets, 0, sizeof widgets);
+    MenuPage *page = command_page(widgets, 1);
+    MenuWidget *anim = &widgets[0];
+    anim->type = WIDGET_ANIMATION;
+    anim->frame_count = 3;
+    anim->fps = 10;
+    menu->transition.active = false;
+    menu->pages[menu->page_count++] = page;
+    InputState input;
+    memset(&input, 0, sizeof input);
+    unsigned now = 900000;
+    anim->frame_time_ms = now;
+    int frames[8];
+
+    /* AnimLoopToggleCycle shows each end frame twice: 0 1 2 2 1 0 0 1 */
+    menu_animation_set_mode(anim, ANIM_LOOP_TOGGLE_CYCLE);
+    for (int i = 0; i < 7; i++) {
+        menu_update(menu, &input, now += 100);
+        frames[i] = anim->frame;
+    }
+    EXPECT(frames[0] == 1 && frames[1] == 2 && frames[2] == 2 && frames[3] == 1 && frames[4] == 0 && frames[5] == 0 &&
+           frames[6] == 1);
+
+    /* AnimLoopBackwardOnce starts on the last frame and stops on it again */
+    menu_animation_set_mode(anim, ANIM_STOPPED);
+    menu_animation_set_mode(anim, ANIM_LOOP_BACKWARD_ONCE);
+    EXPECT(anim->frame == 2);
+    for (int i = 0; i < 3; i++) menu_update(menu, &input, now += 100);
+    EXPECT(anim->mode == ANIM_STOPPED && anim->frame == 2);
+
+    /* AnimLoopToggleOnce is not implemented: nothing moves */
+    menu_animation_set_mode(anim, ANIM_LOOP_TOGGLE_ONCE);
+    menu_update(menu, &input, now += 100);
+    EXPECT(anim->frame == 0 && anim->mode == ANIM_LOOP_TOGGLE_ONCE);
+
+    menu->pages[--menu->page_count] = NULL;
+    free(page);
+}
+
 /* ProcessMenuCommand (0x45ba20), ClosePage (0x45b2a0), OpenPage (0x45b650). */
 static void test_navigation_rules(MenuSystem *menu)
 {
@@ -1130,6 +1173,7 @@ int main(void)
     test_command_rules(menu);
     test_navigation_rules(menu);
     test_save_pages(menu);
+    test_animation_modes(menu);
     menu_free(menu);
     free(menu);
 

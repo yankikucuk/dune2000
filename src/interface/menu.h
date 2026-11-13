@@ -277,6 +277,12 @@ typedef struct MenuTextBoxSpec {
     bool underline;
 } MenuTextBoxSpec;
 
+/* CAnimation::SetMode (0x475570): a new mode starts (StartMode 0x4755c0)
+   from frame 0 forwards (modes 1, 3, 4, 6) or from the last frame
+   backwards (2, 5); the step modes keep the frame. The same mode again
+   does nothing. */
+void menu_animation_set_mode(MenuWidget *anim, int mode);
+
 /* Widgets added by code, like the CInterface::Add* calls of the pages built
    in code (score, credits). They widen the page rectangle. The returned
    pointer stays valid until the next widget is added. */
