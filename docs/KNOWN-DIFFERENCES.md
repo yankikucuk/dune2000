@@ -187,11 +187,11 @@ or a port-only behaviour; the owner decides whether it stays),
   lists them in the default colour and `UILoadGame` (`0x45d8b0`) restores
   their mission and jumps to the globe. The port lists every slot as a
   full save.
-- **open — film playback details.** The VQA player waits while the
-  window is inactive (`0x489f4b`) and draws through the stretch blit
-  `0x442610` / `0x4483b0`; the port keeps playing and scales in SDL.
-  Which keys skip a film besides Escape (`0x79403b`) was not traced; the
-  port also takes Enter and a click (port-only, awaiting decision).
+- **awaiting decision — film playback while the window is inactive
+  (port only).** The VQA player steps only while the application is
+  active (`0x489f4b`) and presents through `0x442610`; the port keeps
+  playing in the background and scales in SDL. Only Escape skips a film
+  (`0x79403b`), as in the original.
 - **open — `SetLanguageTo` and the `aiBar` limit.** `0x468f50` is parsed
   but ignored (retail never shows the `LANGUAGE` page); the list-box draw
   limits the skirmish `aiBar` by the selected map (`0x472c33`,
@@ -1031,6 +1031,38 @@ Compared with engine-spec-v2 on 2026-11-13; the table is
   top-down bit and a negative BMP height; the original accepts only 16-bit
   TGA files ('Pixel Depth %d not supported' ends the program, only
   `Regions/O7TEST.TGA`, which no page names) and handles neither flag.
+
+## Movies (area 13)
+
+Compared with engine-spec-v2 on 2026-11-13; the table is
+[coverage-v2/movies.md](coverage-v2/movies.md).
+
+- **awaiting decision — the film's file walk (port only).** VqaOpen
+  `0x4a3750` reads LINF, CINF and FINF and requires a 42-byte VQHD; the
+  port walks the frames in file order and takes a codebook read in a
+  frame as that frame's codebook. Every shipped film keeps its frames in
+  file order and reads a codebook exactly in its LIND frames, so the
+  pictures are the same (all 43 films checked against
+  `tools/decode_vqa.py`). The port also accepts CBF0, VPTZ and VPRR
+  sub-chunks and skips unknown ones where ReadContainer `0x4a62c0` fails
+  the frame (none ship).
+- **kept as original where it shows, awaiting decision — the open-ended
+  codebooks.** No shipped CBFZ ends with the end code; Decompress
+  `0x4ac9d4` reads on past the chunk until the codebook buffer is full.
+  The port stops at the chunk end; the entries the original builds from
+  the bytes after the chunk are never drawn. Where the original stops at
+  its output limit the port refuses the stream (its buffers are larger
+  than any shipped codebook or pointer stream).
+- **unverified — the sound clock.** The port's movie clock counts the
+  samples handed to SDL minus those still in SDL's queue; the device's
+  own buffer is counted as played, so a picture can come up to one
+  device buffer before its sound (the original counted the DirectSound
+  play position). The port reads one frame ahead, as LoadFrame does, so
+  about one frame of sound is queued ahead of the picture.
+- **N/A — the movie platform code.** The DirectDraw display mode and
+  surfaces, the DirectSound driver with its multimedia timer and 64 KB
+  ring, the file object, the buffer rings and the 5-6-5 colour table have
+  no counterpart; their defects (`13-movies/overview.md`) do not arise.
 
 ## Platform
 
