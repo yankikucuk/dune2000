@@ -590,6 +590,36 @@ static void test_ground_cursor(void)
    until the left button comes up (0x42c7f0); in the campaign it
    neither flips nor looks pressed. The score panel takes no radar clicks
    (0x42bf32, 0x42cb6b). */
+/* The message ring in the original's order: AddMessage (0x40cf30) runs
+   inside the tick, the next frame's draw drops one expired line (0x40cf09).
+   With five lines held and the two oldest expired, the new line replaces
+   the oldest first and the draw then drops the next one: four lines stay
+   (the other order would keep five). */
+static void test_message_line_order(void)
+{
+    GameData *data = make_data();
+    UibEntry entry = {"Text", "a line", {0, 0}};
+    data->text.entries = &entry;
+    data->text.count = 1;
+    World *world = make_world(data);
+    UiResource *ui = make_ui();
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    for (int i = 0; i < MESSAGE_LINES; i++) interface_add_message_line(interface, "old", (uint32_t)i);
+    world->ticks = 203;                       /* lines 0 to 2 expired (200, 201, 202 < 203) */
+    world_announce_text(world, 0);
+    InputState input = {0};
+    interface_update(interface, world, &input, ui);
+    const MessageLines *lines = &interface->message_lines;
+    EXPECT(lines->count == MESSAGE_LINES - 1 && lines->tail == 2 && lines->head == 1);
+    EXPECT(strcmp(lines->text[0], "a line") == 0 && lines->expiry[0] == 403);
+    free(interface);
+    free(ui);
+    free(world);
+    data->text.entries = NULL;
+    free(data);
+}
+
 static void test_map_toggle(void)
 {
     GameData *data = make_data();
@@ -668,6 +698,7 @@ static void test_map_toggle(void)
 int main(void)
 {
     test_order_queue();
+    test_message_line_order();
     test_map_toggle();
     test_selection_and_clicks();
     test_sidebar();

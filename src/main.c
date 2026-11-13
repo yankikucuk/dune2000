@@ -972,7 +972,10 @@ static Order difftest_order(const ScenarioOrder *source)
    no page is ever open), then the input step where the hook queues the
    orders due after the current tick (0x4316c2; on the first frame it also
    writes `dump 0`), then one model tick, then the dump when the scenario
-   asks for this tick (after the tick's last call, 0x431e59). */
+   asks for this tick (after the tick's last call, 0x431e59). The message
+   lines follow the original's order: added inside the tick (the port takes
+   the tick's announcements right after it), the oldest expired one dropped
+   by the next frame's draw (0x40cf09). */
 static int run_difftest(Session *session)
 {
     const Scenario *scenario = session->options->difftest;
@@ -980,12 +983,14 @@ static int run_difftest(Session *session)
     const char *out = session->options->difftest_out;
     int next_order = 0;
     bool first_frame = true;
+    MessageLines *lines = &session->interface.message_lines;
     while (world->ticks < scenario->last_tick) {
         /* the hook pins the original's measured ticks per second (MTPS
            0x6b2398) before every tick; the harness uses the same value */
         world->measured_ticks_per_second = DUMP_TICKS_PER_SECOND;
         production_power_bar_drawn(&world->sides[world->local_side]);
-        if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, out)) {
+        interface_expire_message_line(&session->interface, world->ticks);    /* DrawClockAndMessages 0x40cf09 */
+        if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, lines, out)) {
             fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
             return 1;
         }
@@ -995,7 +1000,8 @@ static int run_difftest(Session *session)
             if (!orders_queue(world, &order)) fprintf(stderr, "difftest: order queue full at tick %u\n", (unsigned)world->ticks);
         }
         world_tick(world);
-        if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, out)) {
+        interface_drain_announcements(&session->interface, world);    /* the tick's AddMessage calls (0x40cf30) */
+        if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, lines, out)) {
             fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
             return 1;
         }

@@ -180,6 +180,13 @@ void interface_add_message_line(Interface *interface, const char *text, uint32_t
     drawn frame. */
 void interface_expire_message_line(Interface *interface, uint32_t tick);
 
+/** The world's announcements of the last tick as the interface pass takes
+    them: house speech requests (this call's only ones) and message lines
+    (AddMessage 0x40cf30, which the original runs inside the tick). The
+    differential test rig's headless mode calls it right after each tick;
+    interface_update does the same at the start of the next pass. */
+void interface_drain_announcements(Interface *interface, World *world);
+
 /** GetSideViewOrigin 0x455e30: puts the view on the side's home - the
     primary construction yard, else its building of the lowest group (the
     first of equals, 0x455e7d), else its last MCV (or first unit) - clamped

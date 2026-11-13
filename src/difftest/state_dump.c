@@ -4,6 +4,7 @@
 #include "difftest/state_dump.h"
 
 #include "core/building.h"
+#include "interface/interface.h"
 #include "difftest/dump_format.h"
 
 #include <stdio.h>
@@ -466,6 +467,7 @@ enum {
     R_PARTICLES, R_PARTICLE_COUNT, R_SIDE_COLOUR, R_INTERFACE_FLAGS, R_ORDER_SEQUENCE, R_ORDER_LATENCY,
     R_TICK_RANDOM, R_LOCAL_SIDE, R_GAME_TYPE, R_DIFFICULTY, R_WORMS_OPTION, R_MTPS,
     R_ORDER_QUEUE, R_RADAR_FULL8, R_RADAR_FULL16, R_RADAR_SHOWN8, R_RADAR_SHOWN16,
+    R_MESSAGE_LINES,
     REGION_COUNT
 };
 
@@ -526,6 +528,8 @@ static const struct {
     [R_RADAR_FULL16] = {"radar_full16", 0x77a994, 0},
     [R_RADAR_SHOWN8] = {"radar_shown8", 0x6d06e0, 0},
     [R_RADAR_SHOWN16] = {"radar_shown16", 0x6d06e0, 0},
+    /* round 3: the message store (09-interface-ingame/messages-and-cash.md) */
+    [R_MESSAGE_LINES] = {"message_lines", 0x4fca88, 0x2b4},
 };
 
 /* Mission event record (06-mission-script-campaign/mission-file.md). */
@@ -726,11 +730,26 @@ static bool fill_regions(const World *world, Region *regions)
     return true;
 }
 
-bool state_dump_write(const World *world, const char *directory)
+/* The message store at 0x4fca88: count, write index, oldest index, the
+   five expiry ticks and the five 128-byte texts. The dword per line at
+   0x4fcaa8 (AddMessage's second argument, never read) is not kept. */
+static void put_message_lines(Region *r, const MessageLines *lines)
+{
+    put(r, 0x00, 4, (uint32_t)lines->count);
+    put(r, 0x04, 4, (uint32_t)lines->head);
+    put(r, 0x08, 4, (uint32_t)lines->tail);
+    for (uint32_t i = 0; i < MESSAGE_LINES; i++) {
+        put(r, 0x0c + 4 * i, 4, lines->expiry[i]);
+        put_bytes(r, 0x34 + 0x80 * i, (const uint8_t *)lines->text[i], MESSAGE_LINE_SIZE);
+    }
+}
+
+bool state_dump_write(const World *world, const MessageLines *message_lines, const char *directory)
 {
     Region regions[REGION_COUNT];
     memset(regions, 0, sizeof regions);
     bool ok = fill_regions(world, regions);
+    if (ok) put_message_lines(&regions[R_MESSAGE_LINES], message_lines);
     char path[1200];
     snprintf(path, sizeof path, "%s/tick_%06u.d2k", directory, (unsigned)world->ticks);
     FILE *file = ok ? fopen(path, "wb") : NULL;

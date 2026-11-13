@@ -13,11 +13,13 @@
 #define DUNE2000_DIFFTEST_STATE_DUMP_H
 
 #include "core/world.h"
+#include "interface/interface.h"
 
 #include <stdbool.h>
 
 /* Write <directory>/tick_<ticks, 6 digits>.d2k for the world's current
-   tick. Returns false when the file cannot be written. */
-bool state_dump_write(const World *world, const char *directory);
+   tick, with the interface's message lines (the original keeps them at
+   0x4fca88). Returns false when the file cannot be written. */
+bool state_dump_write(const World *world, const MessageLines *message_lines, const char *directory);
 
 #endif

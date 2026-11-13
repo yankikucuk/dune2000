@@ -1791,6 +1791,12 @@ static void drain_announcements(Interface *interface, World *world)
     }
 }
 
+void interface_drain_announcements(Interface *interface, World *world)
+{
+    interface->speech_count = 0;
+    drain_announcements(interface, world);
+}
+
 /* GameLoop's own keys around the input pass (0x431567, 0x431b09): Escape
    or Space opens the in-game menu (the pass is then skipped and the
    pointer mode reset); after the mission's end Escape held cuts the wait
@@ -1828,15 +1834,18 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     interface->frame++;
     interface->speech_count = 0;
     /* the steps the original takes after drawing the previous frame: the
-       move markers advance (0x40fa00) and an expired message line goes
-       (0x40cf09) */
+       move markers advance (0x40fa00) */
     interface_advance_move_markers(interface, world);
-    interface_expire_message_line(interface, world->ticks);
     interface->building_scroll_drawn = interface->building_scroll;    /* 0x43101b */
     interface->unit_scroll_drawn = interface->unit_scroll;
     update_radar_fade(interface, world);
     update_tabs(interface, world);
+    /* the previous tick's message lines (AddMessage 0x40cf30 runs inside
+       the tick), then the frame draw's drop of an expired line (0x40cf09):
+       with five lines held a new line replaces the oldest before the
+       expiry test looks at the next one */
     drain_announcements(interface, world);
+    interface_expire_message_line(interface, world->ticks);
     interface->hover_x = input->mouse_x;
     interface->hover_y = input->mouse_y;
     interface->left_held = input->left_held;
