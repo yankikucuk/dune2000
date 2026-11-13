@@ -194,6 +194,12 @@ void platform_poll(Platform *platform, InputState *input)
     input->alt = input->held[KEY_ALT];
 }
 
+void platform_pump_events(Platform *platform)
+{
+    (void)platform;
+    SDL_PumpEvents();
+}
+
 void platform_clear_input(InputState *input)
 {
     for (int i = 0; i < KEY_COUNT; i++) {

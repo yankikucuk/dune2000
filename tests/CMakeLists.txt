@@ -109,6 +109,13 @@ foreach(game skirmish campaign)
   set_tests_properties(ingame_menu_${game} PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
 
+# The original's busy-wait holds (owner's decision 25), headless: the
+# outcome speech holds the ticks until it has ended, the score's Escape
+# waits out the phase pauses, the globe's reveal waits for its voices.
+# Skipped (exit 77) without DUNE2000_DATA or DUNE2000_MISSIONS.
+add_test(NAME busy_wait_holds COMMAND dune2000 --self-test-holds)
+set_tests_properties(busy_wait_holds PROPERTIES SKIP_RETURN_CODE 77)
+
 # The pointer and the menus' input over every shipped page, in the menu
 # loop and above the game in both colour depths. Skipped (exit 77) when
 # DUNE2000_DATA is not set.

@@ -53,6 +53,12 @@ void platform_destroy(Platform *platform);
 /* Pump events into the input state. */
 void platform_poll(Platform *platform, InputState *input);
 
+/* Let the system deliver the window's events without reading them: they
+   stay queued for the next platform_poll. Used inside the original's
+   busy-wait holds, which pump no messages, so the window stays alive
+   while its input waits for the hold to end, as Windows queues it. */
+void platform_pump_events(Platform *platform);
+
 /* ClearInputState (0x42a420): forgets every key (pressed and held) and
    every mouse-button latch; positions are kept. Events still queued are
    read by the next poll and set their latches again, as the original's

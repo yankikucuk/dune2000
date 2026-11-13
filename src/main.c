@@ -25,6 +25,7 @@
 #include "difftest/state_dump.h"
 #include "interface/config.h"
 #include "interface/game_view.h"
+#include "interface/globe.h"
 #include "interface/hud.h"
 #include "interface/tooltip.h"
 #include "interface/interface.h"
@@ -93,6 +94,7 @@ typedef struct Options {
     bool self_test;
     const char *skirmish_test;        /* --self-test-skirmish: "defaults" or the computer opponents 0..5 */
     const char *ingame_menu_test;     /* --self-test-ingame-menu: "skirmish" or "campaign" */
+    bool holds_test;                  /* --self-test-holds: the busy-wait holds of decision 25 */
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
     const char *difftest_path;        /* --difftest: a scenario of the differential test rig */
     const char *difftest_out;         /* --difftest-out: directory for the state dumps */
@@ -111,6 +113,7 @@ static void print_usage(void)
             "                (--dump-page with a map or mission: that page above the game, e.g. INGAME)\n"
             "                [--self-test-skirmish defaults|0..5]   (start a skirmish from its page, headless)\n"
             "                [--self-test-ingame-menu skirmish|campaign]   (walk the in-game menu pages, headless)\n"
+            "                [--self-test-holds]   (the outcome speech, score and globe holds, headless)\n"
             "                [--difftest scenario.txt --difftest-out <directory>]   (differential test rig, headless)\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
@@ -226,6 +229,8 @@ static bool parse_options(int argc, char **argv, Options *options)
             if (strcmp(options->ingame_menu_test, "skirmish") != 0 && strcmp(options->ingame_menu_test, "campaign") != 0) {
                 return false;
             }
+        } else if (strcmp(argv[i], "--self-test-holds") == 0) {
+            options->holds_test = true;
         } else {
             return false;
         }
@@ -367,6 +372,7 @@ typedef struct Session {
     MenuRequest deferred_start;       /* the start or load waiting behind the LOADING page */
     bool start_deferred;
     bool aborting_shown;              /* the ABORTING page is up for its one frame */
+    SpeechDrainStage outcome_drain;   /* GameLoop's drain after the outcome voice (0x431a37, 0x431c38), idle none */
 } Session;
 
 static int house_index(char house)
@@ -971,6 +977,8 @@ static void play_tick_sounds(Session *session);
 static bool step_frame(Session *session, const InputState *input, unsigned now, bool *quit);
 static const Palette *compose_frame(Framebuffer *buffer, Session *session, bool menus_open, bool *pointer_shown);
 static void count_game_frame(Session *session);
+static void begin_outcome_drain(Session *session, bool announced_before);
+static void hold_without_window(Session *session, unsigned *now, bool *quit);
 
 /* The rig's speech (both difftest loops): requests end the moment they
    start, as the hook makes the original's speech behave; the log file
@@ -1048,6 +1056,8 @@ static int run_difftest(Session *session)
     FILE *speech_log = open_speech_log(session, out);
     if (speech_log == NULL) return 1;
     int result = 0;
+    unsigned now = 0;
+    bool quit = false;
     while (world->ticks < scenario->last_tick) {
         /* the hook pins the original's measured ticks per second (MTPS
            0x6b2398) before every tick; the harness uses the same value */
@@ -1064,8 +1074,11 @@ static int run_difftest(Session *session)
             Order order = difftest_order(&scenario->orders[next_order++]);
             if (!orders_queue(world, &order)) fprintf(stderr, "difftest: order queue full at tick %u\n", (unsigned)world->ticks);
         }
+        bool announced = world->campaign.outcome_announced;
         world_tick(world);
         play_tick_sounds(session);
+        begin_outcome_drain(session, announced);
+        hold_without_window(session, &now, &quit);    /* zero-length under the instant speech */
         if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, &sources, out)) {
             result = 1;
             break;
@@ -1164,6 +1177,7 @@ static int run_difftest_with_input(Session *session)
         }
         uint32_t ticks_before = world->ticks;
         bool menus_open = step_frame(session, &input, now, &quit);
+        hold_without_window(session, &now, &quit);    /* zero-length under the instant speech */
         if (session->clear_input) {
             platform_clear_input(&input);
             session->clear_input = false;
@@ -1538,11 +1552,67 @@ static void run_speed_order(Session *session)
     game_clock_rebuild_schedule(&session->clock);
 }
 
-/* 0x78e16c for the menus: a speech sample is waiting in the voice queues
-   or playing on the speech channel. */
-static bool speech_playing(const Audio *audio)
+/* ---- the original's busy-wait holds (owner's decision 25) ----
+
+   Three places of the original spin in a loop that only calls UpdateSpeech
+   or GetTickCount: GameLoop's drain of the outcome voice (0x431a37..,
+   0x431c38..), the score's finishing count inside a phase pause (0x427cf2)
+   and the globe's speech waits (0x414879, 0x41495f, 0x414a3f, 0x414a00).
+   Meanwhile nothing else runs: no model tick, no frame drawn (the screen
+   keeps the last presented one), no message pumped (input waits in the
+   queue), no music buffer handed over, no second timer. The port holds
+   the same way. The window loop keeps presenting the held frame and pumps
+   the window events without reading them, so the window stays alive and
+   the input arrives after the hold, as the queued messages do. */
+
+/* A busy-wait loop holds the program. */
+static bool holding(const Session *session)
 {
-    return audio_speech_pending(audio);
+    return session->outcome_drain != SPEECH_DRAIN_IDLE || session->menu.hold != MENU_HOLD_NONE;
+}
+
+/* After a model tick: the tick that queued S_MISSIONWON / S_MISSIONFAILED
+   (campaign and skirmish, the game types 0 and 1 of 0x431a05 / 0x431c09)
+   starts the drain right there, inside GameLoop's tick. */
+static void begin_outcome_drain(Session *session, bool announced_before)
+{
+    if (announced_before || !session->world.campaign.outcome_announced) return;
+    audio_begin_speech_drain(&session->audio, &session->outcome_drain);
+}
+
+static bool handle_requests(Session *session, bool *quit);
+
+/* One pass of the held loop at `now`; the speech mixed since the last
+   pass has played. The requests the pass made are carried out at once, as
+   the original makes its calls inside the loop (the score's PlaySpeech
+   per count step); when the loop ends, the rest of the interrupted page
+   update has run too (the globe's voice). Returns true while the program
+   is still held. */
+static bool continue_hold(Session *session, unsigned now, bool *quit)
+{
+    Audio *audio = &session->audio;
+    MenuSystem *menu = &session->menu;
+    if (session->outcome_drain != SPEECH_DRAIN_IDLE) return audio_continue_speech_drain(audio, &session->outcome_drain);
+    /* the globe's loops are `while (gSpeechPlaying) UpdateSpeech();` */
+    if (menu->hold == MENU_HOLD_GLOBE_SPEECH && audio_wait_for_speech(audio)) return true;
+    bool held = menu_continue_hold(menu, now, audio->speech_playing);
+    handle_requests(session, quit);
+    return held;
+}
+
+/* A hold outside the window loop (the rig's harnesses): its passes one
+   frame apart, each after a frame's worth of mixing, until it ends. Under
+   the rig's instant speech the speech holds end in their first pass, as
+   the original's do under the rig's hook (no game time passes either
+   way). */
+static void hold_without_window(Session *session, unsigned *now, bool *quit)
+{
+    static int16_t mix[2 * (AUDIO_RATE * FRAME_MILLISECONDS / 1000 + 1)];
+    while (holding(session)) {
+        *now += FRAME_MILLISECONDS;
+        audio_mix(&session->audio, mix, AUDIO_RATE * FRAME_MILLISECONDS / 1000);
+        continue_hold(session, *now, quit);
+    }
 }
 
 /* The pointer above the open pages: the one the page asks for (0x7941d0,
@@ -1640,6 +1710,7 @@ static bool handle_requests(Session *session, bool *quit)
             break;
         case MENU_REQUEST_VOICE:
             audio_queue_voice(&session->audio, audio_sound_id(&session->audio, request->text), false, 0, 0);
+            if (request->value == 1) audio_update_speech(&session->audio);    /* the globe's 0x4149f4 */
             break;
         case MENU_REQUEST_SAMPLE:
             audio_play_ui_sample(&session->audio, request->text);    /* PlayUISample 0x45e450 */
@@ -1817,7 +1888,7 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
     }
     bool menus_open = menu->page_count > 0 || menu->pending != NAV_NONE;
     if (menus_open) {
-        menu->speech_playing = speech_playing(&session->audio);
+        menu->speech_playing = session->audio.speech_playing;    /* gSpeechPlaying_78e16c */
         menu_update(menu, input, now);
         apply_options(session);
         handle_requests(session, quit);
@@ -1847,12 +1918,14 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
             finish_mission(session);
         } else if (game_clock_should_tick(&session->clock)) {
             session->world.measured_ticks_per_second = (uint16_t)session->clock.measured_ticks_per_second;
+            bool announced = session->world.campaign.outcome_announced;
             world_tick(&session->world);
             session->clock.game_ticks = session->world.ticks;
             run_speed_order(session);
             /* the tick's sound calls (message voices, effects, other
                voices) in the tick itself, as the original makes them */
             play_tick_sounds(session);
+            begin_outcome_drain(session, announced);
         }
     } else {
         *quit = true;    /* nothing to show */
@@ -1922,13 +1995,82 @@ static const Palette *compose_frame(Framebuffer *buffer, Session *session, bool 
     return shown;
 }
 
+/* The sound calls at the start of a frame: gGameState 2 while a mission
+   runs; GameLoop re-applies a changed gCDVolume (0x430d73), then
+   UpdateMusic and UpdateSpeech run every frame (0x430d98, 0x430dcf; the
+   menu frame 0x47adce); UpdatePages asks NextMusicTrack (0x469870). The
+   window loop and the headless loop share it; a hold skips it, as the
+   original's busy-wait loops call nothing of it. */
+static void frame_sound_step(Session *session)
+{
+    audio_set_game(&session->audio, session->in_game, session->audio.campaign, session->in_game);
+    if (session->in_game && session->audio.music_volume != session->applied_music_volume) {
+        audio_set_music_volume(&session->audio, session->audio.music_volume);
+        session->applied_music_volume = session->audio.music_volume;
+    }
+    if (!session->movie_playing) {
+        audio_frame(&session->audio);
+        audio_next_track(&session->audio, &session->world.rng, session->world.local_side);
+    }
+}
+
+/* The sound output of the window loop: Miles's mixer, which plays on
+   during the holds too. With a device about a tenth of a second stays
+   queued; without one the mix runs at the wall clock's pace into nothing,
+   so speech still ends after its length and no hold waits forever. */
+typedef struct SoundOutput {
+    Platform *platform;
+    bool device;                /* platform_audio_open succeeded */
+    int16_t *mix;               /* AUDIO_RATE stereo frames */
+    unsigned silent_mixed_ms;   /* without a device: the time mixed up to */
+} SoundOutput;
+
+static void feed_sound(Session *session, SoundOutput *output)
+{
+    int frames;
+    if (output->device) {
+        frames = AUDIO_RATE / 10 - platform_audio_queued_frames(output->platform);
+    } else {
+        unsigned now = platform_ticks_ms();
+        unsigned elapsed = now - output->silent_mixed_ms;
+        output->silent_mixed_ms = now;
+        frames = elapsed >= 1000 ? AUDIO_RATE : (int)(elapsed * AUDIO_RATE / 1000);
+    }
+    if (frames <= 0) return;
+    audio_mix(&session->audio, output->mix, frames);
+    if (output->device) platform_audio_push(output->platform, output->mix, frames);
+}
+
+/* The frame on screen, kept for presenting it again during a hold. */
+typedef struct ShownFrame {
+    bool valid;
+    Palette palette;            /* the colours it was shown with (8-bit frames) */
+} ShownFrame;
+
+static void present_frame(Platform *platform, const Framebuffer *buffer, const Palette *palette, ShownFrame *shown)
+{
+    if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
+    else platform_present(platform, buffer, palette);
+    shown->palette = *palette;
+    shown->valid = true;
+}
+
+/* During a hold the original shows the frame it presented last; the port
+   presents it again (the buffer is not drawn into until the hold ends) so
+   the window keeps its picture whatever the system does with it. */
+static void present_held_frame(Platform *platform, const Framebuffer *buffer, const ShownFrame *shown)
+{
+    if (!shown->valid) return;
+    if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
+    else platform_present(platform, buffer, &shown->palette);
+}
+
 static int run_game(Session *session)
 {
     Platform *platform = platform_create("Dune 2000", 2);
     if (platform == NULL) return 1;
     Framebuffer *buffer = calloc(1, sizeof *buffer);
-    bool sound = platform_audio_open(platform);
-    int16_t *mix = calloc(AUDIO_RATE * 2, sizeof *mix);
+    SoundOutput sound = {platform, platform_audio_open(platform), calloc(AUDIO_RATE * 2, sizeof(int16_t)), platform_ticks_ms()};
     MenuSystem *menu = &session->menu;
     game_clock_init(&session->clock);
     if (session->in_game) start_mission_music(session, false);
@@ -1936,56 +2078,58 @@ static int run_game(Session *session)
     InputState input = {0};
     unsigned second_start = platform_ticks_ms();
     bool quit = false;
+    bool menus_open = false;
+    ShownFrame shown = {0};
 
     unsigned frame_start = platform_ticks_ms();
     while (!input.quit && !quit) {
         unsigned elapsed = platform_ticks_ms() - frame_start;
         if (elapsed < FRAME_MILLISECONDS) platform_sleep_ms(FRAME_MILLISECONDS - elapsed);
         frame_start = platform_ticks_ms();
-        platform_poll(platform, &input);
-        /* gGameState 2 while a mission runs; GameLoop re-applies a changed
-           gCDVolume (0x430d73), then UpdateMusic and UpdateSpeech run every
-           frame (0x430d98, 0x430dcf; the menu frame 0x47adce); UpdatePages
-           asks NextMusicTrack (0x469870) */
-        audio_set_game(&session->audio, session->in_game, session->audio.campaign, session->in_game);
-        if (session->in_game && session->audio.music_volume != session->applied_music_volume) {
-            audio_set_music_volume(&session->audio, session->audio.music_volume);
-            session->applied_music_volume = session->audio.music_volume;
-        }
-        if (!session->movie_playing) {
-            audio_frame(&session->audio);
-            audio_next_track(&session->audio, &session->world.rng, session->world.local_side);
-        }
-        unsigned now = platform_ticks_ms();
-        if (session->movie_playing) {
-            play_movie(session, platform, &input, sound);
-            continue;
-        }
-        bool menus_open = step_frame(session, &input, now, &quit);
-        follow_page_music(session);
-        if (session->clear_input) {
-            platform_clear_input(&input);
-            session->clear_input = false;
-        }
-        const Palette *shown = compose_frame(buffer, session, menus_open, NULL);
-        if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
-        else platform_present(platform, buffer, shown);
-        menu_remember_screen(menu, buffer);
-        count_game_frame(session);
-        if (sound) {
-            int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
-            if (wanted > 0) {
-                audio_mix(&session->audio, mix, wanted);
-                platform_audio_push(platform, mix, wanted);
+        unsigned now;
+        if (holding(session)) {
+            /* inside a busy-wait loop: the window events are pumped but
+               stay queued for the poll after the hold */
+            platform_pump_events(platform);
+            now = platform_ticks_ms();
+            if (continue_hold(session, now, &quit)) {
+                present_held_frame(platform, buffer, &shown);
+                feed_sound(session, &sound);
+                continue;
+            }
+            /* the loop has ended: the frame it interrupted goes on to its draw */
+        } else {
+            platform_poll(platform, &input);
+            frame_sound_step(session);
+            now = platform_ticks_ms();
+            if (session->movie_playing) {
+                play_movie(session, platform, &input, sound.device);
+                continue;
+            }
+            menus_open = step_frame(session, &input, now, &quit);
+            follow_page_music(session);
+            if (session->clear_input) {
+                platform_clear_input(&input);
+                session->clear_input = false;
+            }
+            if (holding(session)) {
+                present_held_frame(platform, buffer, &shown);
+                feed_sound(session, &sound);
+                continue;
             }
         }
+        const Palette *palette = compose_frame(buffer, session, menus_open, NULL);
+        present_frame(platform, buffer, palette, &shown);
+        menu_remember_screen(menu, buffer);
+        count_game_frame(session);
+        feed_sound(session, &sound);
         if (now - second_start >= 1000) {
             game_clock_second_elapsed(&session->clock);
             second_start = now;
         }
     }
     save_config(session);
-    free(mix);
+    free(sound.mix);
     free(buffer);
     platform_destroy(platform);
     return 0;
@@ -1999,6 +2143,7 @@ static int run_game(Session *session)
    after the input comes back. */
 #define SETTLE_FRAMES 40
 #define SELF_TEST_SAVE_DIRECTORY "SelfTestSave"    /* the in-game menu walk saves here, never in GameSave */
+#define HEADLESS_FRAME_SAMPLES (AUDIO_RATE * FRAME_MILLISECONDS / 1000)    /* the sound of one frame */
 
 /* The window loop without a window: the same step_frame and compose_frame
    as run_game, drawn into an off-screen buffer that is "shown" by keeping
@@ -2011,22 +2156,47 @@ typedef struct HeadlessLoop {
     unsigned now;
     int frame_count;
     bool pointer_shown;    /* the last frame drew the pointer */
+    bool menus_open;       /* the frame a hold interrupted had pages open */
 } HeadlessLoop;
 
-/* One frame. Returns false when the loop would end. */
+/* One frame's time of sound played into nothing, as the window loop's
+   device takes it: speech and music move on at the pace of the loop's
+   clock, so a hold waiting for speech lasts as many passes as the speech
+   lasts frames. */
+static void headless_mix(Session *session)
+{
+    static int16_t mix[2 * HEADLESS_FRAME_SAMPLES];
+    audio_mix(&session->audio, mix, HEADLESS_FRAME_SAMPLES);
+}
+
+/* One frame, or one pass of a hold (the input stays for the frame after
+   it, as queued messages do). Returns false when the loop would end. */
 static bool headless_frame(HeadlessLoop *loop)
 {
     Session *session = loop->session;
     bool quit = false;
     loop->now += FRAME_MILLISECONDS;
-    bool menus_open = step_frame(session, &loop->input, loop->now, &quit);
-    if (session->clear_input) {
-        platform_clear_input(&loop->input);
-        session->clear_input = false;
+    if (holding(session)) {
+        bool held = continue_hold(session, loop->now, &quit);
+        headless_mix(session);
+        if (held) return !quit;
+        /* the loop has ended: the frame it interrupted goes on to its draw */
+    } else {
+        frame_sound_step(session);
+        loop->menus_open = step_frame(session, &loop->input, loop->now, &quit);
+        if (session->clear_input) {
+            platform_clear_input(&loop->input);
+            session->clear_input = false;
+        }
+        if (holding(session)) {
+            headless_mix(session);
+            return !quit;
+        }
     }
-    compose_frame(loop->buffer, session, menus_open, &loop->pointer_shown);
+    compose_frame(loop->buffer, session, loop->menus_open, &loop->pointer_shown);
     menu_remember_screen(&session->menu, loop->buffer);
     count_game_frame(session);
+    headless_mix(session);
     if (++loop->frame_count % 60 == 0) game_clock_second_elapsed(&session->clock);
     int x = loop->input.mouse_x, y = loop->input.mouse_y;
     memset(&loop->input, 0, sizeof loop->input);
@@ -2295,6 +2465,161 @@ static int run_ingame_menu_test(Session *session, HeadlessLoop *loop)
     return ok ? 0 : 1;
 }
 
+/* ---- the busy-wait holds (--self-test-holds, owner's decision 25) ---- */
+
+#define HOLD_TEST_FRAME_LIMIT 6000    /* 100 s of frames: the bound of every wait below */
+#define HOLD_TEST_SCORE_TARGET 1000   /* a count far longer than the frames before Escape */
+
+/* Frames until `done` holds for the session; false when the bound or the
+   loop ends first. */
+static bool headless_until(HeadlessLoop *loop, bool (*done)(Session *session))
+{
+    for (int i = 0; i < HOLD_TEST_FRAME_LIMIT; i++) {
+        if (done(loop->session)) return true;
+        if (!headless_frame(loop)) return false;
+    }
+    return done(loop->session);
+}
+
+static bool speech_quiet(Session *session)
+{
+    return !audio_speech_pending(&session->audio);
+}
+
+static bool hold_started(Session *session)
+{
+    return holding(session);
+}
+
+static bool score_page_up(Session *session)
+{
+    MenuPage *top = menu_top(&session->menu);
+    return top != NULL && strncmp(top->name, "SCORE", 5) == 0 && session->menu.score != NULL;
+}
+
+/* The outcome speech (GameLoop 0x431a37..0x431a6d): the tick that
+   announces the win holds the program while the voice plays, no tick and
+   no frame meanwhile, and the game goes on once it has ended. */
+static bool test_outcome_hold(HeadlessLoop *loop)
+{
+    Session *session = loop->session;
+    if (!headless_until(loop, speech_quiet)) return false;
+    session->world.won = true;    /* as CheckEvents' win; the outcome pass announces it */
+    if (!headless_until(loop, hold_started)) return false;
+    uint32_t ticks = session->world.ticks;
+    int frames = loop->frame_count;
+    int passes = 0;
+    bool still = true;           /* no tick, no frame, the voice playing while held */
+    while (holding(session) && passes < HOLD_TEST_FRAME_LIMIT) {
+        if (!headless_frame(loop)) return false;
+        passes++;
+        if (holding(session)) still = still && loop->frame_count == frames && session->audio.speech_playing;
+        still = still && session->world.ticks == ticks;
+    }
+    bool ended = !holding(session) && !session->audio.speech_playing;
+    if (!headless_idle(loop, 10)) return false;
+    bool ticking = session->world.ticks > ticks;
+    printf("outcome speech: held %d passes at tick %u (%.2f s), still %s, ticks go on %s\n", passes, (unsigned)ticks,
+           passes * FRAME_MILLISECONDS / 1000.0, still ? "yes" : "NO", ticking ? "yes" : "NO");
+    return passes > 30 && still && ended && ticking;
+}
+
+/* The score's finish (0x427c70 / 0x427cf2): Escape in the middle of the
+   units count, every pair one short of its target, then the units and the
+   buildings step each wait out their two-second pause inside the loop. */
+static bool test_score_hold(HeadlessLoop *loop)
+{
+    Session *session = loop->session;
+    if (!headless_until(loop, score_page_up)) {
+        MenuPage *top = menu_top(&session->menu);
+        printf("score finish: no SCORE page (top %s, in game %s)\n", top != NULL ? top->name : "(none)",
+               session->in_game ? "yes" : "no");
+        return false;
+    }
+    ScoreScreen *screen = session->menu.score;
+    for (int phase = 0; phase < 3; phase++) {
+        screen->our_target[phase] = HOLD_TEST_SCORE_TARGET;
+        screen->our_shown[phase] = 0;
+        screen->their_target[phase] = screen->their_shown[phase] = 0;
+    }
+    /* the forced win killed nothing, so its own count may be over already:
+       it starts again with the targets above */
+    screen->paused = false;
+    screen->count_done = false;
+    screen->finish_requested = false;
+    if (!headless_idle(loop, SETTLE_FRAMES)) return false;
+    loop->input.pressed[KEY_ESCAPE] = loop->input.held[KEY_ESCAPE] = true;
+    if (!headless_frame(loop)) return false;
+    bool entered = session->menu.hold == MENU_HOLD_SCORE_PAUSE;
+    int frames = loop->frame_count;
+    int passes = 0;
+    while (holding(session) && passes < HOLD_TEST_FRAME_LIMIT) {
+        if (!headless_frame(loop)) return false;
+        passes++;
+        if (holding(session) && loop->frame_count != frames) entered = false;
+    }
+    /* two pauses of SCORE_PAUSE_MS, one pass per frame */
+    int expected = 2 * ((SCORE_PAUSE_MS + FRAME_MILLISECONDS - 1) / FRAME_MILLISECONDS);
+    bool counted = screen->count_done;
+    for (int phase = 0; phase < 3; phase++) counted = counted && screen->our_shown[phase] == HOLD_TEST_SCORE_TARGET;
+    printf("score finish: held %d passes (expected %d), counted to the end %s\n", passes, expected, counted ? "yes" : "NO");
+    return entered && passes == expected && counted;
+}
+
+/* The globe's speech waits (0x4147d0): a voice still speaking when the
+   map fade ends stops the reveal in the busy loop before the next region
+   (0x414879 / 0x41495f / 0x414a3f) or before its end (0x414a00); nothing
+   of the reveal moves and no frame is drawn until the voice has ended. */
+static bool test_globe_hold(HeadlessLoop *loop)
+{
+    Session *session = loop->session;
+    MenuSystem *menu = &session->menu;
+    menu_close_all(menu);    /* no frame without a page: the loop would end */
+    menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
+    menu_set_int(menu, "gSideId", 0);
+    menu_set_int(menu, "gMissionNumber", 2);
+    audio_house_voice(&session->audio, "MISSIONWON", true, 0, 0);
+    audio_update_speech(&session->audio);
+    if (!menu_open(menu, "GLOBE") || menu->globe == NULL) {
+        printf("globe reveal: the GLOBE page did not open\n");
+        return false;
+    }
+    int passes = 0;
+    bool still = true;
+    for (int i = 0; i < HOLD_TEST_FRAME_LIMIT && menu->globe != NULL && menu->globe->reveal.stage != GLOBE_STAGE_DONE; i++) {
+        GlobeReveal before = menu->globe->reveal;
+        int frames = loop->frame_count;
+        bool held_before = holding(session);
+        if (!headless_frame(loop)) return false;
+        if (!held_before || !holding(session)) continue;
+        passes++;
+        const GlobeReveal *after = &menu->globe->reveal;
+        still = still && loop->frame_count == frames && session->audio.speech_playing && after->counter == before.counter &&
+                after->current_region == before.current_region && after->revealed_count == before.revealed_count;
+    }
+    bool done = menu->globe != NULL && menu->globe->reveal.stage == GLOBE_STAGE_DONE && !holding(session);
+    printf("globe reveal: held %d passes, still %s, reveal done %s\n", passes, still ? "yes" : "NO", done ? "yes" : "NO");
+    return passes > 0 && still && done;
+}
+
+/* --self-test-holds: the first Atreides mission won by force, its score
+   page finished with Escape, then the globe of the second mission with a
+   voice speaking into its reveal. */
+static int run_holds_test(Session *session, HeadlessLoop *loop)
+{
+    if (session->options->missions_directory == NULL) {
+        fprintf(stderr, "no MISSIONS directory (DUNE2000_MISSIONS), skipping\n");
+        return 77;
+    }
+    if (!headless_start_campaign(loop) || !headless_idle(loop, 120)) return 1;
+    bool outcome = test_outcome_hold(loop);
+    bool score = outcome && test_score_hold(loop);
+    bool globe = test_globe_hold(loop);
+    bool ok = outcome && score && globe;
+    printf("busy-wait holds: %s\n", ok ? "passed" : "FAILED");
+    return ok ? 0 : 1;
+}
+
 /* Run one of the headless self-tests with its loop. */
 static int run_headless_test(Session *session)
 {
@@ -2303,7 +2628,10 @@ static int run_headless_test(Session *session)
     loop.session = session;
     loop.buffer = calloc(1, sizeof *loop.buffer);
     if (loop.buffer == NULL) return 1;
-    int result = session->options->skirmish_test != NULL ? run_skirmish_test(session, &loop) : run_ingame_menu_test(session, &loop);
+    int result;
+    if (session->options->skirmish_test != NULL) result = run_skirmish_test(session, &loop);
+    else if (session->options->holds_test) result = run_holds_test(session, &loop);
+    else result = run_ingame_menu_test(session, &loop);
     free(loop.buffer);
     return result;
 }
@@ -2317,7 +2645,7 @@ int main(int argc, char **argv)
     }
     /* the headless skirmish test reads real data only when it is named (ctest skips it otherwise) */
     const char *data_variable = getenv("DUNE2000_DATA");
-    bool headless_test = options.skirmish_test != NULL || options.ingame_menu_test != NULL;
+    bool headless_test = options.skirmish_test != NULL || options.ingame_menu_test != NULL || options.holds_test;
     if (headless_test && options.data_directory == NULL && (data_variable == NULL || data_variable[0] == 0)) {
         fprintf(stderr, "DUNE2000_DATA not set, skipping\n");
         return 77;
@@ -2351,7 +2679,7 @@ int main(int argc, char **argv)
         result = run_dump(session, options.dump_path);
     } else if (options.self_test) {
         result = run_self_test(session);
-    } else if (options.skirmish_test != NULL || options.ingame_menu_test != NULL) {
+    } else if (headless_test) {
         result = run_headless_test(session);
     } else {
         result = run_game(session);
