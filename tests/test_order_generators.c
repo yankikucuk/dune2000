@@ -229,7 +229,9 @@ static void test_place_order(void)
     EXPECT(order->type == ORDER_PLACE_BUILDING && order->list[0] == 1 && order->building_x == 4 && order->building_y == 5);
     generate_special_weapon_order(world, 0, KIND_ORNITHOPTER, 7, 8);
     order = last_order(world);
-    EXPECT(order->type == ORDER_SPECIAL_WEAPON && order->list[0] == KIND_ORNITHOPTER && order->tile_x == 7 && order->building_y == 8);
+    /* GenerateSpecialWeaponOrder (0x441dd0) fills the cell words +0x1a / +0x1c only */
+    EXPECT(order->type == ORDER_SPECIAL_WEAPON && order->list[0] == KIND_ORNITHOPTER && order->tile_x == 7 && order->tile_y == 8);
+    EXPECT(order->building_x == 0 && order->building_y == 0);
     free(world);
     free(data);
 }

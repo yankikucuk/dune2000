@@ -365,8 +365,6 @@ void generate_special_weapon_order(World *world, int side, uint32_t class_id, ui
     Order order = new_order(ORDER_SPECIAL_WEAPON, side);
     order.tile_x = (uint16_t)(uint8_t)x;
     order.tile_y = (uint16_t)(uint8_t)y;
-    order.building_x = (uint8_t)x;    /* the port's ProcessOrder reads the cell here */
-    order.building_y = (uint8_t)y;
     order.count = 1;
     order.list[0] = (int16_t)(uint8_t)class_id;
     orders_queue(world, &order);

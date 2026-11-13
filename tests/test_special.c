@@ -383,8 +383,8 @@ static void test_death_hand(void)
     order.type = ORDER_SPECIAL_WEAPON;
     order.count = 1;
     order.list[0] = KIND_DEATH_HAND;
-    order.building_x = 20;
-    order.building_y = 20;
+    order.tile_x = 20;
+    order.tile_y = 20;
     order_execute(world, &order);
     EXPECT(side->unit_queue[0].type == -1 && side->lists[OBJECT_UNIT].count == 1);
     (void)target;
@@ -423,8 +423,10 @@ static void send_death_hand(World *world, Side *side, int x, int y)
     order.side = (uint8_t)side->index;
     order.count = 1;
     order.list[0] = KIND_DEATH_HAND;
-    order.building_x = (uint16_t)x;
-    order.building_y = (uint16_t)y;
+    order.tile_x = (uint16_t)x;    /* +0x1a / +0x1c, as ProcessOrder reads them (0x440529) */
+    order.tile_y = (uint16_t)y;
+    order.building_x = 1;          /* +0x14 / +0x18 are not the target */
+    order.building_y = 1;
     order_execute(world, &order);
 }
 

@@ -3678,7 +3678,7 @@ static void do_special_weapons(World *world, Opponent *opponent)
         if (target == NULL) return;
         if (!strike_tile(target, &x, &y) && kind == KIND_DEATH_HAND) return;
     }
-    parameter_order(world, opponent, ORDER_SPECIAL_WEAPON, kind, x, y);
+    generate_special_weapon_order(world, opponent->side, (uint32_t)kind, (uint32_t)x, (uint32_t)y);   /* 0x409026, 0x4090f0, 0x4091d4 */
     side->unit_queue[slot].launched = 1;
 }
 

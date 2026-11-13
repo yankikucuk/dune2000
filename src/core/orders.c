@@ -377,14 +377,16 @@ static int special_template(const World *world, int special_id)
     return world->data->templates.special_ids[special_id];
 }
 
-/* The Death Hand's target (0x440506 .. 0x440584): with DeathHandAccuracy
-   a > 0 each axis becomes target - rand % (2a) + a, x drawn first, then
-   clamped to the map. With a = 0 the original divides by zero (0x440522);
-   the port leaves the target alone (docs/KNOWN-DIFFERENCES.md). */
+/* The Death Hand's target (0x440506 .. 0x440584): the order's target cell
+   words +0x1a / +0x1c (0x440529, 0x440554), which GenerateSpecialWeaponOrder
+   fills; with DeathHandAccuracy a > 0 each axis becomes target - rand % (2a)
+   + a, x drawn first, then clamped to the map. With a = 0 the original
+   divides by zero (0x440522); the port leaves the target alone
+   (docs/KNOWN-DIFFERENCES.md). */
 static void death_hand_target(World *world, const Order *order, int *x, int *y)
 {
-    *x = order->building_x;
-    *y = order->building_y;
+    *x = order->tile_x;
+    *y = order->tile_y;
     int accuracy = world->data->vars.death_hand_accuracy;
     if (accuracy > 0) {
         *x = *x - rng_next(&world->rng) % (2 * accuracy) + accuracy;
@@ -502,8 +504,8 @@ static void launch_ornithopters(World *world, Side *side, const Order *order)
         Unit *unit = &side_object(side, bird)->as.unit;
         unit->x = (int32_t)(int16_t)ex * (1 << 21);
         unit->y = (int32_t)(int16_t)ey * (1 << 21);
-        unit->destination_x = order->building_x;
-        unit->destination_y = order->building_y;
+        unit->destination_x = (uint8_t)order->tile_x;    /* the bytes +0x1a / +0x1c (0x4405b3, 0x4405b6) */
+        unit->destination_y = (uint8_t)order->tile_y;
         unit->altitude = 60 << 16;
         unit->cargo = 12;
         unit->flags |= UNIT_STRIKE | UNIT_DELIVERY_FLIGHT;
