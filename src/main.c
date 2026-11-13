@@ -300,8 +300,11 @@ typedef struct Session {
     SkirmishOptions skirmish;  /* the game-setup options of a skirmish (3.1 step 4) */
     VqaMovie movie;            /* the film a MOVIE widget asked for */
     bool movie_playing;
-    unsigned movie_start_ms;
-    int movie_frames_shown;
+    uint16_t *movie_picture;   /* the picture on screen (g_6b2458); movie.pixels holds the frame read ahead */
+    int movie_decoded;         /* frames read and drawn into movie.pixels */
+    int movie_shown;           /* frames presented: the last shown is movie_shown - 1 */
+    long movie_samples_pushed; /* the film's sound handed to the device */
+    unsigned movie_clock_ms;   /* without sound: the wall time the clock counts from */
     bool in_game;              /* a world is running (the menus may sit above it) */
     GameClock clock;
     char house;                /* campaign house letter or 0 for skirmish */
@@ -1289,45 +1292,79 @@ static void start_movie(Session *session, const char *stem)
         menu_movie_finished(&session->menu);
         return;
     }
+    session->movie_picture = calloc((size_t)session->movie.width * (size_t)session->movie.height, sizeof *session->movie_picture);
+    if (session->movie_picture == NULL) {
+        vqa_close(&session->movie);
+        menu_movie_finished(&session->menu);
+        return;
+    }
     audio_shutdown_for_movie(&session->audio);     /* the film brings its own sound */
     session->movie_playing = true;
-    session->movie_start_ms = platform_ticks_ms();
-    session->movie_frames_shown = 0;
+    session->movie_decoded = 0;
+    session->movie_shown = 0;
+    session->movie_samples_pushed = 0;
+    session->movie_clock_ms = platform_ticks_ms();
 }
 
 static void stop_movie(Session *session)
 {
     vqa_close(&session->movie);
+    free(session->movie_picture);
+    session->movie_picture = NULL;
     audio_restart_after_movie(&session->audio);
     session->movie_playing = false;
     menu_movie_finished(&session->menu);
 }
 
-/* One frame of the loop while a film plays: decode the frames that are due at
-   the film's rate, queue their sound, show the latest picture. Escape, Enter
-   or a click skips (the skip flag 0x79403b). */
+/* The movie clock in 1/60 s (GetClock 0x4aa360). With sound it is the
+   film's sound played so far (SoundClock 0x401000: the driver's played
+   bytes), so the picture waits for the sound; without sound it is the wall
+   time since `movie_clock_ms`. */
+static long movie_clock(const Session *session, Platform *platform, bool with_sound)
+{
+    if (with_sound) return vqa_sound_clock(session->movie_samples_pushed - platform_audio_queued_frames(platform), session->movie.audio_rate);
+    return (long)(platform_ticks_ms() - session->movie_clock_ms) * 60 / 1000;
+}
+
+/* One pass of the frame loop (VQAClass_Play 0x489e00 -> PlayStep 0x4a3fa0
+   mode 1): Escape ends the film (g_79403b; no other key is read); one
+   frame is read ahead with its sound (LoadFrame 0x4a4ba0); the frame after
+   the last shown one is presented once the clock reaches
+   `frame * 60 / fps` (FrameTiming 0x4a82a0). A late frame is still shown,
+   one per pass: no frame is dropped; without sound the clock is pulled back
+   to the late frame instead. After the last frame the film ends (-2). */
 static void play_movie(Session *session, Platform *platform, const InputState *input, bool sound)
 {
-    if (input->pressed[KEY_ESCAPE] || input->pressed[KEY_RETURN] || input->left_pressed) {
+    if (input->pressed[KEY_ESCAPE]) {
         stop_movie(session);
         return;
     }
     VqaMovie *movie = &session->movie;
-    int due = (int)((platform_ticks_ms() - session->movie_start_ms) * (unsigned)movie->fps / 1000u) + 1;
-    static int16_t stereo[2 * 8192];
-    while (session->movie_frames_shown < due) {
+    bool with_sound = sound && movie->audio_rate > 0;
+    if (session->movie_decoded == session->movie_shown) {
         if (!vqa_next_frame(movie)) {
             stop_movie(session);
             return;
         }
-        session->movie_frames_shown++;
-        if (sound && movie->audio_samples > 0) {
+        session->movie_decoded++;
+        if (with_sound && movie->audio_samples > 0) {
+            static int16_t stereo[2 * 8192];
             int count = movie->audio_samples < 8192 ? movie->audio_samples : 8192;
             for (int i = 0; i < count; i++) stereo[i * 2] = stereo[i * 2 + 1] = movie->audio[i];
             platform_audio_push(platform, stereo, count);
+            session->movie_samples_pushed += count;
         }
     }
-    platform_present_rgb15(platform, movie->pixels, movie->width, movie->height);
+    long due = vqa_frame_due(session->movie_shown, movie->fps);
+    long now = movie_clock(session, platform, with_sound);
+    if (session->movie_decoded > session->movie_shown && now >= due) {
+        if (!with_sound && now > vqa_frame_due(session->movie_shown + 1, movie->fps)) {
+            session->movie_clock_ms = platform_ticks_ms() - (unsigned)(due * 1000 / 60);    /* pulled back */
+        }
+        memcpy(session->movie_picture, movie->pixels, (size_t)movie->width * (size_t)movie->height * sizeof *movie->pixels);
+        session->movie_shown++;
+    }
+    platform_present_rgb15(platform, session->movie_picture, movie->width, movie->height);
 }
 
 /* Start-up (the menu loop 0x42a5f2): the introduction MVE_INTRO1 on the

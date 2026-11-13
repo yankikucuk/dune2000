@@ -69,8 +69,17 @@ static void test_movie(void)
     uint8_t load[64], *l = load;
     l = chunk(l, "CBF0", replacement, sizeof replacement);
     p = chunk(p, "VQFL", load, (uint32_t)(l - load));
-    /* frame 2: skip 3 blocks, entry 0 (now 0x0007) on block 3 */
+    /* SN2J sets index 10 (stored times 32) and predictor 1000 (0x4a7dc0) */
+    uint8_t state[6];
+    put_le16(state, 10 * 32);
+    put_le16(state + 2, 1000);
+    put_le16(state + 4, 0);
+    p = chunk(p, "SN2J", state, sizeof state);
+    uint8_t quiet[1] = {0x00};
+    p = chunk(p, "SND2", quiet, sizeof quiet);
+    /* frame 2: 0xe000 (consumed, no move), skip 3 blocks, entry 0 (now 0x0007) on block 3 */
     c = commands;
+    c = put_le16(c, 0xe000);
     c = put_le16(c, 0x0000 | 3);
     c = put_le16(c, 0x6000 | 0);
     f = frame;
@@ -93,13 +102,47 @@ static void test_movie(void)
     EXPECT(movie.pixels[0] == 1 && movie.pixels[7] == 1 && movie.pixels[8 * 2] == 2 && movie.pixels[8 * 3 + 7] == 1);
     EXPECT(vqa_next_frame(&movie));
     EXPECT(movie.pixels[0] == 1 && movie.pixels[8 * 2] == 2 && movie.pixels[8 * 2 + 4] == 7 && movie.pixels[8 * 3 + 7] == 7);
+    EXPECT(movie.audio_samples == 2 && movie.audio[0] == 1000 + (19 >> 3));    /* step 10 is 19 */
     EXPECT(!vqa_next_frame(&movie));
     vqa_close(&movie);
     remove("test_movie.vqa");
 }
 
+/* FrameTiming 0x4a82a0 / SoundClock 0x401000: at 15 frames per second a
+   frame is due every 4 ticks of 1/60 s, and 1470 played samples at
+   22050 Hz are 4 ticks. */
+static void test_timing(void)
+{
+    EXPECT(vqa_frame_due(0, 15) == 0 && vqa_frame_due(1, 15) == 4 && vqa_frame_due(30, 15) == 120);
+    EXPECT(vqa_sound_clock(1469, 22050) == 3 && vqa_sound_clock(1470, 22050) == 4 && vqa_sound_clock(-5, 22050) == 0);
+}
+
+/* With DUNE2000_MISSIONS (the CD's MOVIES directory next to it): the title
+   film decodes every frame with 1470 samples each (decode_vqa.py: 96
+   frames, 141 120 samples). */
+static void test_real_film(void)
+{
+    const char *missions = getenv("DUNE2000_MISSIONS");
+    if (missions == NULL || missions[0] == 0) return;
+    char directory[1024], path[1200];
+    snprintf(directory, sizeof directory, "%s/../MOVIES", missions);
+    if (!file_find_nocase(directory, "T_TITL_E.VQA", path, sizeof path)) return;
+    VqaMovie movie;
+    EXPECT(vqa_open(path, &movie));
+    int frames = 0;
+    long samples = 0;
+    while (vqa_next_frame(&movie)) {
+        frames++;
+        samples += movie.audio_samples;
+    }
+    EXPECT(frames == movie.frame_count && samples == (long)frames * 1470);
+    vqa_close(&movie);
+}
+
 int main(void)
 {
+    test_real_film();
+    test_timing();
     test_lcw();
     test_movie();
     printf("vqa ok\n");

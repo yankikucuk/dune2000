@@ -116,7 +116,7 @@ static void run_commands(VqaMovie *movie, const uint8_t *commands, size_t size)
         case 0x8000: write_block(&cursor, value, 1, true); break;
         case 0xa000: if (i < size) write_block(&cursor, value, commands[i++], false); break;
         case 0xc000: if (i < size) write_block(&cursor, value, commands[i++], true); break;
-        default: return;    /* 0xe000 is not used */
+        default: break;     /* 0xe000: the word is consumed, the destination stays (no shipped film) */
         }
     }
 }
@@ -212,10 +212,18 @@ bool vqa_next_frame(VqaMovie *movie)
         const uint8_t *data = b + movie->offset + 8;
         if (movie->offset + 8 + length > movie->file.size) return false;
         movie->offset += 8 + length + (length & 1);
-        if (memcmp(tag, "SND2", 4) == 0) {
+        if (memcmp(tag, "SN2J", 4) == 0) {
+            /* Sn2jChunk 0x4a7dc0 -> SetImaState 0x4ac586: u16 index times 32, u32 predictor */
+            if (length >= 6) {
+                movie->ima.step_index = read_le16(data) >> 5;
+                if (movie->ima.step_index > 88) movie->ima.step_index = 88;
+                movie->ima.predictor = (int32_t)((uint32_t)data[2] | ((uint32_t)data[3] << 8) | ((uint32_t)data[4] << 16) |
+                                                 ((uint32_t)data[5] << 24));
+            }
+        } else if (memcmp(tag, "SND2", 4) == 0) {
             decode_sound(movie, data, length);
         } else if (memcmp(tag, "VQFL", 4) == 0) {
-            /* a codebook for the frames that follow */
+            /* the codebook of this frame (the VQFR follows in the same frame) */
             if (length >= 8) {
                 size_t inner = read_be32(data + 4);
                 if (inner + 8 <= length) {
@@ -236,6 +244,17 @@ bool vqa_next_frame(VqaMovie *movie)
         }
     }
     return false;
+}
+
+long vqa_frame_due(int frame, int fps)
+{
+    return fps > 0 ? (long)frame * 60 / fps : 0;
+}
+
+long vqa_sound_clock(long played_samples, int rate)
+{
+    if (played_samples < 0 || rate <= 0) return 0;
+    return played_samples * 60 / rate;
 }
 
 void vqa_close(VqaMovie *movie)

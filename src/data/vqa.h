@@ -1,12 +1,14 @@
-/* Westwood VQA movies as Dune 2000 ships them (spec 4.6): IFF "FORM"/"WVQA"
-   with a VQHD header, version 2 "hicolor" frames of 640 x 400 in 4 x 2 or
-   4 x 4 blocks of 15-bit colour, 15 frames per second, and 22,050 Hz mono
-   IMA ADPCM sound. Per frame: SN2J (ignored) + SND2 sound, then VQFR with
-   an optional full codebook (CBFZ) and the block commands (VPRZ, or VPTR
-   uncompressed). VQFL chunks carry a replacement codebook that takes
-   effect from the next frame. Compressed parts use LCW (Format80), with
-   relative copies when the first byte is 0. The block commands follow the
-   game's own unpacker (Unvqtblc.cpp 0x488c20). */
+/* Westwood VQA films as the retail movie code reads them (engine-spec-v2
+   13-movies/vqa-format.md): IFF "FORM" / "WVQA" with a VQHD header,
+   640 x 400 pictures in 4 x 4 or 4 x 2 blocks of 15-bit colour, 15 frames
+   per second, 22,050 Hz mono IMA ADPCM sound. Per frame: [VQFL] SN2J SND2
+   VQFR. SN2J sets the IMA index and predictor (SetImaState 0x4ac586), SND2
+   is decoded with DecodeIma (0x4ac5a0). A codebook (CBFZ) read in a VQFL
+   is the codebook of its own frame (LoadFrame 0x4a4e0f / 0x4a5049), as is
+   the CBFZ of the first VQFR. The pointer stream (VPRZ packed, VPTR plain)
+   is drawn by DrawBlocksRle4x4 0x4abca0 / DrawBlocksRle4x2 0x4ac1a0.
+   Packed parts use Decompress_4ac9d4 (LCW), with relative copies when the
+   first byte is 0. */
 #ifndef DUNE2000_DATA_VQA_H
 #define DUNE2000_DATA_VQA_H
 
@@ -27,7 +29,7 @@ typedef struct VqaMovie {
     int audio_rate;                /* 0 without sound */
     uint8_t *codebook;             /* block_width * block_height 15-bit pixels per entry */
     size_t codebook_size;
-    uint8_t *pending_codebook;     /* from VQFL, used from the next frame */
+    uint8_t *pending_codebook;     /* from the frame's VQFL, used by that frame's VQFR */
     size_t pending_size;
     uint8_t *scratch;              /* decompressed commands */
     size_t scratch_capacity;
@@ -46,5 +48,13 @@ bool vqa_open(const char *path, VqaMovie *out);
 /* Decode the next frame (and the sound in front of it); false at the end. */
 bool vqa_next_frame(VqaMovie *movie);
 void vqa_close(VqaMovie *movie);
+
+/* FrameTiming (0x4a82a0): the movie clock tick (1/60 s, GetClock 0x4aa360)
+   from which frame `frame` (0 first) may be shown: frame * 60 / fps. */
+long vqa_frame_due(int frame, int fps);
+
+/* SoundClock (0x401000): the film's sound played so far as movie clock
+   ticks, so the picture follows the sound. */
+long vqa_sound_clock(long played_samples, int rate);
 
 #endif
