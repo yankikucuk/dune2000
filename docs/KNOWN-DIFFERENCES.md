@@ -543,6 +543,15 @@ or a port-only behaviour; the owner decides whether it stays),
   `0x425621`); the button handlers accept events in the game whatever
   the gate says (`0x41f997`, `0x41f757`, `0x41fc3e`). The `GAMEMESSAGE` /
   `PAGE_INGAME` gate of `0x42471f` belongs to the network message pages.
+  Fixed 2026-11-13 (play-test: the pointer vanished on SAVE and LOAD
+  opened from the skirmish's in-game menu): a transition that cannot run
+  (in the game, in 8-bit colour) ended in the port without switching the
+  gate on again, where BeginPageTransition does it at once (`0x45a9a7`)
+  and StepPageTransition does it on every update with no transition
+  running (`0x45ac96`), GameLoop's included (`0x43105c`); and the port
+  hid the pointer above the game with the gate, where GameLoop always
+  draws it (`DrawPointer(gBackBuf, 1)`, `0x4312dc`) and only the menu
+  loop asks the gate (`0x42a62a`, `0x47addc`).
 - **no difference — keys during the reveal.** Only mouse events are
   gated by `0x459640`, but no key can close the globe mid-reveal: Escape
   is swallowed until the reveal has ended (`0x424c9c`), Globe.uil has no

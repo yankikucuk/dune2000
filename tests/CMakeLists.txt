@@ -98,6 +98,25 @@ foreach(opponents defaults 0 1 2 3)
   set_tests_properties(skirmish_start_${opponents} PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
 
+# The in-game menu walked with the mouse and the keys over a running
+# skirmish and the first campaign mission: every page (save, load, delete
+# and its confirmation, the controls, abort, restart, the briefing) must
+# come up with the pointer drawn and the menus' input back on. Skipped
+# (exit 77) without DUNE2000_DATA, the campaign also without
+# DUNE2000_MISSIONS.
+foreach(game skirmish campaign)
+  add_test(NAME ingame_menu_${game} COMMAND dune2000 --self-test-ingame-menu ${game})
+  set_tests_properties(ingame_menu_${game} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+
+# The pointer and the menus' input over every shipped page, in the menu
+# loop and above the game in both colour depths. Skipped (exit 77) when
+# DUNE2000_DATA is not set.
+add_executable(test_menu_pointer test_menu_pointer.c)
+target_link_libraries(test_menu_pointer PRIVATE dune2000_core)
+add_test(NAME menu_pointer COMMAND test_menu_pointer)
+set_tests_properties(menu_pointer PROPERTIES SKIP_RETURN_CODE 77)
+
 add_executable(test_render test_render.c)
 target_link_libraries(test_render PRIVATE dune2000_core)
 add_test(NAME render COMMAND test_render)

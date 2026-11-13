@@ -286,13 +286,28 @@ void menu_remember_screen(MenuSystem *menu, const Framebuffer *buffer);
    widget's commands run (CMovie 0x475c70 then the page's navigation). */
 void menu_movie_finished(MenuSystem *menu);
 
+/* StepPageTransition (0x45a9e0), the first thing UpdatePages does
+   (0x45a588): one step of a running page transition. Returns true while
+   the transition still owns the screen; otherwise the menus' input is
+   switched on (see menu.c). menu_update starts with it; the game loop
+   calls it on its frames without a page, as GameLoop runs UpdatePages
+   every frame (0x43105c). */
+bool menu_step_transition(MenuSystem *menu, unsigned now_ms);
+
 /* 0x459610: switch the menus' mouse input and cursor on or off. Switching
    it on refuses the next 10 checks still, so a click made while it was off
    does not land at once. */
 void menu_set_input_enabled(MenuSystem *menu, bool enabled);
 /* 0x459640: one check of the menus' input state, made by every mouse event
-   and once per frame for the cursor; it uses up one refused check. */
+   and once per menu-loop frame for the cursor; it uses up one refused check. */
 bool menu_input_allowed(MenuSystem *menu);
+/* Whether the pointer is drawn above the open pages this frame
+   (DrawPointer 0x40b2b0's second argument). GameLoop (`game_loop` true,
+   pages above a running mission) always passes 1 (0x4312dc) and never asks
+   0x459640; the menu loop passes the answer of one 0x459640 check
+   (MenuState 0x42a62a, DrawMenuFrame 0x47addc), which uses up a refused
+   check. */
+bool menu_pointer_shown(MenuSystem *menu, bool game_loop);
 
 /* CInterface::AddAnimations (0x420d40): an animation widget made by code on
    `page`, `image` being a strip of `width`-wide frames, stopped until its mode

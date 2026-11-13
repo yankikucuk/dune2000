@@ -1804,6 +1804,12 @@ bool menu_input_allowed(MenuSystem *menu)
     return menu->input_enabled;
 }
 
+bool menu_pointer_shown(MenuSystem *menu, bool game_loop)
+{
+    if (game_loop) return true;          /* 0x4312d5: DrawPointer(gBackBuf, 1) */
+    return menu_input_allowed(menu);     /* 0x42a62a / 0x47addc */
+}
+
 /* The mouse messages of a frame as the window procedure (0x49f930) hands
    them to the manager and the page on top: the move (0x45a000, no input
    check), the left press or, for the second click of a double click, the
@@ -1868,6 +1874,21 @@ static void page_ticks(MenuSystem *menu)
     }
 }
 
+bool menu_step_transition(MenuSystem *menu, unsigned now_ms)
+{
+    if (menu->transition.active) {
+        bool allowed = !menu->over_game && menu_get_int(menu, "gGameState") != GAME_STATE_MAIN_LOOP;
+        if (transition_step(&menu->transition, now_ms, allowed)) return true;
+    }
+    /* every way out of StepPageTransition but "still running" switches the
+       input on: the ends of the cross-fade and of the fades (0x45aa37,
+       0x45ac4a) and the path taken with no transition running, in 8-bit
+       colour or in the game (0x45ac96..0x45aca4), so each update without a
+       transition gives the input back whatever switched it off since */
+    menu_set_input_enabled(menu, true);
+    return false;
+}
+
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
 {
     menu->now_ms = now_ms;
@@ -1876,10 +1897,8 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     if (menu->transition.active) {
         menu->mouse_x = input->mouse_x;
         menu->mouse_y = input->mouse_y;
-        bool allowed = !menu->over_game && menu_get_int(menu, "gGameState") != GAME_STATE_MAIN_LOOP;
-        if (transition_step(&menu->transition, now_ms, allowed)) return;
-        menu_set_input_enabled(menu, true);    /* the transition ended (0x45a9e0) */
     }
+    if (menu_step_transition(menu, now_ms)) return;
     /* the update runs the queued navigation only for a page that allows it
        (0x45a805: +0x28); with no page the menu loop runs it on entry (0x42a625) */
     MenuPage *top = menu_top(menu);
@@ -2222,6 +2241,9 @@ static void capture_transition(MenuSystem *menu, Framebuffer *buffer)
     if (transition_capture(&menu->transition, menu->screen_before, buffer->rgb, allowed)) {
         memcpy(buffer->rgb, menu->transition.shown, sizeof buffer->rgb);
     }
+    /* 0x45a9a7..0x45a9b5: no transition in the game, in 8-bit colour or
+       without the screen images: the input comes back at once */
+    if (!menu->transition.active) menu_set_input_enabled(menu, true);
 }
 
 void menu_draw(MenuSystem *menu, Framebuffer *buffer)

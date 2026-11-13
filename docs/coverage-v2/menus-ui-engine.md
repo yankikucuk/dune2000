@@ -319,8 +319,8 @@ First pass:
 | 0x0045a520 | `OnChar_45a520` | ui-manager.md | menu.c menu_update | FIXED | repeats with the key |
 | 0x0045a540 | `OnKeyDown_45a540` | ui-manager.md | menu.c menu_update | FIXED | repeats with the key |
 | 0x0045a560 | `UpdatePages_45a560` | ui-manager.md | menu.c menu_update, page_ticks | DIFFERENT-kept | redraw model (KNOWN-DIFFERENCES); value bar auto-repeat, flash end, covered animations per frame |
-| 0x0045a8a0 | `BeginPageTransition_45a8a0` | ui-manager.md | menu.c capture_transition, menu_transition.c | EXACT |  |
-| 0x0045a9e0 | `StepPageTransition_45a9e0` | ui-manager.md | menu_transition.c | EXACT |  |
+| 0x0045a8a0 | `BeginPageTransition_45a8a0` | ui-manager.md | menu.c capture_transition, menu_transition.c | FIXED | 2026-11-13: no transition (game state 2, 8-bit, no images) switches the input on at once (0x45a9a7); the port left it off, hiding the pointer |
+| 0x0045a9e0 | `StepPageTransition_45a9e0` | ui-manager.md | menu_transition.c, menu.c menu_step_transition | FIXED | 2026-11-13: every update with no transition running switches the input on (0x45ac96), GameLoop's frames without a page too (0x43105c) |
 | 0x0045acc0 | `CrossFade16_45acc0` | ui-manager.md | menu_transition.c | EXACT | 5:5:5 only |
 | 0x0045af20 | `FadeOutStep16_45af20` | ui-manager.md | menu_transition.c | EXACT |  |
 | 0x0045b090 | `FadeInStep16_45b090` | ui-manager.md | menu_transition.c | EXACT |  |

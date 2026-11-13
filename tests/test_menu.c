@@ -813,6 +813,100 @@ static void test_animation_modes(MenuSystem *menu)
 }
 
 /* ProcessMenuCommand (0x45ba20), ClosePage (0x45b2a0), OpenPage (0x45b650). */
+/* One frame as the application runs it: the update with the pointer at
+   rest, the draw (where a transition starts, 0x45a8a0), the pointer check
+   of the loop the frame belongs to and the screen kept for the next
+   transition. Returns whether the pointer is drawn. */
+static bool application_frame(MenuSystem *menu, Framebuffer *buffer, unsigned *now, bool game_loop)
+{
+    InputState input;
+    frame(&input, 4, 4, false, false);
+    menu_update(menu, &input, *now += 16);
+    menu_draw(menu, buffer);
+    bool shown = menu_pointer_shown(menu, game_loop);
+    menu_remember_screen(menu, buffer);
+    return shown;
+}
+
+/* Frames until the pointer is drawn; the count, or -1 after 100 frames. */
+static int frames_until_pointer(MenuSystem *menu, Framebuffer *buffer, unsigned *now, bool game_loop)
+{
+    for (int frames = 1; frames <= 100; frames++) {
+        if (application_frame(menu, buffer, now, game_loop)) return frames;
+    }
+    return -1;
+}
+
+/* Every page change switches the menus' input off (0x41e582, 0x41f58c);
+   it must come back wherever the original gives it back, or the pointer
+   of the menu loop stays hidden. Page ONE enters with no transition (mode
+   3) and leaves with a fade (mode 1), as build_menus writes them. */
+static void test_input_after_page_changes(MenuSystem *menu)
+{
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    unsigned now = 50000;
+    menu_close_all(menu);
+    menu->pending = NAV_NONE;
+
+    /* the menu loop in 16-bit colour: the leaving fade runs, the input
+       comes back at its end and the pointer after the 10 refused checks */
+    menu->over_game = false;
+    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+    buffer->true_colour = true;
+    EXPECT(menu_open(menu, "ONE"));
+    EXPECT(menu_open(menu, "TWO"));
+    EXPECT(frames_until_pointer(menu, buffer, &now, false) > 10);
+    menu_navigate(menu, NAV_BACK, "", NULL, 0);
+    application_frame(menu, buffer, &now, false);
+    EXPECT(menu->transition.active && menu->transition.captured && !menu->input_enabled);
+    /* a page opened while the fade still runs arms a new transition; the
+       input still comes back once it is over */
+    application_frame(menu, buffer, &now, false);
+    EXPECT(menu->transition.active);
+    EXPECT(menu_open(menu, "TWO"));
+    int frames = frames_until_pointer(menu, buffer, &now, false);
+    EXPECT(frames > 10 && menu->input_enabled && !menu->transition.active);
+
+    /* 8-bit colour: BeginPageTransition starts none and switches the input
+       on at once (0x45a9a7); the pointer follows the 10 refused checks */
+    buffer->true_colour = false;
+    menu_navigate(menu, NAV_BACK, "", NULL, 0);
+    EXPECT(frames_until_pointer(menu, buffer, &now, false) == 11);
+
+    /* above the game (gGameState 2), a page opened from the in-game menu
+       (as SAVE is): no transition, the input back on the frame of the
+       change, and GameLoop draws the pointer whatever the flag (0x4312dc)
+       without using up the refused checks */
+    menu_close_all(menu);
+    menu->over_game = true;
+    menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
+    EXPECT(menu_open(menu, "INGAME"));
+    for (int i = 0; i < 3; i++) EXPECT(application_frame(menu, buffer, &now, true));
+    menu_navigate(menu, NAV_JUMP, "TWO", NULL, 0);
+    EXPECT(application_frame(menu, buffer, &now, true));
+    EXPECT(strcmp(menu_top(menu)->name, "TWO") == 0 && menu->input_enabled && !menu->transition.active);
+    EXPECT(menu->input_countdown == 10);
+    EXPECT(application_frame(menu, buffer, &now, true) && menu->input_countdown == 10);
+    buffer->true_colour = true;    /* 16-bit play: the same */
+    menu_navigate(menu, NAV_BACK, "", NULL, 0);
+    EXPECT(application_frame(menu, buffer, &now, true) && menu->input_enabled && !menu->transition.active);
+
+    /* StepPageTransition with nothing running switches the input on
+       (0x45ac96): whatever switched it off without a transition is undone
+       by the next update, unless a Draw switches it off again (credits) */
+    menu_set_input_enabled(menu, false);
+    EXPECT(!menu_step_transition(menu, now));
+    EXPECT(menu->input_enabled && menu->input_countdown == 10);
+
+    menu_close_all(menu);
+    menu->over_game = false;
+    menu->pending = NAV_NONE;
+    menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
+    MenuRequest requests[MENU_REQUESTS];
+    menu_take_requests(menu, requests, MENU_REQUESTS);
+    free(buffer);
+}
+
 static void test_navigation_rules(MenuSystem *menu)
 {
     InputState input;
@@ -1197,6 +1291,7 @@ int main(void)
     test_navigation_rules(menu);
     test_save_pages(menu);
     test_animation_modes(menu);
+    test_input_after_page_changes(menu);
     menu_free(menu);
     free(menu);
 

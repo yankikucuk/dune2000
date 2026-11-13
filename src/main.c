@@ -88,6 +88,7 @@ typedef struct Options {
     int depth;                        /* --depth 8 | 16: the starting colour depth (gGameBitsPerPixel), 16 by default */
     bool self_test;
     const char *skirmish_test;        /* --self-test-skirmish: "defaults" or the computer opponents 0..5 */
+    const char *ingame_menu_test;     /* --self-test-ingame-menu: "skirmish" or "campaign" */
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
 } Options;
 
@@ -102,6 +103,7 @@ static void print_usage(void)
             "                [--dump-campaign A|H|O,N] [--dump-ms 2000]] [--depth 8|16]\n"
             "                (--dump-page with a map or mission: that page above the game, e.g. INGAME)\n"
             "                [--self-test-skirmish defaults|0..5]   (start a skirmish from its page, headless)\n"
+            "                [--self-test-ingame-menu skirmish|campaign]   (walk the in-game menu pages, headless)\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
 
@@ -184,6 +186,11 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->skirmish_test = argv[++i];
             if (strcmp(options->skirmish_test, "defaults") != 0 &&
                 (strlen(options->skirmish_test) != 1 || options->skirmish_test[0] < '0' || options->skirmish_test[0] > '5')) {
+                return false;
+            }
+        } else if (strcmp(argv[i], "--self-test-ingame-menu") == 0 && has_value) {
+            options->ingame_menu_test = argv[++i];
+            if (strcmp(options->ingame_menu_test, "skirmish") != 0 && strcmp(options->ingame_menu_test, "campaign") != 0) {
                 return false;
             }
         } else {
@@ -1225,14 +1232,16 @@ static bool speech_playing(const Audio *audio)
     return audio_speech_pending(audio);
 }
 
-/* The cursor of the menu loop (0x42a62a -> 0x40b2b0): the one the page asks
-   for (0x7941d0, the globe's attack cursor over an offered region), shown
-   only while the menus take input (0x459640). Returns whether it is shown;
+/* The pointer above the open pages: the one the page asks for (0x7941d0,
+   the globe's attack cursor over an offered region). The menu loop shows
+   it only while the menus take input (0x42a62a, 0x47addc -> 0x459640);
+   GameLoop, which runs while a world is up and draws the pages above it,
+   always shows it (0x4312dc). Returns whether it is shown;
    hud_draw_pointer counts the call either way (0x40b388). */
 static bool step_menu_cursor(Session *session)
 {
     MenuSystem *menu = &session->menu;
-    bool shown = menu_input_allowed(menu);
+    bool shown = menu_pointer_shown(menu, session->in_game);
     session->interface.cursor_id = menu->cursor_id;
     return shown;
 }
@@ -1504,6 +1513,9 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
         session->interface.hover_y = input->mouse_y;
         tooltip_hide(&session->tooltip);
     } else if (session->in_game) {
+        /* GameLoop updates the pages on every frame, none open or not
+           (0x43105c): the transition step gives the menus' input back */
+        menu_step_transition(menu, now);
         interface_update(&session->interface, &session->world, input, session->hud.ui);
         const TooltipSources sources = {session->hud.ui, &session->attributes, &session->data.text, &session->font,
                                         session->data.font_map};
@@ -1587,6 +1599,33 @@ static void count_game_frame(Session *session)
     game_clock_frame_drawn(&session->clock);
 }
 
+/* Draw one frame of the loop into `buffer`: the world (or black) in the
+   game's or the menus' colours, the pages above it and the pointer, then
+   the screen shake. Returns the palette the frame is shown with; when
+   `pointer_shown` is not NULL it receives whether the pointer was drawn.
+   The window loop and the headless self-tests share it, so the tests walk
+   the same draw path (the page transitions start in menu_draw). */
+static const Palette *compose_frame(Framebuffer *buffer, Session *session, bool menus_open, bool *pointer_shown)
+{
+    MenuSystem *menu = &session->menu;
+    /* the game palette while a world is shown, the menus colour table otherwise */
+    bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
+    const Palette *shown = game_shown ? &session->game_palette : &menu->palette;
+    begin_frame(buffer, session, shown, game_shown);
+    bool pointer = session->in_game && !menus_open;
+    if (session->in_game) draw_frame(buffer, session, !menus_open);
+    else framebuffer_clear(buffer, 0);
+    if (menus_open) {
+        menu_draw(menu, buffer);
+        pointer = step_menu_cursor(session);
+        hud_draw_pointer(buffer, &session->pointer, session->interface.cursor_id, session->interface.hover_x,
+                         session->interface.hover_y, &session->data, &session->hud, pointer);
+    }
+    if (session->in_game) framebuffer_shift_rows(buffer, session->world.shake_offset);
+    if (pointer_shown != NULL) *pointer_shown = pointer;
+    return shown;
+}
+
 static int run_game(Session *session)
 {
     Platform *platform = platform_create("Dune 2000", 2);
@@ -1632,25 +1671,12 @@ static int run_game(Session *session)
             platform_clear_input(&input);
             session->clear_input = false;
         }
-        /* the game palette while a world is shown, the menus colour table otherwise */
-        bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
-        const Palette *shown = game_shown ? &session->game_palette : &menu->palette;
-        begin_frame(buffer, session, shown, game_shown);
+        const Palette *shown = compose_frame(buffer, session, menus_open, NULL);
         if (session->in_game) {
-            draw_frame(buffer, session, !menus_open);
             play_interface_speech(session);
             audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y,
                          VIEW_WIDTH, VIEW_HEIGHT);
-        } else {
-            framebuffer_clear(buffer, 0);
         }
-        if (menus_open) {
-            menu_draw(menu, buffer);
-            bool shown = step_menu_cursor(session);
-            hud_draw_pointer(buffer, &session->pointer, session->interface.cursor_id, session->interface.hover_x,
-                             session->interface.hover_y, &session->data, &session->hud, shown);
-        }
-        if (session->in_game) framebuffer_shift_rows(buffer, session->world.shake_offset);
         if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
         else platform_present(platform, buffer, shown);
         menu_remember_screen(menu, buffer);
@@ -1674,95 +1700,155 @@ static int run_game(Session *session)
     return 0;
 }
 
-/* ---- the headless skirmish start (--self-test-skirmish) ---- */
+/* ---- the headless loop (--self-test-skirmish, --self-test-ingame-menu) ---- */
 
 #define SKIRMISH_TEST_FRAMES 1800    /* half a minute of frames after the start */
+/* Idle frames before each check or click: longer than a fade (two halves
+   of 10 steps, one per 12 ms or more) plus the 10 checks 0x459610 refuses
+   after the input comes back. */
+#define SETTLE_FRAMES 40
+#define SELF_TEST_SAVE_DIRECTORY "SelfTestSave"    /* the in-game menu walk saves here, never in GameSave */
 
-/* One frame of the loop without a window: the logic of step_frame, the
-   menus' per-frame input check (the cursor's, 0x40b2b0) and the clock's
-   second. Returns false when the loop would end. */
-static bool headless_frame(Session *session, const InputState *input, unsigned *now, int *frame_count)
+/* The window loop without a window: the same step_frame and compose_frame
+   as run_game, drawn into an off-screen buffer that is "shown" by keeping
+   it for the next page transition. `input` holds this frame's events; the
+   one-frame latches clear after each frame, the pointer stays put. */
+typedef struct HeadlessLoop {
+    Session *session;
+    Framebuffer *buffer;
+    InputState input;
+    unsigned now;
+    int frame_count;
+    bool pointer_shown;    /* the last frame drew the pointer */
+} HeadlessLoop;
+
+/* One frame. Returns false when the loop would end. */
+static bool headless_frame(HeadlessLoop *loop)
 {
+    Session *session = loop->session;
     bool quit = false;
-    *now += FRAME_MILLISECONDS;
-    if (step_frame(session, input, *now, &quit)) {
-        step_menu_cursor(session);
-        hud_draw_pointer(NULL, &session->pointer, session->interface.cursor_id, 0, 0, &session->data, &session->hud, false);
+    loop->now += FRAME_MILLISECONDS;
+    bool menus_open = step_frame(session, &loop->input, loop->now, &quit);
+    if (session->clear_input) {
+        platform_clear_input(&loop->input);
+        session->clear_input = false;
     }
+    compose_frame(loop->buffer, session, menus_open, &loop->pointer_shown);
+    menu_remember_screen(&session->menu, loop->buffer);
     count_game_frame(session);
-    if (++*frame_count % 60 == 0) game_clock_second_elapsed(&session->clock);
+    if (++loop->frame_count % 60 == 0) game_clock_second_elapsed(&session->clock);
+    int x = loop->input.mouse_x, y = loop->input.mouse_y;
+    memset(&loop->input, 0, sizeof loop->input);
+    loop->input.mouse_x = x;
+    loop->input.mouse_y = y;
     return !quit;
 }
 
-/* Idle frames with the pointer at (x, y), then a press and a release there. */
-static bool headless_click(Session *session, int x, int y, unsigned *now, int *frame_count)
+static bool headless_idle(HeadlessLoop *loop, int frames)
 {
-    InputState input;
-    memset(&input, 0, sizeof input);
-    input.mouse_x = x;
-    input.mouse_y = y;
-    for (int i = 0; i < 30; i++) {
-        if (!headless_frame(session, &input, now, frame_count)) return false;
+    for (int i = 0; i < frames; i++) {
+        if (!headless_frame(loop)) return false;
     }
-    input.left_pressed = true;
-    if (!headless_frame(session, &input, now, frame_count)) return false;
-    input.left_pressed = false;
-    input.left_released = true;
-    if (!headless_frame(session, &input, now, frame_count)) return false;
-    input.left_released = false;
-    return headless_frame(session, &input, now, frame_count);
+    return true;
 }
 
-/* Click the centre of a button of the top page; false when the page has
-   no such button or the loop ends. */
-static bool headless_click_button(Session *session, const char *name, unsigned *now, int *frame_count)
+/* Idle frames with the pointer at (x, y), then a press and a release there. */
+static bool headless_click(HeadlessLoop *loop, int x, int y)
 {
-    MenuPage *page = menu_top(&session->menu);
-    MenuWidget *button = page != NULL ? menu_find_widget_of_type(page, name, WIDGET_BUTTON) : NULL;
-    if (button == NULL) return false;
-    return headless_click(session, button->x + button->width / 2, button->y + button->height / 2, now, frame_count);
+    loop->input.mouse_x = x;
+    loop->input.mouse_y = y;
+    if (!headless_idle(loop, SETTLE_FRAMES)) return false;
+    loop->input.left_pressed = loop->input.left_held = true;
+    loop->input.left_press_x = x;
+    loop->input.left_press_y = y;
+    if (!headless_frame(loop)) return false;
+    loop->input.left_released = true;
+    loop->input.left_release_x = x;
+    loop->input.left_release_y = y;
+    if (!headless_frame(loop)) return false;
+    return headless_frame(loop);
+}
+
+/* Click the centre of a widget of the top page; false when the page has
+   no such widget or the loop ends. */
+static bool headless_click_widget(HeadlessLoop *loop, const char *name, MenuWidgetType type)
+{
+    MenuPage *page = menu_top(&loop->session->menu);
+    MenuWidget *widget = page != NULL ? menu_find_widget_of_type(page, name, type) : NULL;
+    if (widget == NULL) return false;
+    return headless_click(loop, widget->x + widget->width / 2, widget->y + widget->height / 2);
+}
+
+static bool headless_click_button(HeadlessLoop *loop, const char *name)
+{
+    return headless_click_widget(loop, name, WIDGET_BUTTON);
+}
+
+/* Click the first row of a list box of the top page. */
+static bool headless_click_first_row(HeadlessLoop *loop, const char *name)
+{
+    MenuPage *page = menu_top(&loop->session->menu);
+    MenuWidget *list = page != NULL ? menu_find_widget_of_type(page, name, WIDGET_LISTBOX) : NULL;
+    if (list == NULL) return false;
+    return headless_click(loop, list->x + 20, list->y + 3);
+}
+
+/* A key going down for one frame, then one more frame. */
+static bool headless_key(HeadlessLoop *loop, int key)
+{
+    if (!headless_idle(loop, SETTLE_FRAMES)) return false;
+    loop->input.pressed[key] = loop->input.held[key] = true;
+    if (!headless_frame(loop)) return false;
+    return headless_frame(loop);
+}
+
+/* Characters typed in one frame (the focused edit box takes them). */
+static bool headless_type(HeadlessLoop *loop, const char *text)
+{
+    text_copy(loop->input.text, sizeof loop->input.text, text);
+    return headless_frame(loop);
 }
 
 /* The skirmish as a player starts it: the main menu's "Multiplayer Game",
-   "Practice" on MULTIPLAYERTYPE, the SKIRMISH page with
-   the values of a new dune2000.cfg (or the opponents given on top), the
-   first map of the list, Start, then the loop's own frames: LOADING, the
-   deferred start and SKIRMISH_TEST_FRAMES frames of play. Passes when the
-   world is still running with the computer sides the page asked for,
-   nothing has decided the game and the player carries the new file's name. */
-static int run_skirmish_test(Session *session)
+   "Practice" on MULTIPLAYERTYPE, the SKIRMISH page, the first map of the
+   list and Start. `name_shown` receives the name edit box's text. False
+   when a page or widget is missing. */
+static bool headless_start_skirmish(HeadlessLoop *loop, char *name_shown, size_t name_size)
+{
+    MenuSystem *menu = &loop->session->menu;
+    menu_open(menu, "MAINMENU");
+    /* StartGame (0x461fc0) starts only a skirmish: the Practice button of
+       MULTIPLAYERTYPE sets gNetNetworkType 0 and GameTypeSkirmish */
+    if (!headless_click_button(loop, "startMultiplayer")) return false;
+    if (menu_top(menu) == NULL || strcmp(menu_top(menu)->name, "MULTIPLAYERTYPE") != 0) return false;
+    if (!headless_click_button(loop, "skirmish")) return false;
+    if (menu_top(menu) == NULL || strcmp(menu_top(menu)->name, "SKIRMISH") != 0) return false;
+    MenuPage *page = menu_top(menu);
+    MenuWidget *name_box = menu_find_widget(page, "nameEdit");
+    if (name_box == NULL || menu_find_widget(page, "start") == NULL) return false;
+    if (!headless_click_first_row(loop, "mapList")) return false;
+    const char *map = menu_get_string(menu, "gNetMap");
+    printf("skirmish page: name \"%s\", map %s, %d computer opponents\n", name_box->text, map != NULL ? map : "(none)",
+           menu_get_int(menu, "gNetAIPlayers"));
+    /* the page and its widgets are freed once the game starts, so the edit
+       box's text is kept for the caller */
+    text_copy(name_shown, name_size, name_box->text);
+    return headless_click_button(loop, "start");
+}
+
+/* The skirmish start test: the start above, then SKIRMISH_TEST_FRAMES
+   frames of play. Passes when the world is still running with the
+   computer sides the page asked for, nothing has decided the game and the
+   player carries the new file's name. */
+static int run_skirmish_test(Session *session, HeadlessLoop *loop)
 {
     MenuSystem *menu = &session->menu;
     const char *wanted = session->options->skirmish_test;
     if (strcmp(wanted, "defaults") != 0) menu_set_int(menu, "gNetAIPlayers", wanted[0] - '0');
-    menu_open(menu, "MAINMENU");
-    unsigned now = 0;
-    int frame_count = 0;
-    /* StartGame (0x461fc0) starts only a skirmish: the Practice button of
-       MULTIPLAYERTYPE sets gNetNetworkType 0 and GameTypeSkirmish */
-    if (!headless_click_button(session, "startMultiplayer", &now, &frame_count)) return 1;
-    if (menu_top(menu) == NULL || strcmp(menu_top(menu)->name, "MULTIPLAYERTYPE") != 0) return 1;
-    if (!headless_click_button(session, "skirmish", &now, &frame_count)) return 1;
-    if (menu_top(menu) == NULL || strcmp(menu_top(menu)->name, "SKIRMISH") != 0) return 1;
-    MenuPage *page = menu_top(menu);
-    MenuWidget *map_list = menu_find_widget(page, "mapList");
-    MenuWidget *start = menu_find_widget(page, "start");
-    MenuWidget *name_box = menu_find_widget(page, "nameEdit");
-    if (map_list == NULL || start == NULL || name_box == NULL) return 1;
-    if (!headless_click(session, map_list->x + 20, map_list->y + 3, &now, &frame_count)) return 1;
-    const char *map = menu_get_string(menu, "gNetMap");
+    char name_shown[MENU_STRING_LENGTH];
+    if (!headless_start_skirmish(loop, name_shown, sizeof name_shown)) return 1;
     int opponents = menu_get_int(menu, "gNetAIPlayers");
-    printf("skirmish page: name \"%s\", map %s, %d computer opponents\n", name_box->text, map != NULL ? map : "(none)", opponents);
-    /* the page and its widgets are freed once the game starts, so the edit
-       box's text is kept here for the check at the end */
-    char name_shown[sizeof name_box->text];
-    text_copy(name_shown, sizeof name_shown, name_box->text);
-    if (!headless_click(session, start->x + start->width / 2, start->y + start->height / 2, &now, &frame_count)) return 1;
-    InputState idle;
-    memset(&idle, 0, sizeof idle);
-    for (int i = 0; i < SKIRMISH_TEST_FRAMES; i++) {
-        if (!headless_frame(session, &idle, &now, &frame_count)) break;
-    }
+    if (!headless_idle(loop, SKIRMISH_TEST_FRAMES)) return 1;
     const World *world = &session->world;
     int computer_sides = 0;
     for (int s = 0; s < SIDE_COUNT; s++) computer_sides += world->opponents[s].active ? 1 : 0;
@@ -1777,6 +1863,160 @@ static int run_skirmish_test(Session *session)
     return running && named && opponents >= 1 && computer_sides == expected && world->ticks > 0 ? 0 : 1;
 }
 
+/* ---- the in-game menu walk (--self-test-ingame-menu skirmish|campaign) ---- */
+
+/* After the settle frames: the top page is `page` (NULL: none, the game
+   runs), the pointer was drawn on the last frame and, with a page open,
+   the menus' input flag 0x4e1c60 is on again. Prints one line per step. */
+static bool walk_expect(HeadlessLoop *loop, const char *step, const char *page)
+{
+    if (!headless_idle(loop, SETTLE_FRAMES)) return false;
+    MenuSystem *menu = &loop->session->menu;
+    MenuPage *top = menu_top(menu);
+    bool page_ok = page == NULL ? top == NULL : top != NULL && strcmp(top->name, page) == 0;
+    bool input_ok = top == NULL || menu->input_enabled;
+    bool ok = page_ok && loop->pointer_shown && input_ok;
+    printf("%-44s top %-16s pointer %-6s input %-3s %s\n", step, top != NULL ? top->name : "(game)",
+           loop->pointer_shown ? "shown" : "HIDDEN", menu->input_enabled ? "on" : "OFF", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+/* The Options button of the sidebar (0x42c384): the first screen point
+   its hit test takes. */
+static bool find_options_button(const Session *session, int *x, int *y)
+{
+    for (int py = 0; py < SCREEN_HEIGHT; py++) {
+        for (int px = 0; px < SCREEN_WIDTH; px++) {
+            if (interface_button_hit(&session->interface, session->hud.ui, UI_BUTTON_OPTIONS, px, py)) {
+                *x = px + 2;
+                *y = py + 2;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* Every page the in-game menu reaches, as a player walks it with the
+   mouse and the keys: each page must come up with the pointer drawn and
+   take the next click. The game type decides the menu page (INGAME or
+   INGAME_SKIRMISH, 0x4315e1) and the controls page (OPTIONS or
+   MP_OPTIONS); the campaign adds the briefing (RECAP). */
+static bool walk_ingame_menu(HeadlessLoop *loop, bool campaign)
+{
+    const char *menu_page = campaign ? "INGAME" : "INGAME_SKIRMISH";
+    const char *controls = campaign ? "OPTIONS" : "MP_OPTIONS";
+    bool ok = walk_expect(loop, "playing", NULL);
+    ok = headless_key(loop, KEY_ESCAPE) && walk_expect(loop, "Escape opens the in-game menu", menu_page) && ok;
+    /* save: a new description on the empty slot saves and goes back */
+    ok = headless_click_button(loop, "saveMission") && walk_expect(loop, "Save Game", "SAVE") && ok;
+    ok = headless_click_widget(loop, "saveEdit", WIDGET_EDITBOX) && headless_type(loop, "selftest") && ok;
+    ok = headless_click_button(loop, "saveGame") && walk_expect(loop, "save, back to the menu", menu_page) && ok;
+    ok = headless_click_button(loop, "saveMission") && walk_expect(loop, "Save Game again", "SAVE") && ok;
+    ok = headless_click_button(loop, "cancel") && walk_expect(loop, "Save Game cancelled", menu_page) && ok;
+    /* load: cancel, then load the save made above */
+    ok = headless_click_button(loop, "loadMission") && walk_expect(loop, "Load Game", "LOAD") && ok;
+    ok = headless_click_button(loop, "cancel") && walk_expect(loop, "Load Game cancelled", menu_page) && ok;
+    ok = headless_click_button(loop, "loadMission") && walk_expect(loop, "Load Game again", "LOAD") && ok;
+    ok = headless_click_first_row(loop, "loadListBox") && headless_click_button(loop, "loadGame") && ok;
+    ok = walk_expect(loop, "loaded, the game runs", NULL) && ok;
+    /* the Options button of the sidebar, then a click beside the page closes it (0x45a370) */
+    int options_x = 0, options_y = 0;
+    ok = find_options_button(loop->session, &options_x, &options_y) && ok;
+    ok = headless_click(loop, options_x, options_y) && walk_expect(loop, "Options button", menu_page) && ok;
+    ok = headless_click(loop, 20, 380) && walk_expect(loop, "click beside the menu closes it", NULL) && ok;
+    /* delete: the confirmation, refused, then accepted */
+    ok = headless_key(loop, KEY_ESCAPE) && walk_expect(loop, "Escape again", menu_page) && ok;
+    ok = headless_click_button(loop, "deleteMission") && walk_expect(loop, "Delete Game", "DELETEGAME") && ok;
+    ok = headless_click_first_row(loop, "deleteListBox") && headless_click_button(loop, "deleteGame") && ok;
+    ok = walk_expect(loop, "delete asks", "CONFIRM_DELETE") && ok;
+    ok = headless_click_button(loop, "no") && walk_expect(loop, "delete refused", "DELETEGAME") && ok;
+    ok = headless_click_first_row(loop, "deleteListBox") && headless_click_button(loop, "deleteGame") && ok;
+    ok = walk_expect(loop, "delete asks again", "CONFIRM_DELETE") && ok;
+    ok = headless_click_button(loop, "yesDelete") && walk_expect(loop, "deleted", "DELETEGAME") && ok;
+    ok = headless_click_button(loop, "cancel") && walk_expect(loop, "Delete Game closed", menu_page) && ok;
+    /* the game controls */
+    ok = headless_click_button(loop, "gameControls") && walk_expect(loop, "Game Controls", controls) && ok;
+    ok = headless_click_button(loop, "done") && walk_expect(loop, "Game Controls done", menu_page) && ok;
+    if (campaign) {
+        ok = headless_click_button(loop, "briefing") && walk_expect(loop, "Briefing", menu_top(&loop->session->menu)->name) && ok;
+        ok = headless_click_button(loop, "cancel") && walk_expect(loop, "Briefing closed", menu_page) && ok;
+    }
+    /* abort: refused, the restart question refused */
+    ok = headless_click_button(loop, "abort") && walk_expect(loop, "Abort", "CONFIRMABORT") && ok;
+    ok = headless_click_button(loop, "no") && walk_expect(loop, "Abort refused", menu_page) && ok;
+    ok = headless_click_button(loop, "abort") && walk_expect(loop, "Abort again", "CONFIRMABORT") && ok;
+    ok = headless_click_button(loop, "restart") && walk_expect(loop, "Restart", "REALLY_RESTART") && ok;
+    ok = headless_click_button(loop, "cancel") && walk_expect(loop, "Restart refused", "CONFIRMABORT") && ok;
+    ok = headless_click_button(loop, "no") && walk_expect(loop, "Abort refused again", menu_page) && ok;
+    /* resume, then Escape on the menu (its BackMenu button) */
+    ok = headless_click_button(loop, "resume") && walk_expect(loop, "Resume", NULL) && ok;
+    ok = headless_key(loop, KEY_ESCAPE) && walk_expect(loop, "Escape opens it", menu_page) && ok;
+    ok = headless_key(loop, KEY_ESCAPE) && walk_expect(loop, "Escape closes it", NULL) && ok;
+    /* abort for real: the menu loop takes over */
+    ok = headless_key(loop, KEY_ESCAPE) && walk_expect(loop, "Escape before the abort", menu_page) && ok;
+    ok = headless_click_button(loop, "abort") && walk_expect(loop, "Abort for the last time", "CONFIRMABORT") && ok;
+    ok = headless_click_button(loop, "yesAbort") && headless_idle(loop, SETTLE_FRAMES) && ok;
+    MenuPage *after = menu_top(&loop->session->menu);
+    ok = !loop->session->in_game && after != NULL && walk_expect(loop, "aborted, the menus", after->name) && ok;
+    return ok;
+}
+
+/* The campaign's first Atreides mission, started the way the menus start
+   it (a START_MISSION request behind the LOADING page). */
+static bool headless_start_campaign(HeadlessLoop *loop)
+{
+    MenuSystem *menu = &loop->session->menu;
+    menu_set_int(menu, "gGameType", GAME_TYPE_CAMPAIGN);
+    menu_set_int(menu, "gSideId", 0);
+    menu_set_int(menu, "gMissionNumber", 1);
+    menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
+    menu_open(menu, "MAINMENU");
+    menu_request(menu, MENU_REQUEST_START_MISSION, "A1V1", 0);
+    return headless_idle(loop, SETTLE_FRAMES) && loop->session->in_game;
+}
+
+/* --self-test-ingame-menu: start a skirmish (or the campaign with the
+   MISSIONS directory) and walk the in-game menu. Saves go to
+   SELF_TEST_SAVE_DIRECTORY, emptied first. */
+static int run_ingame_menu_test(Session *session, HeadlessLoop *loop)
+{
+    bool campaign = strcmp(session->options->ingame_menu_test, "campaign") == 0;
+    if (campaign && session->options->missions_directory == NULL) {
+        fprintf(stderr, "no MISSIONS directory (DUNE2000_MISSIONS), skipping\n");
+        return 77;
+    }
+    text_copy(session->save_directory, sizeof session->save_directory, SELF_TEST_SAVE_DIRECTORY);
+    text_copy(session->menu.save_directory, sizeof session->menu.save_directory, SELF_TEST_SAVE_DIRECTORY);
+    for (int slot = 0; slot < 100; slot++) {
+        static const char PREFIXES[2] = {'P', 'S'};    /* skirmish and campaign saves (slot_path) */
+        for (int kind = 0; kind < 2; kind++) {
+            char path[1100];
+            snprintf(path, sizeof path, "%s/%c%d.SAV", session->save_directory, PREFIXES[kind], slot);
+            remove(path);
+        }
+    }
+    char name_shown[MENU_STRING_LENGTH];
+    bool started = campaign ? headless_start_campaign(loop) : headless_start_skirmish(loop, name_shown, sizeof name_shown);
+    if (!started || !headless_idle(loop, 120)) return 1;
+    bool ok = walk_ingame_menu(loop, campaign);
+    printf("in-game menu walk (%s): %s\n", campaign ? "campaign" : "skirmish", ok ? "passed" : "FAILED");
+    return ok ? 0 : 1;
+}
+
+/* Run one of the headless self-tests with its loop. */
+static int run_headless_test(Session *session)
+{
+    HeadlessLoop loop;
+    memset(&loop, 0, sizeof loop);
+    loop.session = session;
+    loop.buffer = calloc(1, sizeof *loop.buffer);
+    if (loop.buffer == NULL) return 1;
+    int result = session->options->skirmish_test != NULL ? run_skirmish_test(session, &loop) : run_ingame_menu_test(session, &loop);
+    free(loop.buffer);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     Options options;
@@ -1786,7 +2026,8 @@ int main(int argc, char **argv)
     }
     /* the headless skirmish test reads real data only when it is named (ctest skips it otherwise) */
     const char *data_variable = getenv("DUNE2000_DATA");
-    if (options.skirmish_test != NULL && options.data_directory == NULL && (data_variable == NULL || data_variable[0] == 0)) {
+    bool headless_test = options.skirmish_test != NULL || options.ingame_menu_test != NULL;
+    if (headless_test && options.data_directory == NULL && (data_variable == NULL || data_variable[0] == 0)) {
         fprintf(stderr, "DUNE2000_DATA not set, skipping\n");
         return 77;
     }
@@ -1817,8 +2058,8 @@ int main(int argc, char **argv)
         result = run_dump(session, options.dump_path);
     } else if (options.self_test) {
         result = run_self_test(session);
-    } else if (options.skirmish_test != NULL) {
-        result = run_skirmish_test(session);
+    } else if (options.skirmish_test != NULL || options.ingame_menu_test != NULL) {
+        result = run_headless_test(session);
     } else {
         result = run_game(session);
     }
