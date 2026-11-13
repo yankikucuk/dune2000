@@ -1821,9 +1821,9 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     update_radar_fade(interface, world);
     update_tabs(interface, world);
     drain_announcements(interface, world);
-    if ((interface->frame % 3) == 0) interface->cursor_frame = (interface->cursor_frame + 1) & 7;
     interface->hover_x = input->mouse_x;
     interface->hover_y = input->mouse_y;
+    interface->left_held = input->left_held;
     if (!game_loop_keys(interface, world, input)) {
         Pass pass = {interface, world, input, ui, &world->sides[interface->local_side], interface->local_side, 0, 0, 0, 0};
         radar_geometry(&pass);

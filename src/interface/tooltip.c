@@ -17,9 +17,6 @@
 #define BUTTON_TOOLTIP_Y 160                                     /* the row of the button tooltips */
 #define MAP_TOOLTIP_OFFSET 14                                    /* below and right of the pointer */
 
-/* The whole screen: the tooltip may cover the view and the sidebar. */
-static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
-
 /* Text colours (0x51006c, 0x510138), 8 bits per channel. */
 enum { TEXT_RED = 230, TEXT_GREEN = 230, TEXT_BLUE = 30, TERRAIN_GREY = 150 };
 
@@ -296,35 +293,53 @@ void tooltip_update(Tooltip *tooltip, const Interface *interface, const World *w
 
 /* ---- drawing ---- */
 
-/* 0x415780: a filled rectangle with a one-pixel frame. */
-static void draw_box(Framebuffer *buffer, const TooltipBox *box, uint8_t fill, uint8_t frame)
+/* FillRect (0x415310) and the lines of DrawBevelBox (0x415780) in a pen:
+   right and bottom exclusive. */
+static void fill_pen(Framebuffer *buffer, int left, int top, int width, int height, HudPen pen)
 {
-    int width = box->right - box->left, height = box->bottom - box->top;
-    framebuffer_fill(buffer, &SCREEN_CLIP, box->left, box->top, width, height, fill);
-    framebuffer_vline(buffer, &SCREEN_CLIP, box->left, box->top, height, frame);
-    framebuffer_hline(buffer, &SCREEN_CLIP, box->left, box->bottom - 1, width, frame);
-    framebuffer_vline(buffer, &SCREEN_CLIP, box->right - 1, box->top, height, frame);
-    framebuffer_hline(buffer, &SCREEN_CLIP, box->left, box->top, width, frame);
+    for (int y = top; y < top + height; y++) {
+        for (int x = left; x < left + width; x++) {
+            if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) continue;
+            if (buffer->true_colour) buffer->rgb[y * SCREEN_WIDTH + x] = pen.pixel;
+            else buffer->pixels[y * SCREEN_WIDTH + x] = pen.index;
+        }
+    }
 }
 
+/* DrawBevelBox (0x415780): the fill, then left (light), bottom (dark),
+   right (dark) and top (light); the tool tip passes its colour as both. */
+static void draw_box(Framebuffer *buffer, const TooltipBox *box, HudPen fill, HudPen frame)
+{
+    int width = box->right - box->left, height = box->bottom - box->top;
+    fill_pen(buffer, box->left, box->top, width, height, fill);
+    fill_pen(buffer, box->left, box->top, 1, height, frame);
+    fill_pen(buffer, box->left, box->bottom - 1, width, 1, frame);
+    fill_pen(buffer, box->right - 1, box->top, 1, height, frame);
+    fill_pen(buffer, box->left, box->top, width, 1, frame);
+}
+
+/* DrawTipBox (0x40b3d0): the name box filled black (the four zero bytes
+   at [esp + 4]) and framed in the tip colour (0x510128: 0x51006c (230,
+   230, 30), or 0x510138 (150, 150, 150) for terrain); with a price the
+   price box the same way, the shared edge opened with a black line of the
+   narrower inner width (0x40b472) and the price text at (left + 3, top);
+   then the name text at (gTipX + 3, gTipY). Shapes and text take the
+   colours as 0x00RRGGBB (DrawString with -1). */
 void tooltip_draw(Framebuffer *buffer, const Tooltip *tooltip, const HudAssets *assets)
 {
     if (!tooltip->visible) return;
-    /* the nearest palette colours, as the 8-bit path of 0x415d20 / 0x415570 picks them */
-    uint8_t colour = tooltip->terrain
-        ? palette_nearest_in_range(assets->palette, TERRAIN_GREY >> 2, TERRAIN_GREY >> 2, TERRAIN_GREY >> 2, 1, 240)
-        : palette_nearest_in_range(assets->palette, TEXT_RED >> 2, TEXT_GREEN >> 2, TEXT_BLUE >> 2, 1, 240);
-    uint8_t black = palette_nearest_in_range(assets->palette, 0, 0, 0, 1, 240);
+    HudPen colour = tooltip->terrain ? hud_pen(assets, TERRAIN_GREY, TERRAIN_GREY, TERRAIN_GREY)
+                                     : hud_pen(assets, TEXT_RED, TEXT_GREEN, TEXT_BLUE);
+    HudPen black = hud_pen(assets, 0, 0, 0);
     draw_box(buffer, &tooltip->name_box, black, colour);
     if (tooltip->price[0] != 0) {
         const TooltipBox *price = &tooltip->price_box;
         draw_box(buffer, price, black, colour);
-        /* open the shared edge so the two boxes read as one */
-        int name_inner = tooltip->name_box.right - tooltip->name_box.left - 2;
-        int price_inner = price->right - price->left - 2;
-        framebuffer_hline(buffer, &SCREEN_CLIP, price->left + 1, price->top, price_inner < name_inner ? price_inner : name_inner,
-                          black);
-        hud_draw_text(buffer, assets, price->left + 3, price->top, tooltip->price, colour);
+        int width = price->right - price->left - 2;
+        int name_inner = tooltip->name_box.right - tooltip->name_box.left + -2;
+        if (width >= name_inner) width = name_inner;
+        fill_pen(buffer, price->left + 1, price->top, width, 1, black);
+        hud_draw_text_pen(buffer, assets, price->left + 3, price->top, tooltip->price, colour);
     }
-    hud_draw_text(buffer, assets, tooltip->name_box.left + 3, tooltip->name_box.top, tooltip->text, colour);
+    hud_draw_text_pen(buffer, assets, tooltip->name_box.left + 3, tooltip->name_box.top, tooltip->text, colour);
 }

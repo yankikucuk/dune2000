@@ -317,7 +317,7 @@ typedef struct Session {
     GameConfig config;
     Tooltip tooltip;           /* the in-game tooltip (0x4333a0) */
     char mission_path[1024], map_path[1024];
-    unsigned menu_cursor_calls;       /* the menus' cursor frame counter (0x50b7c4) */
+    PointerAnimation pointer;         /* the pointer's frame and draw count (0x50b7c0 / 0x50b7c4), game and menus alike */
     int pending_speed;                /* SetGameSpeed's order (0x4438a0): the new speed, 0 none */
     uint32_t pending_speed_tick;      /* the model tick it takes effect (the order latency later) */
     MenuRequest deferred_start;       /* the start or load waiting behind the LOADING page */
@@ -652,7 +652,10 @@ static void draw_frame(Framebuffer *buffer, Session *session, bool with_cursor)
     game_view_draw(buffer, &session->interface, &session->world, &session->data, &session->shade, tiles, &session->hud);
     hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud, &session->radar_picture);
     tooltip_draw(buffer, &session->tooltip, &session->hud);
-    if (with_cursor) hud_draw_cursor(buffer, &session->interface, &session->data, NULL);
+    if (with_cursor) {
+        hud_draw_pointer(buffer, &session->pointer, session->interface.cursor_id, session->interface.hover_x,
+                         session->interface.hover_y, &session->data, &session->hud, true);
+    }
 }
 
 /* Write the frame buffer through the palette as a binary PPM (debugging aid). */
@@ -1182,15 +1185,13 @@ static bool speech_playing(const Audio *audio)
 
 /* The cursor of the menu loop (0x42a62a -> 0x40b2b0): the one the page asks
    for (0x7941d0, the globe's attack cursor over an offered region), shown
-   only while the menus take input (0x459640), its frame stepping on every
-   third call whether shown or not (0x40b388). Returns whether to draw it. */
+   only while the menus take input (0x459640). Returns whether it is shown;
+   hud_draw_pointer counts the call either way (0x40b388). */
 static bool step_menu_cursor(Session *session)
 {
     MenuSystem *menu = &session->menu;
     bool shown = menu_input_allowed(menu);
     session->interface.cursor_id = menu->cursor_id;
-    session->menu_cursor_calls++;
-    if (session->menu_cursor_calls % 3 == 0) session->interface.cursor_frame = (session->interface.cursor_frame + 1) & 7;
     return shown;
 }
 
@@ -1603,9 +1604,9 @@ static int run_game(Session *session)
         }
         if (menus_open) {
             menu_draw(menu, buffer);
-            if (step_menu_cursor(session)) {
-                hud_draw_cursor(buffer, &session->interface, &session->data, NULL);
-            }
+            bool shown = step_menu_cursor(session);
+            hud_draw_pointer(buffer, &session->pointer, session->interface.cursor_id, session->interface.hover_x,
+                             session->interface.hover_y, &session->data, &session->hud, shown);
         }
         if (session->in_game) framebuffer_shift_rows(buffer, session->world.shake_offset);
         if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -1642,7 +1643,10 @@ static bool headless_frame(Session *session, const InputState *input, unsigned *
 {
     bool quit = false;
     *now += FRAME_MILLISECONDS;
-    if (step_frame(session, input, *now, &quit)) step_menu_cursor(session);
+    if (step_frame(session, input, *now, &quit)) {
+        step_menu_cursor(session);
+        hud_draw_pointer(NULL, &session->pointer, session->interface.cursor_id, 0, 0, &session->data, &session->hud, false);
+    }
     count_game_frame(session);
     if (++*frame_count % 60 == 0) game_clock_second_elapsed(&session->clock);
     return !quit;

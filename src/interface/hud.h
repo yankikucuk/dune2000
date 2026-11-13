@@ -38,6 +38,23 @@ void hud_build_grey_remap(HudAssets *assets, const Palette *palette);
    edge, or past the bottom, is skipped whole. */
 void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, uint8_t colour);
 
+/* A colour of the shapes and of DrawString's `colour == -1` form
+   (0x415d45, 0x415570 ..): an `0x00RRGGBB` colour as the 8-bit frame gets
+   it (NearestColour 0x419d90 of the 6-bit levels over entries 2..255 of
+   the shown palette) and as the 16-bit frame gets it (ColourToPixel16
+   0x4174f0). DrawString's other form passes the two values directly. */
+typedef struct HudPen {
+    uint8_t index;
+    uint16_t pixel;
+} HudPen;
+
+HudPen hud_pen(const HudAssets *assets, int red, int green, int blue);
+
+/* DrawString (0x415d20) with the monochrome font in a pen: every glyph
+   pixel that is not 0 takes the pen of the frame's depth; glyphs are
+   skipped whole as in hud_draw_text. */
+void hud_draw_text_pen(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, HudPen pen);
+
 /* Draw a string with the colour font through the 'FontCol' ramp
    (DrawStringRamp 0x415eb0, BlitFontCharRamp 0x41a0a0): glyph pixel 0
    keeps the frame, pixel v takes ramp entry v. */
@@ -76,7 +93,19 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
    (progress >> 6), quadrant by quadrant with the 8.8 tangent table. */
 bool hud_sweep_revealed(int x, int y, int width, int height, int angle);
 
-/* The mouse cursor; `remap` (or NULL) maps its game-palette colours to the shown palette. */
-void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data, const uint8_t *remap);
+/* The pointer's animation, one pair for the game and the menus as in the
+   original: the frame 0x50b7c0 (0..7) and the draw count 0x50b7c4. */
+typedef struct PointerAnimation {
+    unsigned draws;
+    int frame;
+} PointerAnimation;
+
+/* DrawPointer (0x40b2b0): when `show`, image `mode * 8 + frame` of
+   MOUSE.R8 / .R16 at the pointer minus 24 minus the image offset, with
+   index 0 transparent and index 1 the shadow (the frame's half colour);
+   then the draw is counted, and every third one advances the frame. The
+   count runs whether the pointer is shown or not. */
+void hud_draw_pointer(Framebuffer *buffer, PointerAnimation *animation, int mode, int x, int y, const GameData *data,
+                      const HudAssets *assets, bool show);
 
 #endif

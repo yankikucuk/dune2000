@@ -4,6 +4,7 @@
 #include "core/production.h"
 #include "core/shroud.h"
 #include "core/unit.h"
+#include "render/image_blit.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -49,6 +50,45 @@ void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, c
         }
         if (glyph_fits(x, y, glyph)) {
             framebuffer_blit_mono(buffer, &SCREEN_CLIP, x, y, glyph->pixels, glyph->width, glyph->height, colour);
+        }
+        x += glyph->width + font->spacing;
+    }
+}
+
+HudPen hud_pen(const HudAssets *assets, int red, int green, int blue)
+{
+    HudPen pen = {palette_nearest_index(assets->palette, red >> 2, green >> 2, blue >> 2), rgb15(red, green, blue)};
+    return pen;
+}
+
+/* One pixel of a pen; the original's shapes and glyphs do not clip, the
+   port leaves out what lies outside the screen. */
+static void put_pen(Framebuffer *buffer, int x, int y, HudPen pen)
+{
+    if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) return;
+    if (buffer->true_colour) buffer->rgb[y * SCREEN_WIDTH + x] = pen.pixel;
+    else buffer->pixels[y * SCREEN_WIDTH + x] = pen.index;
+}
+
+void hud_draw_text_pen(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, HudPen pen)
+{
+    const Font *font = assets->font;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (assets->font_map[*p] == ' ') {
+            x += font->space_advance;
+            continue;
+        }
+        const Glyph *glyph = font_glyph(font, assets->font_map, *p);
+        if (glyph == NULL) {
+            x += font->spacing;
+            continue;
+        }
+        if (glyph_fits(x, y, glyph)) {    /* BlitFontChar 0x419f90 */
+            for (int row = 0; row < glyph->height; row++) {
+                for (int column = 0; column < glyph->width; column++) {
+                    if (glyph->pixels[row * glyph->width + column] != 0) put_pen(buffer, x + column, y + row, pen);
+                }
+            }
         }
         x += glyph->width + font->spacing;
     }
@@ -867,22 +907,23 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
     draw_timer_and_messages(buffer, interface, world, assets);
 }
 
-void hud_draw_cursor(Framebuffer *buffer, const Interface *interface, const GameData *data, const uint8_t *remap)
+void hud_draw_pointer(Framebuffer *buffer, PointerAnimation *animation, int mode, int x, int y, const GameData *data,
+                      const HudAssets *assets, bool show)
 {
-    size_t sprite = (size_t)interface->cursor_id * 8 + (size_t)interface->cursor_frame;
-    const Resource *cursors = game_data_cursors(data, buffer->true_colour);
-    if (sprite >= cursors->count) return;
-    const ResourceImage *image = &cursors->images[sprite];
-    if (image->pixels == NULL) {
-        sprite = (size_t)interface->cursor_id * 8;
-        image = &cursors->images[sprite];
+    if (show) {
+        size_t sprite = (size_t)mode * 8 + (size_t)animation->frame;
+        const Resource *cursors = game_data_cursors(data, buffer->true_colour);
+        if (cursors != NULL && sprite < cursors->count && cursors->images[sprite].pixels != NULL) {
+            const ResourceImage *image = &cursors->images[sprite];
+            /* 0x40b2c8: the image's offsets are negative crop offsets of a
+               48 x 48 cell centred on the pointer; BlitClipToImages(..., 1, 1)
+               after gRemap_79416c = the identity (0x40b330) */
+            int left = x + (-CURSOR_CELL_HALF - image->hot_spot_x);
+            int top = y + (-CURSOR_CELL_HALF - image->hot_spot_y);
+            image_blit_keyed(buffer, &SCREEN_CLIP, left, top, image, NULL, assets->shade);
+        }
     }
-    if (image->pixels == NULL) return;
-    /* MOUSE.R8 cursors are cropped from 48 x 48 cells centred on the pointer: the hot
-       spot is the crop offset (negative), so the cell's origin is the pointer minus 24 */
-    int x = interface->hover_x - CURSOR_CELL_HALF - image->hot_spot_x;
-    int y = interface->hover_y - CURSOR_CELL_HALF - image->hot_spot_y;
-    if (buffer->true_colour) framebuffer_blit_image(buffer, &SCREEN_CLIP, image, x, y, NULL);
-    else if (remap != NULL) framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height, remap);
-    else framebuffer_blit_transparent(buffer, &SCREEN_CLIP, x, y, image->pixels, image->width, image->height);
+    /* 0x40b388: one frame step every third draw, shown or not */
+    animation->draws++;
+    if (animation->draws % 3 == 0) animation->frame = (animation->frame + 1) % 8;
 }

@@ -115,7 +115,6 @@ typedef struct Interface {
     bool dragging;                          /* gBoxDrag_50efc8 */
     int drag_x, drag_y;                     /* drag anchor in map pixels (0x50efc0 / 0x50efc4) */
     int cursor_id;                          /* gPointerMode_7941d0, kept from frame to frame */
-    int cursor_frame;
     int frame;
     bool map_toggle;                        /* 0x50efac: the radar area shows the score panel (MapToggle, outside the campaign) */
     int radar_fade_next;                    /* 0x50efec: next fade step of the house emblem while the radar is off (0..65) */
@@ -136,6 +135,7 @@ typedef struct Interface {
     bool continue_requested;                /* the wait after the mission's end is over (0x431b37) */
     bool placement_valid;                   /* gPlacementFits_50efad, as the last frame's footprint showed it */
     int hover_x, hover_y;
+    bool left_held;                         /* gLeftHeld_7941b0 as this frame's pass saw it (DrawSelectionBox 0x40b4e0) */
     bool menu_requested;                    /* Escape, Space or the Options button: open the in-game menu */
     SpeechRequest speech[SPEECH_REQUESTS];  /* this pass's speech calls, in call order */
     int speech_count;

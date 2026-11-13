@@ -326,13 +326,15 @@ static void draw_banner(Framebuffer *buffer, const World *world, const HudAssets
                            NULL);
 }
 
-/* The drag rectangle (0x40b4e0): from the anchor, taken back to the screen
-   with the current scroll, to the pointer, in (198, 181, 165) in 16-bit
-   and its nearest palette entry in 8-bit (0x50ee28 / 0x50f12c), clipped to
-   x 0..478 and y 21..399. */
+/* The drag rectangle (DrawSelectionBox 0x40b4e0), while the drag is on and
+   the left button held: from the anchor, taken back to the screen with the
+   current scroll, to the pointer (DrawRectClipTImage 0x418e40: top, bottom,
+   left, right, ends included), in (198, 181, 165) in 16-bit and its
+   nearest palette entry in 8-bit (0x50ee28 / 0x50f12c), clipped to x
+   0..478 and y 21..399. */
 static void draw_drag_box(Framebuffer *buffer, const Interface *interface, const Palette *palette)
 {
-    if (!interface->dragging) return;
+    if (!interface->dragging || !interface->left_held) return;
     const ClipRect clip = {0, VIEW_TOP + 1, DRAG_BOX_RIGHT, VIEW_TOP + VIEW_HEIGHT};
     int x0 = interface->drag_x - interface->view.scroll_x, y0 = interface->drag_y + VIEW_TOP - interface->view.scroll_y;
     int x1 = interface->hover_x, y1 = interface->hover_y;

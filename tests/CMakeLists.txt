@@ -121,6 +121,10 @@ add_executable(test_game_view test_game_view.c)
 target_link_libraries(test_game_view PRIVATE dune2000_core)
 add_test(NAME game_view COMMAND test_game_view)
 
+add_executable(test_hud_overlays test_hud_overlays.c)
+target_link_libraries(test_hud_overlays PRIVATE dune2000_core)
+add_test(NAME hud_overlays COMMAND test_hud_overlays)
+
 add_executable(test_shade_data test_shade_data.c)
 target_link_libraries(test_shade_data PRIVATE dune2000_core)
 add_test(NAME shade_data COMMAND test_shade_data)

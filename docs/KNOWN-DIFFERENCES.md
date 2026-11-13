@@ -392,12 +392,6 @@ or a port-only behaviour; the owner decides whether it stays),
   leaves out the right and bottom edge pixels by GDI's rules; the port
   uses an even-odd ray cast on the same polygons, which can differ on
   edge pixels.
-- **open — one cursor frame counter.** The original steps the cursor
-  frame from one counter for the game and the menus (`0x50b7c4`,
-  `0x40b388`); the port counts the menus' calls separately, so the
-  phase of the cursor animation can differ by a frame or two when the
-  menus open over a game.
-
 ## Map set-up
 
 - **decided 2026-11-06: keep as original for now — duplicate sandworms
