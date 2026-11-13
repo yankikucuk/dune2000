@@ -266,8 +266,6 @@ void generate_set_primary_order(World *world, int side)
 {
     Order order = new_order(ORDER_SET_PRIMARY, side);
     collect_selected_buildings(world, side, &order, false);
-    /* the port's ProcessOrder reads slots_26[0] from target_index */
-    if (order.count != 0) order.target_index = (uint16_t)order.list[0];
     queue_if_listed(world, &order);
 }
 
@@ -310,7 +308,6 @@ void generate_toggle_repair_order(World *world, int side, uint16_t slot)
     Order order = new_order(ORDER_TOGGLE_REPAIR, side);
     order.count = 1;
     order.list[0] = (int16_t)slot;
-    order.target_index = slot;    /* read by the port's ProcessOrder */
     orders_queue(world, &order);
 }
 
@@ -320,7 +317,6 @@ void generate_sell_order(World *world, int side, uint16_t slot)
     Order order = new_order(ORDER_SELL, side);
     order.count = 1;
     order.list[0] = (int16_t)slot;
-    order.target_index = slot;    /* read by the port's ProcessOrder */
     orders_queue(world, &order);
 }
 

@@ -567,7 +567,6 @@ static void sell_order(World *world, const Opponent *opponent, uint16_t building
     order.side = opponent->side;
     order.count = 1;
     order.list[0] = (int16_t)building;
-    order.target_index = building;
     orders_queue(world, &order);
 }
 

@@ -252,6 +252,22 @@ static void test_records_hold_templates(void)
     free(data);
 }
 
+/* Orders 0x20 / 0x22 / 0x23 name their building in the first list word
+   (ProcessOrder 0x44011c, 0x4402ac, 0x4402c5 read slots_26[0]); the word
+   +0x1e is not theirs (GenerateSellOrder 0x441b40 leaves it unset). */
+static void test_building_orders_read_the_list(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t yard = building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    run(world, 2);
+    run_order(world, ORDER_TOGGLE_REPAIR, yard, 0, 0);    /* run_order leaves +0x1e at 0 */
+    EXPECT(side_object(side, yard)->as.building.flags & BUILDING_REPAIR_ON);
+    free(world);
+    free(data);
+}
+
 /* One frame of GameLoop with no page open: the frame draw (whose power bar
    stores +0x245b4, 0x430ee7) before the tick. */
 static void run_frames(World *world, int frames)
@@ -914,6 +930,7 @@ int main(void)
     test_placement_and_cells();
     test_production_and_power();
     test_records_hold_templates();
+    test_building_orders_read_the_list();
     test_power_details();
     test_retreat_point();
     test_unit_production_and_sale();

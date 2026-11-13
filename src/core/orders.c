@@ -603,7 +603,9 @@ void order_execute(World *world, const Order *order)
         }
         break;
     case ORDER_SET_PRIMARY: {
-        GameObject *object = building_of(world, order->side, order->target_index);
+        /* 0x44011c: the first list word (slots_26[0]), not +0x1e */
+        uint16_t building_slot = (uint16_t)order->list[0];
+        GameObject *object = building_of(world, order->side, building_slot);
         if (object == NULL) break;
         int kind = world->data->templates.buildings[object->as.building.template_index].kind;
         int slot = building_primary_slot(kind);
@@ -614,17 +616,17 @@ void order_execute(World *world, const Order *order)
             uint32_t lost = slot <= 5 ? (uint32_t)(BUILDING_PRIMARY | BUILDING_FACTORY_BUSY) : (uint32_t)BUILDING_PRIMARY;
             side_object(side, side->primary[slot])->as.building.flags &= ~lost;
         }
-        side->primary[slot] = order->target_index;
+        side->primary[slot] = building_slot;
         object->as.building.flags |= BUILDING_PRIMARY;
         break;
     }
     case ORDER_TOGGLE_REPAIR: {
-        GameObject *object = building_of(world, order->side, order->target_index);
+        GameObject *object = building_of(world, order->side, (uint16_t)order->list[0]);    /* 0x4402ac: slots_26[0] */
         if (object != NULL) object->as.building.flags ^= BUILDING_REPAIR_ON;
         break;
     }
     case ORDER_SELL: {
-        GameObject *object = building_of(world, order->side, order->target_index);
+        GameObject *object = building_of(world, order->side, (uint16_t)order->list[0]);    /* 0x4402c5: slots_26[0] */
         if (object != NULL) building_sell(world, side, object);    /* the SELL voice is part of 0x43e910 */
         break;
     }

@@ -174,7 +174,7 @@ static void test_building_generators(void)
     object(world, 0, turret)->as.building.selected = 1;
     generate_set_primary_order(world, 0);
     const Order *order = last_order(world);
-    EXPECT(order->type == ORDER_SET_PRIMARY && order->count == 2 && order->target_index == (uint16_t)order->list[0]);
+    EXPECT(order->type == ORDER_SET_PRIMARY && order->count == 2);
     generate_building_attack_unit_order(world, 0, 1, 4);
     order = last_order(world);
     EXPECT(order->type == ORDER_BUILDING_ATTACK_UNIT && order->count == 1 && order->list[0] == (int16_t)turret);
@@ -211,7 +211,7 @@ static void test_one_shot_generators(void)
     generate_sell_order(world, 0, 5);
     EXPECT(world->orders.count == orders);
     generate_sell_order(world, 2, yard);
-    EXPECT(last_order(world)->type == ORDER_SELL && last_order(world)->target_index == yard);
+    EXPECT(last_order(world)->type == ORDER_SELL && (uint16_t)last_order(world)->list[0] == yard);
     free(world);
     free(data);
 }
