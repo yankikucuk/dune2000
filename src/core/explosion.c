@@ -84,6 +84,7 @@ bool explosion_tick(World *world, Side *side, GameObject *object)
         explosion->flags &= ~(uint32_t)EXPLOSION_FRAME_HOLD;
         explosion->frame++;
         if (explosion->frame >= world->data->templates.explosion_frames[explosion->type]) {
+            explosion->frame = 0;    /* 0x4860dc */
             return false;
         }
     }

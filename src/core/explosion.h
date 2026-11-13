@@ -1,4 +1,4 @@
-/* Explosions (spec 8.6): animation records in the side pool. */
+/* Explosions (allocator 0x43e820, ExplosionTick 0x485fd0): animation records in the side pool. */
 #ifndef DUNE2000_CORE_EXPLOSION_H
 #define DUNE2000_CORE_EXPLOSION_H
 

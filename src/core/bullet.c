@@ -81,6 +81,15 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     return index;
 }
 
+/* An entry of the sine / cosine tables of 0x432e70 by the linear index
+   the original computes (facing * 512 + column); past the table the
+   original reads other memory, the port answers 0 (awaiting decision). */
+static int32_t trig_entry(const int32_t table[FACING_COUNT][TRIG_RADIUS_COUNT], uint32_t index)
+{
+    if (index >= FACING_COUNT * TRIG_RADIUS_COUNT) return 0;
+    return table[index / TRIG_RADIUS_COUNT][index % TRIG_RADIUS_COUNT];
+}
+
 static bool cell_has_spice(const Map *map, int x, int y)
 {
     return map_contains(map, x, y) && (map_cell((Map *)map, x, y)->flags & CELL_SPICE_MASK) != 0;
@@ -178,7 +187,7 @@ static int32_t block_of(int32_t fixed)
     return ((fixed + 4) / 8) / 65536;
 }
 
-/* Homing missiles (0x484379..0x48488e, spec 8.5 step 4). A living target
+/* Homing missiles (BulletTick 0x484379..0x48488e). A living target
    lends its position and altitude (a target found dying is copied once
    more and then let go). The missile turns towards it by an allowance
    that shrinks with the squared tile distance, flies one step, leaves
@@ -217,10 +226,11 @@ static bool homing_tick(World *world, Side *side, Bullet *bullet)
     if (abs(bullet->previous_facing - current) == 16 && bullet->steps != 0) bullet->steps = 1;
     bullet->facing = bullet->previous_facing = (uint8_t)current;
     bullet->frame = (uint8_t)((bullet->flags & BULLET_SPINS) ? (bullet->frame + 1) % frames : current);
-    int radius = (bullet->speed >> 11) & 511;
-    int facing32 = (32 / frames) * current;
-    bullet->x += world->trig.sine[facing32 & 31][radius];
-    bullet->y -= world->trig.cosine[facing32 & 31][radius];
+    /* 0x48465b: entry ((32 / frames) * facing << 9) + (speed << 5) / 0x10000
+       of the offset tables */
+    uint32_t entry = ((uint32_t)((uint8_t)(32 / frames) * current) << 9) + (uint32_t)((int32_t)((uint32_t)bullet->speed << 5) / 65536);
+    bullet->x += trig_entry(world->trig.sine, entry);
+    bullet->y -= trig_entry(world->trig.cosine, entry);
     if (outside_map(world, bullet->x, bullet->y)) return false;
     if (target_altitude != 0) {
         int32_t climb = (target_altitude - bullet->height) / 2;
@@ -272,7 +282,7 @@ bool bullet_tick(World *world, Side *side, GameObject *object)
 {
     Bullet *bullet = &object->as.bullet;
     forget_dead_firer(side, bullet);
-    if (bullet->start_delay > 0) {
+    if (bullet->start_delay != 0) {
         bullet->start_delay--;
         return true;
     }
@@ -284,14 +294,19 @@ bool bullet_tick(World *world, Side *side, GameObject *object)
         return false;
     }
     /* a sound wave damages along the second half of its range, without
-       the Deviator bit (0x4842d9) */
-    if ((bullet->flags & BULLET_SOUND)
-        && (uint32_t)bullet->steps * 2 < (uint32_t)(((int64_t)template->range << 16) / (template->speed > 0 ? template->speed : 1))) {
+       the Deviator bit (0x4842d9): its total steps are (range << 16) /
+       speed in unsigned 32-bit arithmetic. A speed of 0 divides by zero in
+       the original; the port skips the damage (awaiting decision). */
+    if ((bullet->flags & BULLET_SOUND) && template->speed != 0
+        && (uint32_t)bullet->steps * 2 < ((uint32_t)template->range << 16) / (uint32_t)template->speed) {
         combat_damage_tiles(world, bullet->x / 65536, bullet->y / 65536, bullet->height, bullet->type, side->index,
                             bullet->firer_index);
     }
     if (bullet->flags & BULLET_TRAIL) {
-        explosion_spawn(world, side->index, template->trail_explosion, bullet->x, bullet->y, bullet->height, 0, 0, 0, 0);
+        /* 0x484326: the trail gets whole pixels, which the allocator
+           shifts left by 16 */
+        explosion_spawn(world, side->index, template->trail_explosion, (bullet->x / 65536) << 16,
+                        (bullet->y / 65536) << 16, bullet->height, 0, 0, 0, 0);
     }
     if (bullet->flags & BULLET_HOMING) return homing_tick(world, side, bullet);
     if (bullet->flags & BULLET_SPINS) {
