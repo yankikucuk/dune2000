@@ -1,5 +1,5 @@
-/* Route finder (spec 10.5): FindPath (0x447030), its helpers and the
-   clean-up pass 0x448200, ported instruction by instruction (ADR 0006).
+/* Route finder: FindPath (0x447030), its helpers and the clean-up pass
+   0x448200, ported instruction by instruction (ADR 0006).
    It is not a graph search: it walks the straight line to the
    destination and follows obstacle edges, the classic Westwood scheme. */
 #ifndef DUNE2000_CORE_ROUTE_FINDER_H
@@ -46,7 +46,8 @@ PathNode *route_clean_path(struct World *world, int from_x, int from_y, const Ga
 
 /* GetBestAngle (0x446620): the facing (a multiple of 4) of the dominant
    axis from (x, y) towards (tx, ty), the diagonal on ties. Equal points
-   are reported as invalid by the original, which then returns 4. */
+   end the original with "Invalid parameters" (FindPath never passes
+   them); the port answers 4, the value the code after the check gives. */
 uint8_t route_best_angle(int x, int y, int tx, int ty);
 
 #endif

@@ -1,7 +1,7 @@
-/* FindPath (0x447030) and the clean-up pass 0x448200, spec 10.5.
-   Every helper below mirrors one function or one block of the original
-   and names its address; ADR 0006 explains why the port follows the
-   binary rather than the description. */
+/* FindPath (0x447030) and the clean-up pass 0x448200 (engine-spec-v2
+   02-movement/find-path.md and next-square.md). Every helper below
+   mirrors one function or one block of the original and names its
+   address; ADR 0006 explains why the port follows the binary. */
 #include "core/route_finder.h"
 #include "core/movement.h"
 #include "core/world.h"
@@ -555,9 +555,11 @@ static DetourResult detour(FindPathState *state, int blocked_x, int blocked_y)
     } else if (status_a == PATH_DEAD_END && status_b == PATH_DEAD_END) {
         return DETOUR_DEAD_END;
     }
-    /* otherwise "Error with route - full" (both 4) or "Problem with
-       routefind" (3 / 4): warnings only, the walk goes on from the
-       sub-target although no list reaches it */
+    /* otherwise the original reports "Error with route - full" (both 4)
+       or "Problem with routefind" (3 / 4) through 0x412d70, which ends
+       the program (0x4476a4..0x4476d6); the port does not end the game
+       and goes on from the sub-target although no list reaches it
+       (docs/KNOWN-DIFFERENCES.md) */
     return DETOUR_CONTINUE;
 }
 

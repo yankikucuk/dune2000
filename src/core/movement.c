@@ -352,7 +352,7 @@ bool find_free_neighbour(World *world, const GameObject *object, int side, int *
     return find_free_neighbour_in_mode(world, object, side, ROUTE_STRICT, out_x, out_y);
 }
 
-/* ---- GetNextSquare (0x47b9d0, spec 10.5) ----
+/* ---- GetNextSquare (0x47b9d0) ----
 
    The original's third argument is the unit's record index (UpdateUnit
    0x4408b5 passes +0x8c down through MoveUnit); it only spreads the
@@ -441,7 +441,7 @@ static void replan_around_occupant(World *world, GameObject *object, int side)
     }
 }
 
-/* GetNextSquare 0x47bd0a..0x47bd62 (spec 10.5): a hostile occupant blocks
+/* GetNextSquare 0x47bd0a..0x47bd62: a hostile occupant blocks
    the next waypoint in route mode 2 or 3, so the unit turns on it. The
    destination is parked in +0x50 / +0x51, the blocked tile becomes the
    destination, the old state goes to +0x14 and the unit enters state 10
@@ -664,7 +664,7 @@ static void release_cell(World *world, Unit *unit, const UnitTemplate *template,
     if (template->special_kind == KIND_SANDWORM) {
         cell->flags &= ~(uint32_t)CELL_SANDWORM;
     } else if (template->infantry) {
-        /* only the slot bit goes (spec 10.3 step 4) */
+        /* only the slot bit goes (0x47cd48) */
         cell->flags &= ~(0x20u << slot);
     } else {
         /* bit 3 goes; the side bits are reloaded from bits 25..27 when
@@ -725,7 +725,7 @@ void unit_release_cells(World *world, GameObject *object, int side)
     }
 }
 
-/* ---- MoveUnit (0x47c580, spec 10.3 / 10.5) ---- */
+/* ---- MoveUnit (0x47c580) ---- */
 
 /* The infantry slot of the next cell (0x47c88f): the current slot when
    free there, else the highest free one. The original keeps shifting its

@@ -369,19 +369,38 @@ or a port-only behaviour; the owner decides whether it stays),
   each route passing the other tile within twelve steps, so the unit
   walks P, Q, P, ... for ever (seen in O7V1 between (18,51) and (16,60)
   for infantry heading to (43,59)). The port does the same.
-- **kept as original (original defect), awaiting decision — a
-  "complete" route of no nodes.** When a follower fails ("Problem with
-  routefind", `0x4476c4`) the walk still resumes from the sub-target; if
-  that is the destination FindPath reports a complete route
-  (`0x447ce7`) although no node reaches it, possibly with length 0. The
-  callers then read stale nodes of the static lists: `GetNextSquare`
-  takes node 0 as the next tile (`0x47bf43`) or stores twelve nodes
-  (`min(len - 1, 12)` without sign, `0x47bbfe`). The port keeps the
-  static lists and does the same.
+- **awaiting decision — FindPath after a failed follower (original ends
+  the program, not reproduced).** When no follower reaches the rejoin
+  cell and they are not both trapped, the original reports "Error with
+  route - full" or "Problem with routefind" through `0x412d70`, which
+  ends the program (`0x4476a4..0x4476d6`). The port goes on: the walk
+  resumes from the sub-target; if that is the destination FindPath
+  reports a complete route (`0x447ce7`) although no node reaches it,
+  possibly with length 0, and the callers read stale nodes of the static
+  lists (`GetNextSquare` takes node 0 as the next tile, `0x47bf43`, or
+  stores twelve nodes, `min(len - 1, 12)` without sign, `0x47bbfe`).
 - **kept as original, awaiting decision — FindPath's distance after no
   progress.** When neither list gets closer, the route ends at the node
   closest to the last node reached and `remaining` is measured to that
   node, not to the destination (`0x447d41`). No caller reads it.
+- **awaiting decision — fatal consistency checks of the movement code
+  (not reproduced).** The original ends the program through `0x412d70`
+  when one of these checks fails; the port goes on with the code after
+  the check: CanUnitUseSquare 'Invalid routeMode' (`0x446351`, the port
+  answers "not usable"); GetBestAngle 'Invalid parameters' (`0x446648`,
+  the port answers 4); GetNextSquareInDirection 'Invalid facing'
+  (`0x44637e`) and GetNextSquareOnLineToTarget 'Invalid next'
+  (`0x4465fa`); MoveUnit 'Invalid pos.x / pos.y', 'Invalid Side',
+  'targetX = ...', 'Invalid unit type', 'blockFrom == blockTo',
+  'unit->pos.steps > 255', 'Invalid blockTo ...', 'Move unit but
+  UFLAGS_BLOCKTOMARKED not set' and 'Error with routefind logic'
+  (`0x47c5b0..0x47cfd2`); MoveUnitSimple 'targetX = ...', 'unit->pos.steps
+  > 100' and 'Invalid blockTo, since already occupied' (`0x47d8b9`,
+  `0x47db61`, `0x47db83`); GetNextSquare 'has blockFrom', 'next = ...',
+  'GetNextSquare (2)' and 'moved to tile outside play area'
+  (`0x47ba0b..0x47c1a6`); GetSpeed 'Terrain type', 'Vehicle type' and
+  'theSpeed == 0' (`0x487667..0x4876dd`). Retail play is not known to
+  reach any of them.
 - **awaiting decision — FindPath from a tile to itself (original defect,
   not reproduced).** The Bresenham set-up then steps diagonally away and
   never meets the destination, so the pre-pass and the walk would loop

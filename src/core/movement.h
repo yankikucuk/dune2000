@@ -13,7 +13,7 @@ struct Side;
 
 #define ROUTE_MAX_WAYPOINTS 12
 
-/* Route modes passed to CanUnitUseSquare (spec 10.4). */
+/* Route modes passed to CanUnitUseSquare (0x445ed0, 'Invalid routeMode'). */
 enum RouteMode {
     ROUTE_STRICT = 0,
     ROUTE_PLANNING = 1,
@@ -78,7 +78,7 @@ bool move_unit(struct World *world, struct Side *side, GameObject *object);
 bool move_unit_simple(struct World *world, struct Side *side, GameObject *object, bool unmark_from, bool mark_to);
 
 /* GetSpeed (0x487610); with scale_for_damage also the scaling MoveUnit
-   applies (crawling infantry, damaged vehicles, spec 10.3). */
+   applies (crawling infantry, damaged vehicles, 0x47c997..0x47ca45). */
 int32_t unit_step_speed(const struct World *world, const Unit *unit, bool scale_for_damage);
 
 /* Claim the current tile for a unit set down by a carryall or transferred. */
