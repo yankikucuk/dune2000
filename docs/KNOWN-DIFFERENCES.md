@@ -1125,11 +1125,6 @@ Found by the 2026-11-13 comparison with engine-spec-v2
   `+0x38` from the cell as a signed byte (`0x43d494`, `0x43d4b0`), so a
   cell of 128 or more (a frigate entering beyond a 128-wide map) gets a
   negative pixel position. The port uses the cell as unsigned.
-- **open — the facing bytes of a new bullet.** ModelAddBullet writes
-  `dir / (32 / frames)` into `+0x44`, `+0x45` and `+0x46`
-  (`0x43e6d8..0x43e73c`); the port keeps the raw direction in `+0x45` /
-  `+0x46`, which its homing turn (BulletTick) works on. Only bullets with
-  32 facing frames agree; the turn and the spawn must change together.
 - **open — the captured building's selection.** A capture of a selected
   building clears every side's selection and keeps the new record
   selected (`0x456760`, `0x4a2390`); `building_capture` leaves the

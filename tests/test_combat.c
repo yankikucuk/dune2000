@@ -243,6 +243,26 @@ static void test_homing_missile(void)
     free(data);
 }
 
+/* ModelAddBullet 0x43e6d8: +0x44, +0x45 and +0x46 hold dir / (32 /
+   frames), so a missile of 8 frames fired south starts on frame 4 and the
+   homing turn (0x484379), which works in frames, keeps it there. */
+static void test_bullet_direction_frames(void)
+{
+    GameData *data = make_data();
+    data->templates.bullet_facing_frames[MISSILE] = 8;
+    World *world = make_world(data, 32);
+    Side *side = &world->sides[0];
+    uint16_t index = bullet_spawn(world, 0, MISSILE, 0, NO_OBJECT, 100, 100, 100, 300, NO_OBJECT, NO_SIDE);
+    EXPECT(index != NO_OBJECT);
+    GameObject *object = side_object(side, index);
+    const Bullet *bullet = &object->as.bullet;
+    EXPECT(bullet->frame == 4 && bullet->facing == 4 && bullet->previous_facing == 4);
+    EXPECT(bullet_tick(world, side, object));
+    EXPECT(bullet->frame == 4 && bullet->facing == 4 && bullet->previous_facing == 4);
+    free(world);
+    free(data);
+}
+
 static void test_crush_and_cloak(void)
 {
     GameData *data = make_data();
@@ -816,6 +836,7 @@ int main(void)
     test_turret();
     test_shot_from_shroud();
     test_homing_missile();
+    test_bullet_direction_frames();
     test_crush_and_cloak();
     test_ground_wear();
     test_splash_falloff();

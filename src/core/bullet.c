@@ -75,11 +75,15 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     if (bullet->flags & BULLET_HOMING) {
         bullet->steps *= 2;
     }
+    /* 0x43e6d8..0x43e73c: +0x44, +0x45 and +0x46 all hold the direction
+       frame dir / (32 / frames), the unit the homing turn works in; a
+       bullet of one frame or a spinning one keeps 0 in all three */
     int32_t frames = world->data->templates.bullet_facing_frames[type];
     if (frames > 1 && !(bullet->flags & BULLET_SPINS)) {
-        bullet->facing = (uint8_t)facing_towards(x, y, target_x, target_y);
+        int32_t direction_frame = (int32_t)facing_towards(x, y, target_x, target_y) / (32 / frames);
+        bullet->frame = (uint8_t)direction_frame;
+        bullet->facing = (uint8_t)direction_frame;
         bullet->previous_facing = bullet->facing;
-        bullet->frame = (uint8_t)(bullet->facing / (32 / frames));
     }
     return index;
 }
