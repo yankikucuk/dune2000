@@ -455,6 +455,22 @@ or a port-only behaviour; the owner decides whether it stays),
   `-2048 r + 1`. Under the MSVC start-up control word (53-bit precision
   for `fmul`) the product rounds to `-2048 r`, as in the port. Dump
   `0x6e2380` / `0x6fd5d8` from a running original before changing it.
+- **kept as original (original defect), awaiting decision — dead tests
+  and unread writes of the movement code (engine-spec-v2 SUMMARY, area
+  2).** CanUnitUseSquare repeats the `occupied == 0` test of mode 1
+  (`0x44622b`) and MoveUnitSimple the `steps != 0` test (`0x47d8f9`),
+  neither ever taken; the free-neighbour fan `0x446420` tries the
+  opposite cell twice (its step 4 on both sides); the FindPath pre-pass
+  writes the blocked-stretch entry cells (`0x446f5b`) that nothing reads;
+  FindPath's one-list-full exits write status 4 under opposite conditions
+  (`0x4479ce`, `0x447a36`) over the 4 it already holds. None of them
+  changes behaviour; the port keeps the double try and the entry list
+  and has no counterpart for the dead tests and stores.
+- **awaiting decision — the kill table `+0x24c98` (port only).** The
+  crush (`0x487baa..0x487bb7`, index killer side + type * 8 on the
+  killer's own record) and DamageTiles (`0x485bd1`) count kills into
+  this side table, which no code reads. The port has no such field and
+  skips the write.
 - **kept as original (original defect), awaiting decision — a soldier
   crushed by itself.** The crush check (`0x487c90`) scans every unit of
   the cell's occupant side, the soldier included, so a soldier standing
