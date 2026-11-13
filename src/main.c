@@ -1071,8 +1071,8 @@ static void enter_menu_loop(Session *session)
 }
 
 /* gGameState turned 2 in the menus (0x42a6b8..0x42a790): every page closes
-   and LOADING shows while the mission loads; the start runs on the next
-   frame, after the page has been drawn. */
+   and LOADING shows with its transition; the start runs on the first frame
+   after the transition has ended and the page has been drawn. */
 static void show_loading_page(Session *session, const MenuRequest *request)
 {
     MenuSystem *menu = &session->menu;
@@ -1448,7 +1448,8 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
 {
     const Options *options = session->options;
     MenuSystem *menu = &session->menu;
-    if (session->start_deferred) {
+    /* 0x42a705: the LOADING page stays until its transition has ended */
+    if (session->start_deferred && !menu->transition.active) {
         session->start_deferred = false;
         menu_close_all(menu);
         run_deferred_start(session, &session->deferred_start);

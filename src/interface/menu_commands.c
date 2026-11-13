@@ -1214,7 +1214,7 @@ static void run_at_end(MenuSystem *menu, MenuWidget *widget, const MenuCommand *
 /* LoadMission (0x45d430): a campaign stem sets the house and the mission
    and jumps to the house's mission film, whose pages lead on to the
    briefing and the start; otherwise the LOADING page. */
-static void load_mission(MenuSystem *menu, const char *stem)
+void menu_command_load_mission(MenuSystem *menu, const char *stem)
 {
     text_copy(menu->chosen_stem, sizeof menu->chosen_stem, stem);
     if (menu_get_int(menu, "gGameType") != GAME_TYPE_CAMPAIGN) {
@@ -1236,6 +1236,11 @@ static void load_mission(MenuSystem *menu, const char *stem)
     char film[32];
     snprintf(film, sizeof film, FILMS[house], mission);
     menu_navigate(menu, NAV_JUMP, film, NULL, 0);
+}
+
+static void load_mission(MenuSystem *menu, const char *stem)
+{
+    menu_command_load_mission(menu, stem);
 }
 
 /* The commands of the main switch (0x46b21a..0x46bc76). False ends the

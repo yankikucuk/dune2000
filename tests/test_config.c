@@ -79,6 +79,17 @@ int main(void)
     config_defaults(&loaded);
     EXPECT(config_read(CONFIG_PATH, &loaded));
     EXPECT(loaded.first_run == 0 && loaded.unit_count == 3 && loaded.tech_level == 2 && loaded.starting_credits == 4000);
+    /* a file that ends inside the credits word: its first byte is stored
+       over the low byte of the default 4000 (0x0fa0), the high byte stays
+       (fread of a short element, 0x460e2e): 0x0f10, inside 2500..7000 */
+    stream = fopen(CONFIG_PATH, "wb");
+    EXPECT(stream != NULL);
+    const uint8_t cut[4] = {0, 3, 2, 0x10};
+    fwrite(cut, 1, sizeof cut, stream);
+    fclose(stream);
+    config_defaults(&loaded);
+    EXPECT(config_read(CONFIG_PATH, &loaded));
+    EXPECT(loaded.unit_count == 3 && loaded.starting_credits == 0x0f10 && loaded.opponents == 0);
     remove(CONFIG_PATH);
     EXPECT(!config_read(CONFIG_PATH, &loaded));
 

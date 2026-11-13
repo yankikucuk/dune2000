@@ -3,6 +3,7 @@
    the reveal 0x414ad0 with its region picker 0x4147d0 and cross-fade
    0x414e50, the hover test 0x415140 and the click test 0x415030. */
 #include "interface/globe.h"
+#include "interface/menu_commands.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +43,6 @@ static const GlobeRegion REGIONS[GLOBE_REGIONS] = {
     {563, 242, 5, {573, 611, 638, 639, 570}, {290, 260, 244, 327, 327}},
 };
 
-static const char *const HOUSE_NAMES[3] = {"ATREIDES", "HARKONNEN", "ORDOS"};
 static const char *const MARKER_IMAGES[3] = {"ATpoint", "HKpoint", "ORpoint"};
 
 const GlobeRegion *globe_region(int index)
@@ -334,12 +334,11 @@ void globe_mouse_down(MenuSystem *menu, int x, int y)
     if (globe == NULL) return;
     int variant = offered_variant_at(globe, x, y);
     if (variant == 0) return;
-    /* LoadMission 0x45d430 with the stem +0x02 or +0x07: the house's briefing film first */
+    /* GlobeClick (0x415030): LoadMission 0x45d430 with the stem at +0x02 or
+       +0x07 of the record; the mouse offsets g_50c580 / g_50c584 are never
+       written, so 0 */
     const CampaignRecord *record = &menu->data->campaign[globe->house * 10 + globe->mission];
-    snprintf(menu->chosen_stem, sizeof menu->chosen_stem, "%s", variant == 1 ? record->stem1 : record->stem2);
-    char movie_page[MENU_NAME_LENGTH];
-    snprintf(movie_page, sizeof movie_page, "MVE_%s%d", HOUSE_NAMES[globe->house], globe->mission);
-    menu_navigate(menu, NAV_JUMP, movie_page, NULL, 0);
+    menu_command_load_mission(menu, variant == 1 ? record->stem1 : record->stem2);
 }
 
 bool globe_revealing(const MenuSystem *menu)

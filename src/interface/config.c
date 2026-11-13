@@ -97,9 +97,15 @@ bool config_read(const char *path, GameConfig *config)
     if (stream == NULL) return false;
     uint8_t bytes[CONFIG_STRING_LENGTH];
     for (size_t i = 0; i < sizeof FIELDS / sizeof FIELDS[0]; i++) {
-        /* fread of a short file leaves the field as it was */
-        if (fread(bytes, 1, FIELDS[i].size, stream) != FIELDS[i].size) break;
-        field_from_bytes((uint8_t *)config + FIELDS[i].offset, FIELDS[i].size, bytes);
+        /* 0x460dfb: fread of a short file stores the bytes it got over the
+           field's first bytes and leaves the rest as it was; the later
+           fields read nothing */
+        uint8_t *field = (uint8_t *)config + FIELDS[i].offset;
+        field_to_bytes(field, FIELDS[i].size, bytes);
+        size_t got = fread(bytes, 1, FIELDS[i].size, stream);
+        if (got == 0) break;
+        field_from_bytes(field, FIELDS[i].size, bytes);
+        if (got != FIELDS[i].size) break;
     }
     fclose(stream);
     config->player_name[CONFIG_STRING_LENGTH - 1] = 0;

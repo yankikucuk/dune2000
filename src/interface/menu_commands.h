@@ -104,6 +104,9 @@ void menu_command_refresh_page(MenuSystem *menu, MenuPage *page, bool all);
 /* SetNetMap("") of the UI manager's constructor (0x459935): no map,
    gNetMapDesc 'NoMapSelected'. */
 void menu_command_reset_net_map(MenuSystem *menu);
+/* LoadMission (0x45d430) with a mission stem: the command's and the
+   globe's (GlobeClick 0x415030) way into a mission. */
+void menu_command_load_mission(MenuSystem *menu, const char *stem);
 
 /* The full refresh of a page (RefreshPageValues(1)). */
 void menu_command_refresh(MenuSystem *menu, MenuPage *page);
