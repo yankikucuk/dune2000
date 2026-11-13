@@ -4,6 +4,7 @@
 #include "core/building.h"
 #include "core/combat.h"
 #include "core/side.h"
+#include "core/specials.h"
 #include "core/transport.h"
 #include "core/unit.h"
 #include "core/world.h"
@@ -297,8 +298,25 @@ static void test_self_destruct_explosion_at_whole_pixel(void)
     free(data);
 }
 
+/* UpdateCratesAndBlooms 0x43671f: a type-6 crate does not count
+   against the crate limit, so a new crate is spawned next to it. */
+static void test_type_six_crate_not_counted(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    for (int i = 0; i < 64; i++) map_cell(&world->map, i % 8, i / 8)->flags |= 0x6000u;
+    world->crates_enabled = true;
+    world->crate_limit = 1;
+    EXPECT(specials_add(world, 1, 1, 100, CRATE_UNSUPPORTED, 0, 0) == 0);
+    specials_tick(world);
+    EXPECT(world->specials.entries[1].active && world->specials.entries[0].timer == 99);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_type_six_crate_not_counted();
     test_self_destruct_explosion_at_whole_pixel();
     test_death_hand_spawn_and_burst();
     test_bird_marks_its_cell();

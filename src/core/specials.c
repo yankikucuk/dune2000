@@ -125,10 +125,14 @@ void specials_tick(World *world)
         if (!entry->active) {
             continue;
         }
-        if (entry->stage < BLOOM_FIRST_STAGE) {
+        /* 0x43671f: only types below 6 count against the crate limit, so
+           an "unsupported" type 6 crate does not hold a place */
+        if (entry->stage < CRATE_UNSUPPORTED) {
             crates++;
         }
-        if (--entry->timer > 0) {
+        /* 0x436727: the record ends exactly at 0 (a timer already at 0
+           runs on below it, as the original's dword does) */
+        if (--entry->timer != 0) {
             continue;
         }
         if (entry->stage < BLOOM_FIRST_STAGE || entry->stage > BLOOM_LAST_STAGE) {
