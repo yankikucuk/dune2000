@@ -1883,8 +1883,8 @@ static void worm_arrived(World *world, Side *side, GameObject *object)
                        (unit->y / 65536) / TILE_PIXELS);
     }
     if (victim_side == world->local_side) world_announce(world, victim_side, MESSAGE_WORM_ATTACK);
-    explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
-    explosion_spawn(world, side->index, death + 1, unit->x, unit->y, 0, 0, 0, 0, 0);
+    explosion_spawn(world, side->index, death, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536), 0, 0, 0, 0, 0);
+    explosion_spawn(world, side->index, death + 1, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536), 0, 0, 0, 0, 0);
     unit->cargo++;
 }
 
@@ -1917,7 +1917,7 @@ static void worm_sand_and_sign(World *world, Side *side, Unit *unit)
     particles_spawn_sand(&world->particles, &world->rng, &world->map, unit->x / 65536, unit->y / 65536);
     if ((rng_next(&world->rng) % 80) != 0) return;
     int sign = world->data->templates.special_ids[73 + rng_next(&world->rng) % 6];   /* EX_WORMSN1..6 0x6cec61 */
-    explosion_spawn(world, side->index, sign, unit->x, unit->y, 0, 0, 0, 0, 0);
+    explosion_spawn(world, side->index, sign, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536), 0, 0, 0, 0, 0);
     if (sign == 0xff) return;
     world_voice_if_seen(world, 88, unit->tile_x, unit->tile_y, 2000);   /* S_WORMSIGN */
     world_sound_if_seen(world, world->data->templates.explosions[sign].sound, unit->tile_x, unit->tile_y);
@@ -2019,7 +2019,7 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
     }
     if ((rng_next(&world->rng) % 3) == 0) {
         int spark = templates->special_ids[81 + rng_next(&world->rng) % 3];   /* EX_DEVSPARK1..3 */
-        if (spark != 0xff) explosion_spawn(world, side->index, spark, unit->x, unit->y, 0, 0, 0, 0, 0);
+        explosion_spawn(world, side->index, spark, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536), 0, 0, 0, 0, 0);
     }
     if (unit->cargo > 0) {
         unit->cargo--;
@@ -2030,11 +2030,11 @@ static void state_self_destruct(World *world, Side *side, GameObject *object)
        "unit lost" voice or a death explosion, then the blast */
     unit_set_state(world, object, UNIT_STATE_DYING);
     int death = templates->special_ids[84];    /* EX_DEVDEATH 0x6cec6c */
-    if (death != 0xff) explosion_spawn(world, side->index, death, unit->x, unit->y, 0, 0, 0, 0, 0);
+    explosion_spawn(world, side->index, death, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536), 0, 0, 0, 0, 0);
     side->units_lost++;
     side->units_lost_per_template[unit->template_index]++;
     int bullet = templates->special_ids[51];   /* the Devastator bullet 0x6cec4b */
-    if (bullet != 0xff) combat_damage_tiles(world, unit->x >> 16, unit->y >> 16, 6, bullet, side->index, object->index);    /* raw 6: a ground blast */
+    if (bullet != 0xff) combat_damage_tiles(world, unit->x / 65536, unit->y / 65536, 6, bullet, side->index, object->index);    /* raw 6: a ground blast */
 }
 
 /* State 32: the thumper. */
@@ -2066,9 +2066,9 @@ static void state_thumper(World *world, Side *side, GameObject *object)
     if (unit->animation_frame != first) return;
     int puff = world->data->templates.special_ids[79];   /* EX_THPUFF */
     if (puff == 0xff) return;
-    explosion_spawn(world, side->index, puff, unit->x, unit->y, 0, 0, 0, 0, 0);
-    world_sound_if_seen(world, world->data->templates.explosions[puff].sound, (unit->x >> 16) / TILE_PIXELS,
-                        (unit->y >> 16) / TILE_PIXELS);
+    explosion_spawn(world, side->index, puff, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536), 0, 0, 0, 0, 0);
+    world_sound_if_seen(world, world->data->templates.explosions[puff].sound, (unit->x / 65536) / TILE_PIXELS,
+                        (unit->y / 65536) / TILE_PIXELS);
 }
 
 /* Death Hand flight (0x47cff0): north off the map, back in above the

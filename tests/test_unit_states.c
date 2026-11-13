@@ -274,8 +274,32 @@ static void test_bird_marks_its_cell(void)
     free(data);
 }
 
+/* State 31 at 0x483630: EX_DEVDEATH is added at the whole pixel
+   (0x43e820 takes 16-bit pixels), not at the 16.16 position. */
+static void test_self_destruct_explosion_at_whole_pixel(void)
+{
+    GameData *data = make_data();
+    data->templates.special_ids[84] = 3;
+    World *world = make_world(data, 8);
+    GameObject *object = spawn(world, 0, TRIKE, 3, 3);
+    Unit *unit = &object->as.unit;
+    unit->state = UNIT_STATE_SELF_DESTRUCT;
+    unit->cargo = 0;
+    unit->x += 0x8000;
+    unit_update(world, &world->sides[0], object);
+    EXPECT(unit->state == UNIT_STATE_DYING);
+    Side *side = &world->sides[0];
+    uint16_t blast = side_first(side, OBJECT_EXPLOSION);
+    EXPECT(blast != NO_OBJECT);
+    const Explosion *explosion = &side_object(side, blast)->as.explosion;
+    EXPECT(explosion->type == 3 && explosion->x == (3 * 32 + 16) << 16 && explosion->y == (3 * 32 + 16) << 16);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_self_destruct_explosion_at_whole_pixel();
     test_death_hand_spawn_and_burst();
     test_bird_marks_its_cell();
     test_wait_state_counts_down();
