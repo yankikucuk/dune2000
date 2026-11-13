@@ -58,15 +58,18 @@ int credits_line_level(int y)
 void credits_draw_text(MenuSystem *menu, Framebuffer *buffer, const char *text, int left, int right, int y,
                        MenuColour colour, int level)
 {
-    if (colour == COLOUR_NONE) return;
     const Font *font = menu->hud->font;
     const uint8_t *map = menu->hud->font_map;
     int x = left + (right - left - font_string_width(font, map, text)) / 2;
+    /* DrawStringCentered (0x416170) outside the fade bands, and in 8-bit
+       colour DrawStringCenteredBlend draws the plain index as well
+       (0x41a3ba); both in the exact colour of the row (DrawString 0x415d20) */
+    HudPen pen = menu_pen(menu, buffer, colour);
     if (!buffer->true_colour || level >= 32) {
-        hud_draw_text(buffer, menu->hud, x, y, text, (uint8_t)colour);
+        hud_draw_text_pen(buffer, menu->hud, x, y, text, pen);
         return;
     }
-    uint16_t ink = buffer->lut[colour];
+    uint16_t ink = pen.pixel;
     int keep = 32 - level;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         if (*p == ' ') {

@@ -52,13 +52,6 @@ void framebuffer_blit_opaque(Framebuffer *buffer, const ClipRect *clip, int x, i
 void framebuffer_blit_transparent(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                                   const uint8_t *pixels, int width, int height);
 
-/* Fill a rectangle with one colour, clipped. */
-void framebuffer_fill(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, int height, uint8_t colour);
-
-/* Horizontal / vertical lines of one colour, clipped (DrawLineClipTImage 0x418a20 subset). */
-void framebuffer_hline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, uint8_t colour);
-void framebuffer_vline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int height, uint8_t colour);
-
 /* Copy a sub-rectangle of a 640 x 400 image (the interface background). */
 void framebuffer_copy_rect(Framebuffer *buffer, const uint8_t *source, int x, int y, int width, int height);
 

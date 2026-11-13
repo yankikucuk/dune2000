@@ -2,11 +2,6 @@
 
 #include <string.h>
 
-int menu_palette_named_index(int row)
-{
-    return row >= 1 && row <= MENU_NAMED_COLOURS ? row : -1;
-}
-
 void menu_palette_build(Palette *out, const UibTable *colours)
 {
     memset(out, 0, sizeof *out);

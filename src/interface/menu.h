@@ -55,9 +55,15 @@ typedef struct MenuCommand {
     char arguments[3][MENU_NAME_LENGTH];
 } MenuCommand;
 
-/* A colour as named in colours.uib, converted to a palette index; -1 draws nothing. */
+/* A colour as the widgets keep it: the colours.uib row FindColour
+   (0x475f10) returns. Every shape and string draws the row's 0x00RRGGBB
+   value (`g_790078[row]->value_4`, menu_colour_rgb), the exact 16-bit word
+   in 16-bit colour and the nearest palette entry in 8-bit colour
+   (menu_pen). Row 0 is "Transparent" (value 0, so black when drawn); an
+   unknown name finds row 0 as well. The widgets that save the screen
+   under them test for row 0 themselves, as the original does. */
 typedef int MenuColour;
-#define COLOUR_NONE (-1)
+#define MENU_COLOUR_TRANSPARENT 0
 
 /* One of the two arrow buttons of a list box: a CButton the CListBox
    constructor makes by code (0x46ec2a, 0x46ed78) at the box's top or
@@ -350,8 +356,17 @@ bool menu_constant(const char *token, int32_t *out);
 
 /* ---- helpers shared by the screens ---- */
 
-/* colours.uib name -> palette index; COLOUR_NONE for Transparent / None / unknown. */
+/* FindColour (0x475f10): the colours.uib row of a name (case sensitive),
+   MENU_COLOUR_TRANSPARENT (row 0) when it is missing. */
 MenuColour menu_colour(MenuSystem *menu, const char *name);
+/* The row's colour as the shapes take it, 0x00RRGGBB (byte 2 red, byte 1
+   green, byte 0 blue); 0 for a row outside the table. */
+uint32_t menu_colour_rgb(const MenuSystem *menu, MenuColour colour);
+/* The row's colour in the frame's depth (10-render/shapes.md): the 16-bit
+   word ColourToPixel16 (0x4174f0) makes of it, and in 8-bit colour the
+   nearest of entries 2..255 of the palette the frame is shown with
+   (NearestColour 0x419d90 with 0, 0, 1 over gPalette_794170). */
+HudPen menu_pen(const MenuSystem *menu, const Framebuffer *buffer, MenuColour colour);
 /* text.uib row by key (case-insensitive), -1 when missing. */
 int menu_text_id(const MenuSystem *menu, const char *key);
 const char *menu_text(const MenuSystem *menu, int id);
@@ -378,7 +393,7 @@ void menu_list_clear(MenuWidget *list);
    the new end moves to the last entry (SetCurrentRow, so the list's
    special commands may run). */
 void menu_list_delete_selected(MenuSystem *menu, MenuPage *page, MenuWidget *list);
-/* CListBox::AddEntry (0x46f1f0): `colour` COLOUR_NONE is the list's font
+/* CListBox::AddEntry (0x46f1f0): `colour` MENU_COLOUR_TRANSPARENT is the list's font
    colour; a cropped list first drops its oldest entries. */
 void menu_list_add_entry(MenuSystem *menu, MenuPage *page, MenuWidget *list, const char *text, MenuColour colour,
                          uint32_t data);

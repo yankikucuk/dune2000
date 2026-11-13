@@ -254,13 +254,14 @@ or a port-only behaviour; the owner decides whether it stays),
   .R16 has an index-0 or index-1 pixel (the greyed icons, flag 0 of
   `0x41a810`, and the opaque 8 -> 16 icon blits), and every UI_ENG.R16
   picture has its own palette, written by no other keyed blit.
-- **open — exact 16-bit colours of shapes and text.** FillRect,
-  DrawHLine / DrawVLine, DrawRectFrame, DrawBevelBox and DrawString take
-  `0x00RRGGBB` and write `ColourToPixel16` words in 16-bit mode
-  (`0x415310` ..); the menus and the credits page (area 8) still pass the
-  nearest palette index, shown through the palette. The in-game
-  interface (tool tips, score panel, upgrade page 'Hold', 'FontCol'
-  lines, selection marks, radar) uses the exact words (`HudPen`).
+- **no difference — exact colours of shapes and text (settled
+  2026-11-13).** FillRect, DrawHLine / DrawVLine, DrawRectFrame,
+  DrawBevelBox and DrawString take `0x00RRGGBB` and write the
+  `ColourToPixel16` word in 16-bit colour and the nearest of entries
+  2..255 of the shown palette in 8-bit colour (`0x415310` ..). The
+  in-game interface draws through `HudPen`, the menus and the credits
+  page through `menu_pen` (`src/interface/menu.c`): a widget keeps the
+  colours.uib row as the original does and draws the row's value.
 - **open — the placement click on row 0.** The footprint is drawn from
   map row 1 when the pointer is on row 0 (`0x40fe5e`); the click must
   place it there too (09 input-left-release-and-icons.md, `cy = 1`),
@@ -441,10 +442,29 @@ or a port-only behaviour; the owner decides whether it stays),
   `CValueBar::OnDrag` (`0x474e83`) multiplies by the float `-0.01f`,
   which is a little less than 0.01, and truncates: a thumb dragged to the
   exact middle of a 0..100 bar with step 10 gives 49, so 40.
-- **open — area 8 items handed over by the interface pass.** The exact
-  16-bit text and shape colours of the menus and of the credits page,
-  and which buttons are shown after a load from the in-game menu
-  (`0x45da51` skips the set-up that marks every button for a redraw).
+- **kept as original (original data) — Transparent and unknown colour
+  names are drawn black.** Every shape and string draws
+  `g_790078[row]->value_4`; row 0 is "Transparent" with the value 0, and
+  FindColour (`0x475f10`) returns row 0 for a name the table lacks (it
+  compares case-sensitively). Only the widgets that save the screen under
+  them test for row 0 (text, edit and list box backs, the value bar's
+  number box). So the shipped pages show: a black frame and scroll-bar
+  outline round the Load / Save / Delete list boxes and the music list
+  (frame colour "Transparent"); black edges round the highlighted row of
+  the skirmish map list and the head-to-head player list (back colour
+  "Transparent"); a black underline under "Are you sure" of CONFIRMABORT
+  (hi colour "JhighLightText", lower-case h); two black 45 x 20 boxes
+  behind "Yes" / "No" of the PLAY_ATREIDES / HARKONNEN / ORDOS questions
+  (buttons whose four colours are "Transparent"). The port draws them as
+  the original does.
+- **awaiting decision — the value bar's number box above a game
+  (original defect, not reproduced: it shows uninitialised memory).** A
+  value bar whose number back colour is 0 saves the screen behind its
+  number box on its first draw, except in game state 2 (`0x474f70`): the
+  box then shows the never-written image from `CreateTImage` (HeapAlloc
+  without zeroing). The port leaves the screen there as it is, as for a
+  page outside the game. No shipped in-game page has such a value bar
+  with its number shown (theirs are VALUEBAR_NOVAL with a Black back).
 
 ## Menus: map-selection screen
 

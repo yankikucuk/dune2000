@@ -203,7 +203,7 @@ static void add_header(MenuSystem *menu, MenuPage *page, const char *name, int x
 {
     MenuColour white = menu_colour(menu, "White");
     bool underline = strcmp(name, "title") == 0;
-    const MenuTextBoxSpec spec = {name, x, y, width, height, COLOUR_NONE, white, COLOUR_NONE, white, key, NULL,
+    const MenuTextBoxSpec spec = {name, x, y, width, height, MENU_COLOUR_TRANSPARENT, white, MENU_COLOUR_TRANSPARENT, white, key, NULL,
                                   TEXT_CENTRE, underline};
     menu_add_text_box(menu, page, &spec);
 }
@@ -214,7 +214,7 @@ static void add_cell(MenuSystem *menu, MenuPage *page, const char *format, int r
 {
     char name[32];
     snprintf(name, sizeof name, format, row);
-    const MenuTextBoxSpec spec = {name, x, y, width, 0x18, COLOUR_NONE, COLOUR_NONE, COLOUR_NONE, colour, NULL, text,
+    const MenuTextBoxSpec spec = {name, x, y, width, 0x18, MENU_COLOUR_TRANSPARENT, MENU_COLOUR_TRANSPARENT, MENU_COLOUR_TRANSPARENT, colour, NULL, text,
                                   TEXT_LEFT, false};
     menu_add_text_box(menu, page, &spec);
 }
@@ -260,7 +260,7 @@ static void open_practice_score(MenuSystem *menu, MenuPage *page, const ScoreSta
         char key[24], name[24];
         snprintf(key, sizeof key, "NetColour%d", record->colour);
         snprintf(name, sizeof name, "icon%d", row);
-        menu_add_group_box(menu, page, name, 0x57, y + 1, 0x18, 0x18, COLOUR_NONE, COLOUR_NONE,
+        menu_add_group_box(menu, page, name, 0x57, y + 1, 0x18, 0x18, MENU_COLOUR_TRANSPARENT, MENU_COLOUR_TRANSPARENT,
                            record->house < 3 ? ICONS[record->house] : NULL);
         add_cell(menu, page, "name%d", row, 0x71, y, 0x7c, menu_colour(menu, key), practice_row_name(menu, stats, order[row]));
         add_number_cell(menu, page, "unitdest%d", row, 0xeb, y, 0x45, grey, record->units_destroyed);
@@ -408,7 +408,7 @@ static void finish_count(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
 static void add_table_text(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width,
                            const char *text, MenuTextAlign align)
 {
-    const MenuTextBoxSpec spec = {name, x, y, width, 0xf, COLOUR_NONE, COLOUR_NONE, COLOUR_NONE,
+    const MenuTextBoxSpec spec = {name, x, y, width, 0xf, MENU_COLOUR_TRANSPARENT, MENU_COLOUR_TRANSPARENT, MENU_COLOUR_TRANSPARENT,
                                   menu_colour(menu, "White"), NULL, text, align, false};
     menu_add_text_box(menu, page, &spec);
 }
@@ -426,7 +426,7 @@ static void add_table_row(MenuSystem *menu, MenuPage *page, const HighScoreTable
     char name[24], text[32];
     snprintf(name, sizeof name, "name%d", row);
     if (row == table->new_slot) {
-        MenuWidget *edit = menu_add_edit_box(menu, page, name, 0x6e, y, 0x64, 0xf, COLOUR_NONE, COLOUR_NONE,
+        MenuWidget *edit = menu_add_edit_box(menu, page, name, 0x6e, y, 0x64, 0xf, MENU_COLOUR_TRANSPARENT, MENU_COLOUR_TRANSPARENT,
                                              menu_colour(menu, "White"), true);
         if (edit != NULL) {
             menu_widget_set_text(edit, slot->name);
@@ -471,7 +471,7 @@ static void build_table(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
         snprintf(variable, sizeof variable, "gHighScore%d", row);
         menu_set_string(menu, variable, "");
     }
-    MenuColour none = COLOUR_NONE;
+    MenuColour none = MENU_COLOUR_TRANSPARENT;
     menu_add_group_box(menu, page, "hs_border", 0x5a, 0xe9, 0xa, 0xa, none, none, "hs_table");
     add_table_text(menu, page, "high_scores", 0x5a, 0xdc, 0x19a, text_of(menu, "SS_HighScore"), TEXT_CENTRE);
     add_table_text(menu, page, "name", 0x6e, 0xeb, 0x64, text_of(menu, "SS_Name"), TEXT_LEFT);

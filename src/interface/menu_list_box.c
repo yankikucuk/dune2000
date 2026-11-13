@@ -270,8 +270,8 @@ void menu_list_add_entry(MenuSystem *menu, MenuPage *page, MenuWidget *list, con
     int index = list->entry_count;
     free(list->entries[index]);
     list->entries[index] = strdup(text);
-    /* colour 0 (here COLOUR_NONE) is the list's font colour */
-    list->entry_colours[index] = colour != COLOUR_NONE ? colour : list->colour[1];
+    /* colour 0 (here MENU_COLOUR_TRANSPARENT) is the list's font colour */
+    list->entry_colours[index] = colour != MENU_COLOUR_TRANSPARENT ? colour : list->colour[1];
     list->entry_data[index] = data;
     list->entry_marks[index] = 0;
     list->entry_count++;
@@ -559,9 +559,9 @@ void menu_list_draw(MenuSystem *menu, Framebuffer *buffer, MenuWidget *list)
     /* 0x470c25: the region picture is the box's background; a transparent
        box (back colour 0) restores the screen it saved, which a full
        redraw leaves as it is; either way the rows are not cleared */
-    bool has_back = list->image[0] != NULL || back == COLOUR_NONE;
+    bool has_back = list->image[0] != NULL || back == MENU_COLOUR_TRANSPARENT;
     if (list->image[0] != NULL) menu_blit_image(buffer, &(ClipRect){0, 0, SCREEN_WIDTH, SCREEN_HEIGHT}, list->image[0], list->x, list->y, true);
-    else if (!has_back) menu_bevel_box(buffer, list->x, list->y, list->width, list->height, back, highlight, highlight);
+    else if (!has_back) menu_bevel_box(menu, buffer, list->x, list->y, list->width, list->height, back, highlight, highlight);
     bool show_scroll = list->height >= SCROLL_BAR_HEIGHT && !list->cropped;
     int font_height = menu_font_height(menu);
     int left = list->x, top = list->y, right = list->x + list->width;
@@ -572,8 +572,8 @@ void menu_list_draw(MenuSystem *menu, Framebuffer *buffer, MenuWidget *list)
         /* 0x470d2b: entry 0 is the empty slot, shown on the top row */
         index++;
         if (!has_back) {
-            if (list->selected == 0) menu_bevel_box(buffer, left, top, right - left, font_height, highlight, back, back);
-            else if (!list->no_highlight) menu_bevel_box(buffer, left, top, right - left, font_height, back, back, back);
+            if (list->selected == 0) menu_bevel_box(menu, buffer, left, top, right - left, font_height, highlight, back, back);
+            else if (!list->no_highlight) menu_bevel_box(menu, buffer, left, top, right - left, font_height, back, back, back);
         }
         menu_draw_string(menu, buffer, left + 5, top, menu_text(menu, menu_text_id(menu, "EmptySlot")), font);
         rows = 1;
@@ -582,12 +582,12 @@ void menu_list_draw(MenuSystem *menu, Framebuffer *buffer, MenuWidget *list)
     while (index < (uint16_t)list->entry_count) {
         if (list->multi_select) {
             if (list->entry_marks[index] != 0 && !list->no_highlight) {
-                menu_bevel_box(buffer, left, top, right - left, font_height, highlight, back, back);
+                menu_bevel_box(menu, buffer, left, top, right - left, font_height, highlight, back, back);
             }
         } else if ((uint16_t)list->selected == index + 1 && !list->no_highlight) {
-            menu_bevel_box(buffer, left, top, right - left, font_height, highlight, back, back);
+            menu_bevel_box(menu, buffer, left, top, right - left, font_height, highlight, back, back);
         } else if (!has_back) {
-            menu_bevel_box(buffer, left, top, right - left, font_height, back, back, back);
+            menu_bevel_box(menu, buffer, left, top, right - left, font_height, back, back, back);
         }
         if (list->entries[index] != NULL) {
             menu_draw_string(menu, buffer, left + 2, top, list->entries[index], list->entry_colours[index]);
@@ -600,7 +600,7 @@ void menu_list_draw(MenuSystem *menu, Framebuffer *buffer, MenuWidget *list)
     /* 0x472cea: the scroll bar */
     if (show_scroll) {
         int column = column_left(list), column_right = list->x + list->width;
-        menu_rect_frame(buffer, column, track_top(list), ARROW_SIZE, track_bottom(list) - track_top(list), frame);
+        menu_rect_frame(menu, buffer, column, track_top(list), ARROW_SIZE, track_bottom(list) - track_top(list), frame);
         int thumb_top = list->scrollable ? list->thumb_top : track_top(list);
         int thumb_bottom = list->scrollable ? list->thumb_bottom : track_bottom(list);
         if (list->image[1] != NULL) {
@@ -612,5 +612,5 @@ void menu_list_draw(MenuSystem *menu, Framebuffer *buffer, MenuWidget *list)
         draw_arrow(menu, buffer, list, &list->arrows[1]);
         draw_arrow(menu, buffer, list, &list->arrows[0]);
     }
-    menu_rect_frame(buffer, list->x, list->y, list->width, list->height, frame);
+    menu_rect_frame(menu, buffer, list->x, list->y, list->width, list->height, frame);
 }

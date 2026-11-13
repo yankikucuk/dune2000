@@ -184,7 +184,7 @@ void menu_value_bar_draw(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
     if (bar->image[0] != NULL) {
         menu_blit_clipped(buffer, bar->image[0], bar->x, bar->y, bar->x, bar->y, bar->x + bar->width, bar->y + bar->height);
     } else {
-        menu_bevel_box(buffer, bar->x, bar->y, bar->width, bar->height, bar->colour[0], bar->colour[2], bar->colour[3]);
+        menu_bevel_box(menu, buffer, bar->x, bar->y, bar->width, bar->height, bar->colour[0], bar->colour[2], bar->colour[3]);
     }
     if (bar->maximum == 0) return;     /* 0x4750a8: no thumb and no number */
     int thumb = bar->thumb_right - bar->thumb_left;
@@ -193,16 +193,20 @@ void menu_value_bar_draw(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
                           bar->y + bar->height);
     } else if (bar->dragging) {
         /* 0x4750e8: the dragged thumb looks pressed */
-        menu_bevel_box(buffer, bar->thumb_left, bar->y, thumb, bar->height, bar->colour[1], bar->colour[3], bar->colour[2]);
+        menu_bevel_box(menu, buffer, bar->thumb_left, bar->y, thumb, bar->height, bar->colour[1], bar->colour[3], bar->colour[2]);
     } else {
-        menu_bevel_box(buffer, bar->thumb_left, bar->y, thumb, bar->height, bar->colour[1], bar->colour[2], bar->colour[3]);
+        menu_bevel_box(menu, buffer, bar->thumb_left, bar->y, thumb, bar->height, bar->colour[1], bar->colour[2], bar->colour[3]);
     }
     if (!bar->shows_number) return;
     /* 0x47516e: a 0x28-pixel box one pixel right of the bar; with the back
-       colour 0 the original restores the screen it saved there, which a
-       full redraw leaves as it is */
+       colour 0 (Transparent) the original restores the screen it saved
+       there, which a full redraw leaves as it is (above a game the
+       original saved nothing, docs/KNOWN-DIFFERENCES.md) */
     int box_x = bar->x + bar->width + 1;
-    menu_bevel_box(buffer, box_x, bar->y, NUMBER_BOX_WIDTH, bar->height, bar->colour[5], bar->colour[5], bar->colour[5]);
+    if (bar->colour[5] != MENU_COLOUR_TRANSPARENT) {
+        menu_bevel_box(menu, buffer, box_x, bar->y, NUMBER_BOX_WIDTH, bar->height, bar->colour[5], bar->colour[5],
+                       bar->colour[5]);
+    }
     char number[16];
     snprintf(number, sizeof number, "%d", bar->value);   /* _itoa (0x4b8ef0), base 10, of the value as an int */
     menu_draw_string(menu, buffer, box_x + 3, bar->y, number, bar->colour[4]);

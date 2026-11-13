@@ -50,6 +50,13 @@ static void build_colours(UibTable *table)
     EXPECT(uib_parse(bytes, (size_t)(p - bytes), UIB_COLOURS, table));
 }
 
+/* The 16-bit word a colours.uib row draws as (ColourToPixel16 0x4174f0, 5:5:5). */
+static uint16_t row_pixel(const MenuSystem *menu, const char *name)
+{
+    uint32_t rgb = menu_colour_rgb(menu, menu_colour((MenuSystem *)menu, name));
+    return rgb15((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+}
+
 static void write_file(const char *path, const char *text)
 {
     FILE *stream = fopen(path, "wb");
@@ -453,6 +460,7 @@ static void test_globe_page(void)
     EXPECT(menu->globe != NULL && menu->globe->offered[0] == 9 && menu->globe->offered[1] == 0);
     MenuPage *page = menu_top(menu);
     Framebuffer *buffer = calloc(1, sizeof *buffer);
+    buffer->true_colour = true;
     InputState input;
     unsigned now = 1000;
     /* no region pictures here: the map fade alone, 9 frames; clicks are dropped */
@@ -460,7 +468,7 @@ static void test_globe_page(void)
     menu_update(menu, &input, now += 16);
     EXPECT(globe_revealing(menu) && !menu->input_enabled);
     menu_draw(menu, buffer);
-    EXPECT(buffer->pixels[331 * SCREEN_WIDTH + 159] != (uint8_t)menu_colour(menu, "Red"));   /* widgets covered */
+    EXPECT(buffer->rgb[331 * SCREEN_WIDTH + 159] != row_pixel(menu, "Red"));   /* widgets covered */
     for (int i = 0; i < 9; i++) {
         frame(&input, 400, 360, i == 3, i == 4);
         menu_update(menu, &input, now += 16);
@@ -471,8 +479,8 @@ static void test_globe_page(void)
     EXPECT(marker->x == 211 && marker->y == 74 && marker->width == 72 && marker->height == 70);
     EXPECT(marker->frame_count == 20 && marker->fps == 14 && marker->mode == ANIM_LOOP_FORWARD_CYCLE && marker->frame == 0);
     menu_draw(menu, buffer);
-    EXPECT(buffer->pixels[331 * SCREEN_WIDTH + 159] == (uint8_t)menu_colour(menu, "Red"));   /* widgets back */
-    uint8_t under_marker = buffer->pixels[100 * SCREEN_WIDTH + 240];
+    EXPECT(buffer->rgb[331 * SCREEN_WIDTH + 159] == row_pixel(menu, "Red"));   /* widgets back */
+    uint16_t under_marker = buffer->rgb[100 * SCREEN_WIDTH + 240];
     /* drawn only from its first step, 1000 / 14 = 71 ms later, at frame 1 */
     frame(&input, 400, 360, false, false);
     menu_update(menu, &input, now += 70);
@@ -480,7 +488,7 @@ static void test_globe_page(void)
     menu_update(menu, &input, now += 1);
     EXPECT(!marker->hidden_until_step && marker->frame == 1);
     menu_draw(menu, buffer);
-    EXPECT(buffer->pixels[100 * SCREEN_WIDTH + 240] != under_marker);
+    EXPECT(buffer->rgb[100 * SCREEN_WIDTH + 240] != under_marker);
     for (int i = 0; i < 19; i++) menu_update(menu, &input, now += 71);
     EXPECT(marker->frame == 0);                                     /* an endless forward loop of 20 */
     /* the attack cursor over the offered region only */
@@ -704,9 +712,9 @@ static void test_save_pages(MenuSystem *menu)
     snprintf(edit->name, sizeof edit->name, "saveEdit");
     button->type = WIDGET_BUTTON;
     menu->pages[menu->page_count++] = save;
-    menu_list_add(menu, save, list, "", COLOUR_NONE);       /* the empty slot, entry 0 */
-    menu_list_add(menu, save, list, "newest", COLOUR_NONE);
-    menu_list_add(menu, save, list, "older", COLOUR_NONE);
+    menu_list_add(menu, save, list, "", MENU_COLOUR_TRANSPARENT);       /* the empty slot, entry 0 */
+    menu_list_add(menu, save, list, "newest", MENU_COLOUR_TRANSPARENT);
+    menu_list_add(menu, save, list, "older", MENU_COLOUR_TRANSPARENT);
     add_line(menu, save, button, "UICheckSaveGame saveList saveEdit");
     MenuRequest request;
 
@@ -931,8 +939,8 @@ int main(void)
 
     MenuSystem *menu = calloc(1, sizeof *menu);
     EXPECT(menu_init(menu, &data, TEST_ROOT, &hud));
-    EXPECT(menu_colour(menu, "Transparent") == COLOUR_NONE && menu_colour(menu, "NONE") == COLOUR_NONE);
-    EXPECT(menu_colour(menu, "White") != COLOUR_NONE);
+    EXPECT(menu_colour(menu, "Transparent") == MENU_COLOUR_TRANSPARENT && menu_colour(menu, "NONE") == MENU_COLOUR_TRANSPARENT);
+    EXPECT(menu_colour(menu, "White") != MENU_COLOUR_TRANSPARENT);
 
     /* ---- opening a page ---- */
     EXPECT(menu_open(menu, "ONE"));
@@ -1175,8 +1183,9 @@ int main(void)
 
     /* ---- drawing runs without a background ---- */
     Framebuffer *buffer = calloc(1, sizeof *buffer);
+    buffer->true_colour = true;
     menu_draw(menu, buffer);
-    EXPECT(buffer->pixels[150 * SCREEN_WIDTH + 100] == (uint8_t)menu_colour(menu, "Red"));   /* the group box border */
+    EXPECT(buffer->rgb[150 * SCREEN_WIDTH + 100] == row_pixel(menu, "Red"));   /* the group box border, exact */
     free(buffer);
     test_command_rules(menu);
     test_navigation_rules(menu);

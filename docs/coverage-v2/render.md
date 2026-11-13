@@ -104,12 +104,12 @@ fade), `src/core/particles.c`, `src/main.c` (palette set-up, present).
 |---|---|---|---|---|
 | 0x418a20 | DrawLineClipTImage | src/interface/game_view.c:75 | EXACT | Horizontal and vertical lines with both ends, clamped to the clip; the port has no slanted callers. |
 | 0x418e40 | DrawRectClipTImage | src/interface/game_view.c:333 | EXACT | Top, bottom, left, right. |
-| 0x415260 | DrawRectFrame | src/interface/hud.c (0x415260 boxes) | DIFFERENT-kept | Inlined at the callers (areas 8 and 9). In 16-bit the colour is the nearest palette entry shown through the palette, not ColourToPixel16's exact word (KNOWN-DIFFERENCES, open). |
-| 0x415310 | FillRect | src/render/framebuffer.c:95 | DIFFERENT-kept | As above (colour by palette index). |
-| 0x415570 | DrawHLine | src/render/framebuffer.c | DIFFERENT-kept | As above. |
-| 0x415640 | DrawVLine | src/render/framebuffer.c | DIFFERENT-kept | As above. |
-| 0x4156f0 | DrawBevelBoxText | src/interface/menu.c | EXACT | Text centred with the font's first glyph height; colour caveat as above. |
-| 0x415780 | DrawBevelBox | src/interface/tooltip.c, src/interface/menu.c | EXACT | Fill, then left light, bottom dark, right dark, top light. |
+| 0x415260 | DrawRectFrame | src/interface/menu.c `menu_rect_frame`, src/interface/hud.c (0x415260 boxes) | FIXED | Left, bottom, right, top in one colour; the colour is `0x00RRGGBB`: the ColourToPixel16 word in 16-bit, the nearest of entries 2..255 of the shown palette in 8-bit (`menu_pen`, `HudPen`); the menus passed palette indexes shown through the palette before. |
+| 0x415310 | FillRect | src/interface/menu.c `fill_pen`, src/interface/tooltip.c `fill_pen` | FIXED | As above: exact word / nearest entry 2..255; nothing for a width or height of 0 or less (the 8-bit path's run-away count on a negative width is not reproduced: no caller passes one). |
+| 0x415570 | DrawHLine | src/interface/menu.c `menu_hline` | FIXED | As above (text box underline, edit box cursor). |
+| 0x415640 | DrawVLine | src/interface/menu.c `menu_bevel_box`, `menu_rect_frame` | FIXED | As above. |
+| 0x4156f0 | DrawBevelBoxText | src/interface/menu.c | FIXED | Text centred with the font's first glyph height; box and text in the exact colours (were palette indexes). |
+| 0x415780 | DrawBevelBox | src/interface/tooltip.c, src/interface/menu.c | FIXED | Fill, then left light, bottom dark, right dark, top light; every colour drawn, row 0 (Transparent) as black (the menus skipped it before). |
 | 0x416290 | CenterRectInImage | src/interface/menu.c | EXACT | Signed centring, area 8. |
 
 ## Fonts and text
@@ -121,14 +121,14 @@ fade), `src/core/particles.c`, `src/main.c` (palette set-up, present).
 | 0x415c50 | FreeAllFonts | src/data/font.c:74 | N/A-in-port | Memory release. |
 | 0x415c90 | FreeFont | src/data/font.c:74 | N/A-in-port | Memory release. |
 | 0x415cf0 | InitFonts | - | N/A-in-port | Memory set-up. |
-| 0x415d20 | DrawString | src/interface/hud.c:37 | FIXED | The mapped character decides the space; a glyph ending at or past the right edge or past the bottom is skipped whole. Colours: callers pass palette indexes (KNOWN-DIFFERENCES, open, for 16-bit). |
+| 0x415d20 | DrawString | src/interface/hud.c:37 | FIXED | The mapped character decides the space; a glyph ending at or past the right edge or past the bottom is skipped whole. Colours: every caller passes the `0x00RRGGBB` form as a pen (exact word in 16-bit, nearest of entries 2..255 in 8-bit): area 9 through `hud_pen`, area 8 through `menu_pen`. |
 | 0x415e70 | DrawStringRight | src/interface/hud.c (score panel) | EXACT | `right - TextWidth`. |
 | 0x415eb0 | DrawStringRamp | src/interface/hud.c:57 | FIXED | The 'FontCol' ramp g_50f2dc: entries 0..15 of FONTCOL.FPL (black outline, red ink), 16-bit words exact; the port drew the white row 240..255. |
 | 0x415f90 | DrawStringBlend | src/interface/credits_page.c | EXACT | 16-bit `(old * (32 - L) + c * L) / 32` per channel, 8-bit plain index; area 8's credits page. |
 | 0x4160d0 | TextWidth | src/data/font.c:99 | FIXED | Mapped space test (the raw byte before). |
 | 0x416170 | DrawStringCentered | src/interface/hud.c, src/interface/tooltip.c, src/interface/credits_page.c | DIFFERENT-kept | Callers centre with a signed half; the original's logical shift (`shr`) sends a text wider than its box far right. No shipped text is wider than its box. |
 | 0x4161d0 | DrawStringCenteredRamp | src/interface/hud.c (Ready / Hold) | EXACT | Area 9 draws the pulsing ramp g_510134. |
-| 0x416230 | DrawStringCenteredBlend | src/interface/credits_page.c | EXACT | Area 8. |
+| 0x416230 | DrawStringCenteredBlend | src/interface/credits_page.c | FIXED | Area 8; the blend colour is the exact word of 'White' (was the palette entry's lookup). |
 | 0x4162c0 | FontHeight | src/data/font.h (line_height) | EXACT | Byte 4. |
 | 0x4162e0 | LoadFontPalette | src/main.c:486 | FIXED | Entries 0..15 of the .fpl, 8-bit nearest of entries 2..255, 16-bit ColourToPixel16. |
 | 0x4164d0 | FindFreeFontPalette | - | N/A-in-port | Handle bookkeeping. |

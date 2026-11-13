@@ -100,6 +100,7 @@ static void print_usage(void)
             "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]\n"
             "                [--dump-click X,Y[,left|right|hold[,T]] ... [--dump-click-ticks N]]   (development: click there, play N more ticks, up to 16 times)\n"
             "                [--dump-campaign A|H|O,N] [--dump-ms 2000]] [--depth 8|16]\n"
+            "                (--dump-page with a map or mission: that page above the game, e.g. INGAME)\n"
             "                [--self-test-skirmish defaults|0..5]   (start a skirmish from its page, headless)\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
 }
@@ -729,6 +730,23 @@ static int run_dump(Session *session, const char *path)
 {
     Framebuffer *frame = calloc(1, sizeof *frame);
     const char *page = session->options->dump_page;
+    if (page != NULL && session->in_game) {
+        /* with a map or mission: the page opened above the running game, as
+           ESC opens the in-game menu, drawn in the game's depth (--depth) */
+        MenuSystem *menu = &session->menu;
+        menu->over_game = true;
+        if (!menu_open(menu, page)) return 1;
+        InputState input = {0};
+        begin_frame(frame, session, &session->game_palette, true);
+        for (unsigned t = 0; t < (unsigned)session->options->dump_ms; t += 16) {
+            menu_update(menu, &input, t);
+            draw_frame(frame, session, false);
+            menu_draw(menu, frame);
+        }
+        bool written = write_ppm(path, frame, &session->game_palette);
+        free(frame);
+        return written ? 0 : 1;
+    }
     if (page != NULL) {
         /* the page above the main menu, after --dump-ms of animation (two seconds) */
         MenuSystem *menu = &session->menu;

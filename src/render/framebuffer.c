@@ -92,27 +92,6 @@ void framebuffer_blit_transparent(Framebuffer *buffer, const ClipRect *clip, int
     }
 }
 
-void framebuffer_fill(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, int height, uint8_t colour)
-{
-    int left = x < clip->left ? clip->left : x;
-    int top = y < clip->top ? clip->top : y;
-    int right = x + width > clip->right ? clip->right : x + width;
-    int bottom = y + height > clip->bottom ? clip->bottom : y + height;
-    for (int row = top; row < bottom; row++) {
-        for (int column = left; column < right; column++) put_index(buffer, row * SCREEN_WIDTH + column, colour);
-    }
-}
-
-void framebuffer_hline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, uint8_t colour)
-{
-    framebuffer_fill(buffer, clip, x, y, width, 1, colour);
-}
-
-void framebuffer_vline(Framebuffer *buffer, const ClipRect *clip, int x, int y, int height, uint8_t colour)
-{
-    framebuffer_fill(buffer, clip, x, y, 1, height, colour);
-}
-
 void framebuffer_copy_rect(Framebuffer *buffer, const uint8_t *source, int x, int y, int width, int height)
 {
     for (int row = y; row < y + height && row < SCREEN_HEIGHT; row++) {

@@ -271,7 +271,7 @@ First pass:
 | 0x00425230 | `CInterface_EnableAll_425230` | interface-input.md | menu.c page_uncovered | MISSING->ADDED |  |
 | 0x00425380 | `CreateCredits_425380` | credits.md | credits_page.c | EXACT |  |
 | 0x004255d0 | `FreeCredits_4255d0` | credits.md | credits_page.c | EXACT |  |
-| 0x00425630 | `UpdateCredits_425630` | credits.md | credits_page.c | EXACT | 5:5:5 blend only |
+| 0x00425630 | `UpdateCredits_425630` | credits.md | credits_page.c | FIXED | 5:5:5 blend only; third pass: 'White' as the exact word (DrawStringCentered / Blend) |
 | 0x004258f0 | `CreateScoreMP_4258f0` | score.md | score.c | EXACT |  |
 | 0x00425930 | `CreateScore_425930` | score.md | score.c | FIXED | enemy record of the mission just played |
 | 0x00425d70 | `FreeScore_425d70` | score.md | score.c | EXACT |  |
@@ -489,16 +489,16 @@ First pass:
 | 0x0046da00 | `CButton_SetFontColours_46da00` | button.md | - | N/A-in-port | callers are lobby code |
 | 0x0046da20 | `CButton_SetPressed_46da20` | button.md | menu.c mouse_up | EXACT |  |
 | 0x0046da60 | `CButton_TrackMouse_46da60` | button.md | menu.c hover | EXACT |  |
-| 0x0046dae0 | `CButton_Draw_46dae0` | button.md | menu.c draw_button | FIXED | bevel box without a down picture; shift needs commands; the disabled font colour remains (port only, open) |
+| 0x0046dae0 | `CButton_Draw_46dae0` | button.md | menu.c draw_button | FIXED | bevel box without a down picture; shift needs commands; the disabled font colour remains (port only, open); third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black |
 | 0x0046de10 | `CToggleButton_ctor_46de10` | toggle-button.md | menu.c load_record, button_pictures | FIXED | second caption |
 | 0x0046e050 | `CToggleButton_dtor_46e050` | toggle-button.md | - | EXACT |  |
 | 0x0046e0f0 | `CToggleButton_SetPressed_46e0f0` | toggle-button.md | menu.c mouse_up | EXACT |  |
 | 0x0046e130 | `CToggleButton_TrackMouse_46e130` | toggle-button.md | menu.c track_button | MISSING->ADDED | |
-| 0x0046e1b0 | `CToggleButton_Draw_46e1b0` | toggle-button.md | menu.c draw_button | FIXED | down look while pressed; caption by state; shift only with the state set |
+| 0x0046e1b0 | `CToggleButton_Draw_46e1b0` | toggle-button.md | menu.c draw_button | FIXED | down look while pressed; caption by state; shift only with the state set; third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black |
 | 0x0046e5b0 | `CGroupBox_ctor_46e5b0` | group-box.md | menu.c menu_add_group_box | FIXED | picture size |
 | 0x0046e6f0 | `CGroupBox_dtor_46e6f0` | group-box.md | - | EXACT |  |
 | 0x0046e760 | `CGroupBox_SetfBackImageName_46e760` | group-box.md | menu.c menu_group_box_set_picture | FIXED | size taken |
-| 0x0046e870 | `CGroupBox_Draw_46e870` | group-box.md | menu.c draw_page | EXACT |  |
+| 0x0046e870 | `CGroupBox_Draw_46e870` | group-box.md | menu.c draw_page | FIXED | third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black (a Transparent back fills black: no test of row 0 here) |
 | 0x0046e910 | `CListBox_ctor_46e910` | list-box.md | menu_list_box.c menu_list_construct | FIXED | rows h / fh; empty slot a NULL entry; arrow buttons with picture sizes; thumb on the track |
 | 0x0046eda0 | `CListBox_dtor_46eda0` | list-box.md | menu.c free_page | EXACT |  |
 | 0x0046ef10 | `CListBox_SetfEntryArraySize_46ef10` | list-box.md | menu_list_box.c set_array_size | FIXED | growing arrays |
@@ -515,15 +515,15 @@ First pass:
 | 0x004705c0 | `CListBox_DragThumb_4705c0` | list-box-input.md | menu_list_box.c menu_list_drag_thumb | FIXED | grab offset, ends, signed division |
 | 0x00470830 | `CListBox_TrackArrowButtons_470830` | list-box-input.md | menu_list_box.c menu_list_track_arrows | MISSING->ADDED | |
 | 0x00470880 | `CListBox_OnMouseUp_470880` | list-box-input.md | menu_list_box.c menu_list_mouse_up | MISSING->ADDED | scroll by one on release |
-| 0x00470ac0 | `CListBox_Draw_470ac0` | list-box-draw.md | menu_list_box.c menu_list_draw | FIXED | region picture as background, empty slot, highlight, scroll bar, arrows, frame; network parts N/A |
+| 0x00470ac0 | `CListBox_Draw_470ac0` | list-box-draw.md | menu_list_box.c menu_list_draw | FIXED | region picture as background, empty slot, highlight, scroll bar, arrows, frame; network parts N/A; third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black: the frame and track outline in a Transparent frame colour are black |
 | 0x00472eb4 | `not` | list-box-draw.md | - | N/A-in-port | not code |
 | 0x00472f00 | `CCheckBox_ctor_472f00` | check-box.md | menu.c load_record | FIXED | picture sizes |
 | 0x00473110 | `CCheckBox_dtor_473110` | check-box.md | - | EXACT |  |
-| 0x004731b0 | `CCheckBox_Draw_4731b0` | check-box.md | menu.c draw_checkbox | EXACT |  |
+| 0x004731b0 | `CCheckBox_Draw_4731b0` | check-box.md | menu.c draw_checkbox | FIXED | third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black |
 | 0x00473320 | `CMultiStateBox_ctor_473320` | check-box.md | menu.c load_record | FIXED | ten colours and pictures, picture sizes |
 | 0x00473450 | `CMultiStateBox_dtor_473450` | check-box.md | - | EXACT |  |
 | 0x004734c0 | `CCheckBox_OnClick_4734c0` | check-box.md | menu.c mouse_down | EXACT |  |
-| 0x004734d0 | `CMultiStateBox_Draw_4734d0` | check-box.md | menu.c draw_multistate | FIXED | border only without a picture |
+| 0x004734d0 | `CMultiStateBox_Draw_4734d0` | check-box.md | menu.c draw_multistate | FIXED | border only without a picture; third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black |
 | 0x00473580 | `CEditBox_ctor_473580` | text-and-edit-box.md | menu.c build_widget | EXACT | buffer 200 vs 0x320 |
 | 0x00473620 | `CEditBox_dtor_473620` | text-and-edit-box.md | - | EXACT |  |
 | 0x00473690 | `CEditBox_CursorLeft_473690` | text-and-edit-box.md | menu.c key_text | EXACT |  |
@@ -531,16 +531,16 @@ First pass:
 | 0x00473700 | `CEditBox_Delete_473700` | text-and-edit-box.md | menu.c edit_delete_at_cursor | EXACT |  |
 | 0x004737b0 | `CEditBox_Backspace_4737b0` | text-and-edit-box.md | menu.c edit_backspace | EXACT |  |
 | 0x00473890 | `CEditBox_InsertChar_473890` | text-and-edit-box.md | menu.c edit_insert | EXACT |  |
-| 0x00473950 | `CEditBox_Draw_473950` | text-and-edit-box.md | menu.c draw_editbox | FIXED | cursor drawn before the text |
+| 0x00473950 | `CEditBox_Draw_473950` | text-and-edit-box.md | menu.c draw_editbox | FIXED | cursor drawn before the text; third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black; back 0 keeps the screen and frames it only for a border that is not 0, else a bevel box edged in the border colour; the cursor drawn whatever the font colour |
 | 0x00473db0 | `CTextBox_ctor_473db0` | text-and-edit-box.md | menu.c add_text_box | EXACT | |
 | 0x00473e60 | `CTextBox_dtor_473e60` | text-and-edit-box.md | - | EXACT |  |
-| 0x00473ed0 | `CTextBox_Draw_473ed0` | text-and-edit-box.md | menu.c draw_textbox | FIXED | one line; opaque centred box as DrawBevelBoxText |
+| 0x00473ed0 | `CTextBox_Draw_473ed0` | text-and-edit-box.md | menu.c draw_textbox | FIXED | one line; opaque centred box as DrawBevelBoxText; third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black; the underline whatever the hi colour |
 | 0x004743f0 | `CValueBar_ctor_4743f0` | value-bar.md | menu_value_bar.c menu_value_bar_construct | FIXED | region picture size, thumb rectangle |
 | 0x00474760 | `CValueBar_dtor_474760` | value-bar.md | - | EXACT |  |
 | 0x00474810 | `CValueBar_AutoRepeat_474810` | value-bar.md | menu_value_bar.c menu_value_bar_auto_repeat | MISSING->ADDED | 200 ms steps |
 | 0x00474a00 | `CValueBar_OnMouseDown_474a00` | value-bar.md | menu_value_bar.c menu_value_bar_mouse_down | FIXED | grab or step and repeat |
 | 0x00474d90 | `CValueBar_OnDrag_474d90` | value-bar.md | menu_value_bar.c menu_value_bar_drag | FIXED | grab offset, x87 value |
-| 0x00474f70 | `CValueBar_Draw_474f70` | value-bar.md | menu_value_bar.c menu_value_bar_draw | FIXED | thumb rectangle, pressed bevel |
+| 0x00474f70 | `CValueBar_Draw_474f70` | value-bar.md | menu_value_bar.c menu_value_bar_draw | FIXED | thumb rectangle, pressed bevel; third pass: exact colours (`menu_pen`), every colour drawn, row 0 as black; the number box only for a number back colour that is not 0 |
 | 0x00475240 | `CAnimation_ctor_475240` | animation.md | menu.c menu_add_animation | DIFFERENT-kept | tga for the three main-menu strips, else bmp; fps 0 -> 10 (fatal in the original) |
 | 0x004754e0 | `CAnimation_dtor_4754e0` | animation.md | - | EXACT |  |
 | 0x00475570 | `CAnimation_SetMode_475570` | animation.md | menu.c menu_animation_set_mode | FIXED | same mode does nothing |
@@ -558,7 +558,7 @@ First pass:
 | 0x00475d50 | `GetIntToken_475d50` | strings-and-samples.md | menu.c parse_pair | EXACT |  |
 | 0x00475da0 | `GetToken_475da0` | strings-and-samples.md | menu.c split_tokens, ui_script.c | EXACT | isspace vs space/tab |
 | 0x00475e90 | `CountTokens_475e90` | strings-and-samples.md | menu_commands.c menu_command_parse | EXACT |  |
-| 0x00475f10 | `FindColour_475f10` | strings-and-samples.md | menu.c menu_colour | EXACT |  |
+| 0x00475f10 | `FindColour_475f10` | strings-and-samples.md | menu.c menu_colour | FIXED | third pass: a widget keeps the row and draws its value (was a palette index; above the game the nearest game-palette entry) |
 | 0x00475f90 | `FindTextId_475f90` | strings-and-samples.md | menu_commands.c find_text_id | FIXED | last match wins, 0 when none |
 | 0x00475ff0 | `GetTextString_475ff0` | strings-and-samples.md | menu.c menu_text | EXACT |  |
 | 0x00476040 | `FindPageIndex_476040` | strings-and-samples.md | menu.c page_index | FIXED | case-sensitive, unknown is row 0 |

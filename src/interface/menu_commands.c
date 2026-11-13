@@ -638,7 +638,7 @@ static void string_if_value(MenuSystem *menu, MenuWidget *widget, int code, cons
 static void enter_text(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const char *key)
 {
     if (widget->type == WIDGET_LISTBOX) {
-        menu_list_add_wrapped(menu, page, widget, menu_text(menu, find_text_id(menu, key)), COLOUR_NONE);
+        menu_list_add_wrapped(menu, page, widget, menu_text(menu, find_text_id(menu, key)), MENU_COLOUR_TRANSPARENT);
         return;
     }
     if (widget->type == WIDGET_TEXTBOX) {
@@ -791,7 +791,7 @@ static void fill_track_list(MenuSystem *menu, MenuPage *page, MenuWidget *list)
         snprintf(key, sizeof key, "music_%s", listing->stems[i]);
         int id = menu_find_text_id(menu, key);
         if (id == 0) continue;
-        menu_list_add(menu, page, list, menu_text(menu, id), COLOUR_NONE);
+        menu_list_add(menu, page, list, menu_text(menu, id), MENU_COLOUR_TRANSPARENT);
         if (list->entry_count - 1 < MENU_LIST_ENTRIES) {
             text_copy(menu->track_stems[list->entry_count - 1], sizeof menu->track_stems[0], listing->stems[i]);
         }
@@ -1027,7 +1027,7 @@ static void ui_save_game(MenuSystem *menu, const char *list_name, const char *ed
     if (list->empty_slot) slot = (uint16_t)(slot - 1);
     bool new_slot = slot + 1 == list->entry_count;
     menu_request(menu, MENU_REQUEST_SAVE_SLOT, edit->text, new_slot ? -1 : slot);
-    menu_list_add(menu, save_page, list, edit->text, COLOUR_NONE);
+    menu_list_add(menu, save_page, list, edit->text, MENU_COLOUR_TRANSPARENT);
     menu_request(menu, MENU_REQUEST_HOUSE_VOICE, "GAMESAVED", 0);
     if (go_back_two) menu_navigate(menu, NAV_GO_BACK, "2", NULL, 2);
     else menu_navigate(menu, NAV_BACK, "", NULL, 0);

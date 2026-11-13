@@ -33,11 +33,6 @@ typedef struct HudAssets {
    2..255 to the 6-bit grey (g >> 2) + 3. */
 void hud_build_grey_remap(HudAssets *assets, const Palette *palette);
 
-/* Draw a string with the monochrome font (DrawString 0x415d20 through
-   BlitFontChar 0x419f90): a glyph that would end at or past the right
-   edge, or past the bottom, is skipped whole. */
-void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, uint8_t colour);
-
 /* A colour of the shapes and of DrawString's `colour == -1` form
    (0x415d45, 0x415570 ..): an `0x00RRGGBB` colour as the 8-bit frame gets
    it (NearestColour 0x419d90 of the 6-bit levels over entries 2..255 of
@@ -51,8 +46,9 @@ typedef struct HudPen {
 HudPen hud_pen(const HudAssets *assets, int red, int green, int blue);
 
 /* DrawString (0x415d20) with the monochrome font in a pen: every glyph
-   pixel that is not 0 takes the pen of the frame's depth; glyphs are
-   skipped whole as in hud_draw_text. */
+   pixel that is not 0 takes the pen of the frame's depth; a glyph that
+   would end at or past the right edge, or past the bottom, is skipped
+   whole (BlitFontChar 0x419f90). */
 void hud_draw_text_pen(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, HudPen pen);
 
 /* Draw a string with the colour font through the 'FontCol' ramp

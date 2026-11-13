@@ -108,16 +108,30 @@ bool menu_constant(const char *token, int32_t *out)
 
 MenuColour menu_colour(MenuSystem *menu, const char *name)
 {
-    if (name == NULL || name[0] == 0) return COLOUR_NONE;
-    if (strcmp(name, "Transparent") == 0 || strcmp(name, "None") == 0 || strcmp(name, "NONE") == 0) return COLOUR_NONE;
     /* case-sensitive like 0x475f10; an unknown name (the main menu's "grey",
        "JhighLightText") is row 0, Transparent */
+    if (name == NULL) return MENU_COLOUR_TRANSPARENT;
     int row = uib_find_key(&menu->data->colours, name);
-    if (row <= 0) return COLOUR_NONE;
-    if (!menu->over_game && menu_palette_named_index(row) > 0) return menu_palette_named_index(row);
-    uint32_t packed = menu->data->colours.entries[row].extra[0];
-    int blue = packed & 0xff, green = (packed >> 8) & 0xff, red = (packed >> 16) & 0xff;
-    return palette_matcher_index(active_matcher(menu), red, green, blue);
+    return row > 0 ? row : MENU_COLOUR_TRANSPARENT;
+}
+
+uint32_t menu_colour_rgb(const MenuSystem *menu, MenuColour colour)
+{
+    if (colour < 0 || (size_t)colour >= menu->data->colours.count) return 0;
+    return menu->data->colours.entries[colour].extra[0];
+}
+
+HudPen menu_pen(const MenuSystem *menu, const Framebuffer *buffer, MenuColour colour)
+{
+    uint32_t rgb = menu_colour_rgb(menu, colour);
+    int red = (rgb >> 16) & 0xff, green = (rgb >> 8) & 0xff, blue = rgb & 0xff;
+    HudPen pen = {0, rgb15(red, green, blue)};
+    /* the 8-bit index is searched only for an 8-bit frame, as each shape
+       does (gBitDepth 0x4e6cd8 == 8) */
+    if (!buffer->true_colour && menu->hud->palette != NULL) {
+        pen.index = palette_nearest_index(menu->hud->palette, red >> 2, green >> 2, blue >> 2);
+    }
+    return pen;
 }
 
 int menu_text_id(const MenuSystem *menu, const char *key)
@@ -1888,8 +1902,8 @@ int menu_font_height(const MenuSystem *menu)
 
 void menu_draw_string(MenuSystem *menu, Framebuffer *buffer, int x, int y, const char *text, MenuColour colour)
 {
-    if (colour == COLOUR_NONE || text == NULL || text[0] == 0) return;
-    hud_draw_text(buffer, menu->hud, x, y, text, (uint8_t)colour);
+    if (text == NULL || text[0] == 0) return;    /* 0x415da5: an empty string draws nothing */
+    hud_draw_text_pen(buffer, menu->hud, x, y, text, menu_pen(menu, buffer, colour));
 }
 
 void menu_draw_text_line(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
@@ -1903,33 +1917,55 @@ void menu_draw_text_line(MenuSystem *menu, Framebuffer *buffer, int x, int y, in
     menu_draw_string(menu, buffer, left, y + (height - menu_font_height(menu)) / 2, text, colour);
 }
 
-void menu_fill_rect(Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour)
+/* One pixel of a pen in the frame's depth; the original's shapes do not
+   clip (10-render/shapes.md), the port leaves out what lies off screen. */
+static void put_pen(Framebuffer *buffer, int x, int y, HudPen pen)
 {
-    if (colour != COLOUR_NONE) framebuffer_fill(buffer, &SCREEN_CLIP, x, y, width, height, (uint8_t)colour);
+    if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) return;
+    if (buffer->true_colour) buffer->rgb[y * SCREEN_WIDTH + x] = pen.pixel;
+    else buffer->pixels[y * SCREEN_WIDTH + x] = pen.index;
 }
 
-void menu_bevel_box(Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill, MenuColour light,
-                    MenuColour dark)
+/* FillRect (0x415310) of `width` x `height` pixels; nothing for a
+   width or height of 0 or less (the 16-bit path's tests). */
+static void fill_pen(Framebuffer *buffer, int x, int y, int width, int height, HudPen pen)
 {
-    menu_fill_rect(buffer, x, y, width, height, fill);
-    if (light != COLOUR_NONE) framebuffer_vline(buffer, &SCREEN_CLIP, x, y, height, (uint8_t)light);
-    if (dark != COLOUR_NONE) {
-        framebuffer_hline(buffer, &SCREEN_CLIP, x, y + height - 1, width, (uint8_t)dark);
-        framebuffer_vline(buffer, &SCREEN_CLIP, x + width - 1, y, height, (uint8_t)dark);
+    for (int row = 0; row < height; row++) {
+        for (int column = 0; column < width; column++) put_pen(buffer, x + column, y + row, pen);
     }
-    if (light != COLOUR_NONE) framebuffer_hline(buffer, &SCREEN_CLIP, x, y, width, (uint8_t)light);
+}
+
+void menu_hline(MenuSystem *menu, Framebuffer *buffer, int x, int y, int length, MenuColour colour)
+{
+    fill_pen(buffer, x, y, length, 1, menu_pen(menu, buffer, colour));
+}
+
+void menu_bevel_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill,
+                    MenuColour light, MenuColour dark)
+{
+    HudPen light_pen = menu_pen(menu, buffer, light), dark_pen = menu_pen(menu, buffer, dark);
+    fill_pen(buffer, x, y, width, height, menu_pen(menu, buffer, fill));
+    fill_pen(buffer, x, y, 1, height, light_pen);                  /* left (DrawVLine 0x415640) */
+    fill_pen(buffer, x, y + height - 1, width, 1, dark_pen);        /* bottom (DrawHLine 0x415570) */
+    fill_pen(buffer, x + width - 1, y, 1, height, dark_pen);        /* right */
+    fill_pen(buffer, x, y, width, 1, light_pen);                    /* top */
 }
 
 void menu_bevel_box_text(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill,
                          MenuColour light, MenuColour dark, const char *text, MenuColour text_colour)
 {
-    menu_bevel_box(buffer, x, y, width, height, fill, light, dark);
+    menu_bevel_box(menu, buffer, x, y, width, height, fill, light, dark);
     menu_draw_text_line(menu, buffer, x, y, width, height, text, text_colour, TEXT_CENTRE);
 }
 
-void menu_rect_frame(Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour)
+void menu_rect_frame(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour)
 {
-    menu_bevel_box(buffer, x, y, width, height, COLOUR_NONE, colour, colour);
+    /* DrawRectFrame (0x415260): left, bottom, right, top in one colour */
+    HudPen pen = menu_pen(menu, buffer, colour);
+    fill_pen(buffer, x, y, 1, height, pen);
+    fill_pen(buffer, x, y + height - 1, width, 1, pen);
+    fill_pen(buffer, x + width - 1, y, 1, height, pen);
+    fill_pen(buffer, x, y, width, 1, pen);
 }
 
 void menu_blit_image(Framebuffer *buffer, const ClipRect *clip, const UiImage *image, int x, int y, bool opaque)
@@ -1997,7 +2033,7 @@ static void draw_button(MenuSystem *menu, Framebuffer *buffer, const MenuWidget 
 static void draw_textbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
     const char *text = widget_text(menu, w);
-    bool transparent = w->colour[0] == COLOUR_NONE;
+    bool transparent = w->colour[0] == MENU_COLOUR_TRANSPARENT;
     int text_width = menu_text_width(menu, text);
     int dy = (w->height - menu_font_height(menu)) / 2;
     if (!transparent && w->align == TEXT_CENTRE) {
@@ -2005,13 +2041,11 @@ static void draw_textbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
                             w->colour[3]);
         return;
     }
-    if (!transparent) menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[2], w->colour[1]);
+    if (!transparent) menu_bevel_box(menu, buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[2], w->colour[1]);
     int left = w->align == TEXT_LEFT ? w->x + 5 : w->align == TEXT_RIGHT ? w->x + w->width - text_width - 5
                                                                           : w->x + (w->width - text_width) / 2;
     menu_draw_string(menu, buffer, left, w->y + dy, text, w->colour[3]);
-    if (w->underline && transparent && w->colour[1] != COLOUR_NONE) {
-        framebuffer_hline(buffer, &SCREEN_CLIP, left, w->y + dy + menu_font_height(menu), text_width, (uint8_t)w->colour[1]);
-    }
+    if (w->underline && transparent) menu_hline(menu, buffer, left, w->y + dy + menu_font_height(menu), text_width, w->colour[1]);
 }
 
 /* CCheckBox::Draw (0x4731b0): the checked / unchecked picture, else a box
@@ -2022,35 +2056,38 @@ static void draw_checkbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidge
 {
     const UiImage *image = w->checked ? w->image[0] : w->image[1];
     if (image != NULL) blit(buffer, image, w->x, w->y);
-    else if (w->checked) menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[1], w->colour[0], w->colour[0]);
-    else menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[2], w->colour[2]);
+    else if (w->checked) menu_bevel_box(menu, buffer, w->x, w->y, w->width, w->height, w->colour[1], w->colour[0], w->colour[0]);
+    else menu_bevel_box(menu, buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[2], w->colour[2]);
     MenuColour text_colour = w->checked ? w->colour[1] : w->colour[0];
     menu_draw_text_line(menu, buffer, w->x, w->y, w->width, w->height, widget_text(menu, w), text_colour, TEXT_CENTRE);
 }
 
 /* CMultiStateBox::Draw (0x4734d0): the state's picture, else a box of the
    state's colour framed in the border colour. */
-static void draw_multistate(Framebuffer *buffer, const MenuWidget *w)
+static void draw_multistate(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
     int state = (uint8_t)w->state < 10 ? (uint8_t)w->state : 0;
     if (w->image[state] != NULL) {
         blit(buffer, w->image[state], w->x, w->y);
         return;
     }
-    menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[1 + state], w->colour[0], w->colour[0]);
+    menu_bevel_box(menu, buffer, w->x, w->y, w->width, w->height, w->colour[1 + state], w->colour[0], w->colour[0]);
 }
 
-/* CEditBox::Draw (0x473950): the box filled with the bar colour and
-   edged with the cursor colour; for the focused box first a steady
-   2-pixel underline in the font colour under the character at the
-   cursor (the space width at the end), then the text in the font colour
-   5 pixels in. */
+/* CEditBox::Draw (0x473950): a box with back colour 0 (Transparent)
+   keeps the screen it saved under it, framed in the border colour when
+   that is not 0; any other box is a bevel box of the back colour edged in
+   the border colour. For the focused box first a steady 2-pixel
+   underline in the font colour under the character at the cursor (the
+   space width at the end), then the text in the font colour 5 pixels in. */
 static void draw_editbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
-    menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[1], w->colour[1]);
+    MenuColour back = w->colour[0], border = w->colour[1], font_colour = w->colour[2];
+    if (back != MENU_COLOUR_TRANSPARENT) menu_bevel_box(menu, buffer, w->x, w->y, w->width, w->height, back, border, border);
+    else if (border != MENU_COLOUR_TRANSPARENT) menu_rect_frame(menu, buffer, w->x, w->y, w->width, w->height, border);
     const Font *font = menu->hud->font;
     int top = w->y + (w->height - font->line_height) / 2;
-    if (w->focused && w->colour[2] != COLOUR_NONE) {
+    if (w->focused) {
         int length = (int)strlen(w->text);
         int cursor = w->cursor < length ? w->cursor : length;
         char prefix[MENU_STRING_LENGTH];
@@ -2063,10 +2100,10 @@ static void draw_editbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget
             if (glyph != NULL) cursor_width = glyph->width + font->spacing;
         }
         int cursor_y = top + font->line_height - 3;
-        framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y, cursor_width, (uint8_t)w->colour[2]);
-        framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y - 1, cursor_width, (uint8_t)w->colour[2]);
+        menu_hline(menu, buffer, cursor_x, cursor_y, cursor_width, font_colour);
+        menu_hline(menu, buffer, cursor_x, cursor_y - 1, cursor_width, font_colour);
     }
-    menu_draw_string(menu, buffer, w->x + 5, top, w->text, w->colour[2]);
+    menu_draw_string(menu, buffer, w->x + 5, top, w->text, font_colour);
 }
 
 /* CAnimation::Draw (0x4759d0): the current frame, the strip shifted left
@@ -2105,17 +2142,21 @@ static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
             case WIDGET_GROUPBOX:
                 /* CGroupBox::Draw (0x46e870) */
                 if (w->image[0] != NULL) blit(buffer, w->image[0], w->x, w->y);
-                else menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[1], w->colour[1]);
+                else menu_bevel_box(menu, buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[1], w->colour[1]);
                 break;
             case WIDGET_BUTTON: case WIDGET_TOGGLE: draw_button(menu, buffer, w); break;
             case WIDGET_LISTBOX: menu_list_draw(menu, buffer, w); break;
             case WIDGET_CHECKBOX: draw_checkbox(menu, buffer, w); break;
-            case WIDGET_MULTISTATE: draw_multistate(buffer, w); break;
+            case WIDGET_MULTISTATE: draw_multistate(menu, buffer, w); break;
             case WIDGET_EDITBOX: draw_editbox(menu, buffer, w); break;
             case WIDGET_TEXTBOX: draw_textbox(menu, buffer, w); break;
             case WIDGET_VALUEBAR: menu_value_bar_draw(menu, buffer, w); break;
             case WIDGET_ANIMATION: draw_animation(buffer, w); break;
-            case WIDGET_MOVIE: menu_fill_rect(buffer, w->x, w->y, w->width, w->height, 0); break;
+            case WIDGET_MOVIE:
+                /* port only: the movie plays outside the page draw (0x475c70);
+                   its rectangle is black between movies */
+                fill_pen(buffer, w->x, w->y, w->width, w->height, (HudPen){0, 0});
+                break;
             }
         }
     }

@@ -218,7 +218,7 @@ static void test_loader(MenuPage *page)
     MenuWidget *first = menu_find_widget_of_type(page, "first", WIDGET_BUTTON);
     EXPECT(first != NULL && first->command_count == 1);
     MenuWidget *states = menu_find_widget_of_type(page, "states", WIDGET_MULTISTATE);
-    EXPECT(states != NULL && states->state_count == 2 && states->colour[1] != COLOUR_NONE && states->colour[3] == COLOUR_NONE);
+    EXPECT(states != NULL && states->state_count == 2 && states->colour[1] != MENU_COLOUR_TRANSPARENT && states->colour[3] == MENU_COLOUR_TRANSPARENT);
     /* the bounds start empty at (640, 400, 0, 0) and grow with the widgets */
     EXPECT(page->left == 10 && page->top == 10 && page->right == 410 && page->bottom == 310);
 }
@@ -304,7 +304,7 @@ static void test_list_box(MenuSystem *menu, MenuPage *page)
     char text[16];
     for (int i = 0; i < 20; i++) {
         snprintf(text, sizeof text, "row %d", i);
-        menu_list_add(menu, page, list, text, COLOUR_NONE);
+        menu_list_add(menu, page, list, text, MENU_COLOUR_TRANSPARENT);
     }
     /* the thumb: 28 * 6 / 20 = 8 pixels at the track's top; never below 5 */
     EXPECT(list->scrollable && list->thumb_top == 66 && list->thumb_bottom == 74);
@@ -439,6 +439,110 @@ static void test_saves_from_files(MenuSystem *menu)
 }
 
 /* FindPageIndex (0x476040): an unknown page name is row 0. */
+/* ---- exact colours (10-render/shapes.md, area 8 Draw functions) ---- */
+
+static uint16_t pixel_of(const MenuSystem *menu, MenuColour colour)
+{
+    uint32_t rgb = menu_colour_rgb(menu, colour);
+    return rgb15((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+}
+
+/* Draw `widgets` as the only page, over a frame filled with `ground`. */
+static void draw_alone(MenuSystem *menu, Framebuffer *buffer, MenuWidget *widgets, int count, uint16_t ground)
+{
+    MenuPage page;
+    memset(&page, 0, sizeof page);
+    snprintf(page.name, sizeof page.name, "COLOURS");
+    page.widgets = widgets;
+    page.has_background = true;    /* no picture: the frame keeps the ground */
+    page.widget_count = count;
+    int kept_count = menu->page_count;
+    MenuPage *kept = menu->pages[0];
+    menu->pages[0] = &page;
+    menu->page_count = 1;
+    for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) buffer->rgb[i] = ground;
+    menu_draw(menu, buffer);
+    menu->pages[0] = kept;
+    menu->page_count = kept_count;
+}
+
+static MenuWidget colour_widget(MenuWidgetType type, int x, int y, MenuColour c0, MenuColour c1, MenuColour c2)
+{
+    MenuWidget widget;
+    memset(&widget, 0, sizeof widget);
+    widget.type = type;
+    widget.x = x;
+    widget.y = y;
+    widget.width = 40;
+    widget.height = 20;
+    widget.text_id = -1;
+    widget.colour[0] = c0;
+    widget.colour[1] = c1;
+    widget.colour[2] = c2;
+    return widget;
+}
+
+static void test_exact_colours(MenuSystem *menu, GameData *data, HudAssets *hud)
+{
+    MenuColour red = menu_colour(menu, "Red"), black = menu_colour(menu, "Black");
+    /* FindColour (0x475f10): case sensitive, a miss is row 0, Transparent */
+    EXPECT(red == 1 && menu_colour(menu, "red") == MENU_COLOUR_TRANSPARENT);
+    EXPECT(menu_colour(menu, "grey") == MENU_COLOUR_TRANSPARENT && menu_colour(menu, "Transparent") == 0);
+    EXPECT(menu_colour_rgb(menu, red) == 0x5a0010 && menu_colour_rgb(menu, 99) == 0);
+
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    EXPECT(buffer != NULL);
+    buffer->true_colour = true;
+    const uint16_t ground = 0x1234;
+    MenuWidget widgets[6];
+    /* CEditBox::Draw (0x473950): back 0 keeps the screen, framed when the
+       border is not 0; nothing at all with both 0; a filled box edged in
+       the border colour even when that is 0 (black) */
+    widgets[0] = colour_widget(WIDGET_EDITBOX, 10, 10, MENU_COLOUR_TRANSPARENT, red, red);
+    widgets[1] = colour_widget(WIDGET_EDITBOX, 60, 10, MENU_COLOUR_TRANSPARENT, MENU_COLOUR_TRANSPARENT, red);
+    widgets[2] = colour_widget(WIDGET_EDITBOX, 110, 10, red, MENU_COLOUR_TRANSPARENT, red);
+    /* CGroupBox::Draw (0x46e870): no test of the back colour, Transparent fills black */
+    widgets[3] = colour_widget(WIDGET_GROUPBOX, 160, 10, MENU_COLOUR_TRANSPARENT, red, MENU_COLOUR_TRANSPARENT);
+    /* CValueBar::Draw (0x474f70): the number box only for a back colour that is not 0 */
+    widgets[4] = colour_widget(WIDGET_VALUEBAR, 210, 10, black, red, red);
+    widgets[5] = colour_widget(WIDGET_VALUEBAR, 210, 40, black, red, red);
+    for (int i = 4; i < 6; i++) {
+        widgets[i].maximum = 10;
+        widgets[i].shows_number = true;
+        widgets[i].thumb_left = 210;
+        widgets[i].thumb_right = 218;
+        widgets[i].colour[3] = red;
+        widgets[i].colour[4] = red;
+    }
+    widgets[4].colour[5] = MENU_COLOUR_TRANSPARENT;
+    widgets[5].colour[5] = red;
+    draw_alone(menu, buffer, widgets, 6, ground);
+    EXPECT(buffer->rgb[15 * SCREEN_WIDTH + 10] == pixel_of(menu, red) && buffer->rgb[15 * SCREEN_WIDTH + 20] == ground);
+    EXPECT(buffer->rgb[15 * SCREEN_WIDTH + 60] == ground && buffer->rgb[10 * SCREEN_WIDTH + 70] == ground);
+    EXPECT(buffer->rgb[15 * SCREEN_WIDTH + 110] == 0 && buffer->rgb[15 * SCREEN_WIDTH + 120] == pixel_of(menu, red));
+    EXPECT(buffer->rgb[15 * SCREEN_WIDTH + 160] == pixel_of(menu, red) && buffer->rgb[15 * SCREEN_WIDTH + 170] == 0);
+    EXPECT(buffer->rgb[15 * SCREEN_WIDTH + 251] == ground && buffer->rgb[15 * SCREEN_WIDTH + 260] == ground);
+    EXPECT(buffer->rgb[45 * SCREEN_WIDTH + 251] == pixel_of(menu, red) && buffer->rgb[45 * SCREEN_WIDTH + 260] == pixel_of(menu, red));
+
+    /* DrawBevelBox (0x415780): left, bottom, right, top; the top-right
+       corner is light, the bottom-left corner dark */
+    menu_bevel_box(menu, buffer, 300, 100, 10, 8, red, menu_colour(menu, "White"), MENU_COLOUR_TRANSPARENT);
+    EXPECT(buffer->rgb[103 * SCREEN_WIDTH + 304] == pixel_of(menu, red));
+    EXPECT(buffer->rgb[100 * SCREEN_WIDTH + 309] == 0x7fff && buffer->rgb[107 * SCREEN_WIDTH + 300] == 0);
+
+    /* 8-bit: the nearest of entries 2..255 of the shown palette, so black
+       is never entry 0 or 1 */
+    buffer->true_colour = false;
+    hud->palette = &data->palette;
+    HudPen pen = menu_pen(menu, buffer, red);
+    EXPECT(pen.index == palette_nearest_in_range(&data->palette, 0x5a >> 2, 0, 0x10 >> 2, 2, 256));
+    EXPECT(menu_pen(menu, buffer, black).index >= 2);
+    menu_hline(menu, buffer, 0, 0, 4, red);
+    EXPECT(buffer->pixels[3] == pen.index && buffer->pixels[4] == 0);
+    hud->palette = NULL;
+    free(buffer);
+}
+
 static void test_page_index(MenuSystem *menu)
 {
     EXPECT(menu_open(menu, "NO_SUCH_PAGE"));
@@ -494,6 +598,7 @@ int main(void)
     test_covered_animation(menu);
     test_saves_from_files(menu);
     test_page_index(menu);
+    test_exact_colours(menu, &data, &hud);
     menu_free(menu);
     free(menu);
     printf("menu widgets ok\n");

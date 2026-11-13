@@ -36,26 +36,6 @@ static bool glyph_fits(int x, int y, const Glyph *glyph)
     return x + glyph->width < SCREEN_WIDTH && y + glyph->height <= SCREEN_HEIGHT;
 }
 
-void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, uint8_t colour)
-{
-    const Font *font = assets->font;
-    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        if (assets->font_map[*p] == ' ') {     /* the mapped character decides (0x415dd5) */
-            x += font->space_advance;
-            continue;
-        }
-        const Glyph *glyph = font_glyph(font, assets->font_map, *p);
-        if (glyph == NULL) {
-            x += font->spacing;
-            continue;
-        }
-        if (glyph_fits(x, y, glyph)) {
-            framebuffer_blit_mono(buffer, &SCREEN_CLIP, x, y, glyph->pixels, glyph->width, glyph->height, colour);
-        }
-        x += glyph->width + font->spacing;
-    }
-}
-
 HudPen hud_pen(const HudAssets *assets, int red, int green, int blue)
 {
     HudPen pen = {palette_nearest_index(assets->palette, red >> 2, green >> 2, blue >> 2), rgb15(red, green, blue)};

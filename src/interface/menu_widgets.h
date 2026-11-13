@@ -10,17 +10,20 @@
 
 /* ---- drawing primitives (menu.c) ---- */
 
-/* FillRect 0x415310; COLOUR_NONE draws nothing. */
-void menu_fill_rect(Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour);
+/* The shapes of 10-render/shapes.md in a colours.uib row's exact colour
+   (menu_pen): every row is drawn, row 0 (Transparent) as black; the
+   widgets that keep the screen under them test for row 0 themselves. */
+/* DrawHLine 0x415570: `length` pixels to the right of (x, y). */
+void menu_hline(MenuSystem *menu, Framebuffer *buffer, int x, int y, int length, MenuColour colour);
 /* DrawBevelBox 0x415780: the box filled, then its left edge light, its
    bottom and right edges dark and its top edge light, in that order. */
-void menu_bevel_box(Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill, MenuColour light,
-                    MenuColour dark);
+void menu_bevel_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill,
+                    MenuColour light, MenuColour dark);
 /* DrawBevelBoxText 0x4156f0: the bevel box with a string centred in it. */
 void menu_bevel_box_text(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill,
                          MenuColour light, MenuColour dark, const char *text, MenuColour text_colour);
 /* DrawRectFrame 0x415260: the four edges in one colour. */
-void menu_rect_frame(Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour);
+void menu_rect_frame(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour);
 /* DrawString 0x415d20 in font 0 at (x, y). */
 void menu_draw_string(MenuSystem *menu, Framebuffer *buffer, int x, int y, const char *text, MenuColour colour);
 /* TextWidth 0x4160d0 in font 0. */
