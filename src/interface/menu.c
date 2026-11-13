@@ -9,6 +9,7 @@
 #include "interface/menu_commands.h"
 #include "interface/menu_palette.h"
 #include "interface/menu_transition.h"
+#include "interface/menu_variables.h"
 #include "interface/globe.h"
 #include "interface/score.h"
 
@@ -52,10 +53,12 @@ int32_t menu_get_int(MenuSystem *menu, const char *name)
     return variable != NULL ? variable->value : 0;
 }
 
+/* The value is kept as the variable's global holds it (its table width
+   and sign, menu_variables.h), so every reader sees the same number. */
 void menu_set_int(MenuSystem *menu, const char *name, int32_t value)
 {
     MenuVariable *variable = find_variable(menu, name, true);
-    if (variable != NULL) variable->value = value;
+    if (variable != NULL) variable->value = menu_variable_normalise(name, value);
 }
 
 static MenuString *find_string(MenuSystem *menu, const char *name, bool create)
@@ -346,7 +349,14 @@ static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block,
         widget->minimum = minimum;
         widget->maximum = maximum;
         widget->step = step > 0 ? step : 1;
-        widget->value = initial;
+        /* 0x4745de: the page limits start at the range, and the start value
+           is clamped to it with unsigned compares */
+        widget->low_limit = minimum;
+        widget->high_limit = maximum;
+        uint32_t start = (uint32_t)initial;
+        if (start < (uint32_t)minimum) start = (uint32_t)minimum;
+        if (start > (uint32_t)maximum) start = (uint32_t)maximum;
+        widget->value = (int)start;
         break;
     }
     case UI_KEYWORD_ANIMATION: {
@@ -674,8 +684,14 @@ void menu_navigate(MenuSystem *menu, MenuNavigation kind, const char *target, co
 {
     menu->pending = kind;
     snprintf(menu->pending_target, sizeof menu->pending_target, "%s", target != NULL ? target : "");
-    snprintf(menu->pending_target2, sizeof menu->pending_target2, "%s", target2 != NULL ? target2 : "");
+    if (target2 != NULL) snprintf(menu->pending_target2, sizeof menu->pending_target2, "%s", target2);
     menu->pending_count = count;
+}
+
+void menu_navigate_if_idle(MenuSystem *menu, MenuNavigation kind, const char *target, const char *target2, int count)
+{
+    if (menu->pending != NAV_NONE) return;
+    menu_navigate(menu, kind, target, target2, count);
 }
 
 /* JumpToMenu redirections (11.2.5). */
@@ -823,18 +839,7 @@ static bool has_command(const MenuWidget *widget, int id)
 
 void menu_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_end)
 {
-    if (!at_end) {
-        /* the widget's own state change first (0x46ac70) */
-        if (widget->type == WIDGET_TOGGLE) widget->toggle_state = !widget->toggle_state;
-        if (widget->type == WIDGET_MULTISTATE && widget->state_count > 0) widget->state = (widget->state + 1) % widget->state_count;
-        if (widget->type == WIDGET_CHECKBOX) widget->checked = has_command(widget, CMD_UNCHECK) ? true : !widget->checked;
-    }
-    for (int i = 0; i < widget->command_count; i++) {
-        const MenuCommand *command = &widget->commands[i];
-        bool is_at_end = command->id >= CMD_SET_VALUE_S1_AT_END && command->id <= CMD_SET_STRING_AT_END;
-        if (at_end != is_at_end) continue;
-        if (!menu_command_execute(menu, page, widget, command)) break;
-    }
+    menu_run_commands(menu, page, widget, at_end);
 }
 
 /* ---- events ---- */

@@ -107,7 +107,6 @@ static const char *const PAGE_ONE =
     "NONE\n"
     "NONE\n"
     "SetValueECTo gGameType GameTypeSkirmish\n"
-    "CheckIfValueU2 gDifficultyLevel 1\n"
     "SetValueU1To gMissionNumber 5\n"
     "JumpToMenu TWO\n"
     "END_BUTTON\n"
@@ -116,7 +115,7 @@ static const char *const PAGE_ONE =
     "80, 20\n"
     "NoText\n"
     "Red\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
-    "CheckIfValueU2 gDifficultyLevel 7\n"
+    "CheckIfValueU2 gDifficultyLevel 1\n"
     "SetValueU1To gMissionNumber 9\n"
     "END_BUTTON\n"
     "CHECKBOX easy\n"
@@ -500,6 +499,146 @@ static void test_globe_page(void)
     free(menu);
 }
 
+
+/* A page made in memory for the command rules below; the widgets are
+   zeroed and named, the caller fills in what each test needs. */
+static MenuPage *command_page(MenuWidget *widgets, int count)
+{
+    MenuPage *page = calloc(1, sizeof *page);
+    EXPECT(page != NULL);
+    snprintf(page->name, sizeof page->name, "RULES");
+    page->widgets = widgets;
+    page->widget_count = count;
+    return page;
+}
+
+static void add_line(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const char *line)
+{
+    MenuCommand command;
+    bool init = false;
+    EXPECT(menu_command_parse(line, &command, &init));
+    if (init) menu_command_immediate(menu, page, widget, &command);
+    else widget->commands[widget->command_count++] = command;
+}
+
+/* The typed UI variables (ui-variables.md) and the executors' rules
+   (run-commands.md, special-and-init-commands.md). */
+static void test_command_rules(MenuSystem *menu)
+{
+    MenuWidget widgets[6];
+    memset(widgets, 0, sizeof widgets);
+    MenuPage *page = command_page(widgets, 6);
+    MenuWidget *button = &widgets[0], *check = &widgets[1], *toggle = &widgets[2], *bar = &widgets[3];
+    MenuWidget *list = &widgets[4], *worms = &widgets[5];
+    button->type = WIDGET_BUTTON;
+    check->type = WIDGET_CHECKBOX;
+    toggle->type = WIDGET_TOGGLE;
+    bar->type = WIDGET_VALUEBAR;
+    list->type = WIDGET_LISTBOX;
+    worms->type = WIDGET_TEXTBOX;
+    snprintf(worms->name, sizeof worms->name, "worms");
+    snprintf(check->name, sizeof check->name, "box");
+
+    /* the command codes are the table index (0x4bbb48); MaxInit is U1, U2, U4, S1, S2, S4 */
+    bool init = false;
+    EXPECT(menu_command_id("GetValueU1MaxInit", &init) == 107 && init);
+    EXPECT(menu_command_id("GetValueS4MaxInit", &init) == 112 && init);
+    EXPECT(menu_command_id("StaySelected", &init) == 41 && init);
+    EXPECT(menu_command_id("GetToggleStatus", &init) == 215 && init);
+    EXPECT(menu_command_id("SetValueECSpecialFrom", &init) == 171 && !init);
+    EXPECT(menu_command_is_at_end(148) && menu_command_is_at_end(155) && !menu_command_is_at_end(156));
+
+    /* a kind's table only: gMissionNumber is U1, so SetValueS4To ignores it,
+       and a U1 write keeps the low byte; a name in no table does nothing */
+    menu_set_int(menu, "gMissionNumber", 3);
+    add_line(menu, page, button, "SetValueS4To gMissionNumber 7");
+    add_line(menu, page, button, "SetValueU1To gMissionNumber 300");
+    add_line(menu, page, button, "SetValueBFTo gNetConcrete TRUE");
+    menu_run_commands(menu, page, button, false);
+    EXPECT(menu_get_int(menu, "gMissionNumber") == 44);
+    EXPECT(menu_get_string(menu, "gNetConcrete") == NULL && menu_get_int(menu, "gNetConcrete") == 0);
+
+    /* CheckIfValue tests only check boxes: on a button it ends the list */
+    button->command_count = 0;
+    menu_set_int(menu, "gDifficultyLevel", 1);
+    add_line(menu, page, button, "CheckIfValueU2 gDifficultyLevel 1");
+    add_line(menu, page, button, "SetValueU1To gMissionNumber 6");
+    menu_run_commands(menu, page, button, false);
+    EXPECT(menu_get_int(menu, "gMissionNumber") == 44);
+
+    /* only the first navigation command of a list is queued (0x45b940) */
+    button->command_count = 0;
+    menu->pending = NAV_NONE;
+    add_line(menu, page, button, "JumpToMenu FIRST");
+    add_line(menu, page, button, "JumpToMenu SECOND");
+    add_line(menu, page, button, "GoBackMenuAndJumpTo 1 THIRD");
+    menu_run_commands(menu, page, button, false);
+    EXPECT(menu->pending == NAV_JUMP && strcmp(menu->pending_target, "FIRST") == 0);
+    menu->pending = NAV_NONE;
+
+    /* the gNetWorms callback (0x4784b0) refreshes the worms text; the
+       gGameBitsPerPixel one (0x479ee0) toggles the changed flag; the speed
+       (0x4438a0) stops at 100 */
+    menu_set_int(menu, "gNetWorms", 0);
+    menu_set_int(menu, "gBitsPerPixelChanged", 0);
+    menu_set_int(menu, "gGameBitsPerPixel", 16);
+    menu->pages[menu->page_count++] = page;
+    button->command_count = 0;
+    add_line(menu, page, button, "SetValueU1To gNetWorms 2");
+    add_line(menu, page, button, "SetValueS2To gGameBitsPerPixel 8");
+    add_line(menu, page, button, "SetValueS2To gGameBitsPerPixel 16");
+    menu_run_commands(menu, page, button, false);
+    EXPECT(menu_get_int(menu, "gNetWorms") == 2 && worms->has_text_override);
+    EXPECT(menu_get_int(menu, "gGameBitsPerPixel") == 16 && menu_get_int(menu, "gBitsPerPixelChanged") == 0);
+    bar->minimum = 0;
+    bar->maximum = 200;
+    bar->low_limit = 0;
+    bar->high_limit = 200;
+    bar->value = 150;
+    add_line(menu, page, bar, "SetValueU2Special gLimitedModelPct");
+    menu_command_value_changed(menu, page, bar);
+    EXPECT(menu_get_int(menu, "gLimitedModelPct") == 100);
+
+    /* SetFromUIValueU4To matches the U1 table's names and writes the U4
+       entry of the same index (0x466840): gNetUnitCount -> gLoadFileID */
+    menu_set_int(menu, "gLoadFileID", 0);
+    bar->command_count = 0;
+    bar->value = 7;
+    add_line(menu, page, bar, "SetFromUIValueU4To gNetUnitCount");
+    menu_run_commands(menu, page, bar, false);
+    EXPECT(menu_get_int(menu, "gLoadFileID") == 7);
+
+    /* the at-end pass flips toggles too (ParseEndCommands, a faithful quirk),
+       and a checked check box hands over its command's number */
+    toggle->toggle_state = false;
+    check->checked = true;
+    add_line(menu, page, check, "SetValueU1AtEnd gNetTechLevel 4");
+    button->command_count = 0;
+    add_line(menu, page, button, "ParseEndCommands");
+    menu_run_commands(menu, page, button, false);
+    EXPECT(toggle->toggle_state && menu_get_int(menu, "gNetTechLevel") == 4);
+
+    /* init commands: GetToggleStatus OFF flips a toggle whose flag is set,
+       Check sets the box, a value bar clamps its variable */
+    menu_set_int(menu, "gRepeatTrack", 1);
+    toggle->toggle_state = false;
+    add_line(menu, page, toggle, "GetToggleStatus gRepeatTrack OFF");
+    EXPECT(toggle->toggle_state);
+    check->checked = false;
+    add_line(menu, page, check, "Check");
+    EXPECT(check->checked);
+    menu_set_int(menu, "gNetUnitCount", 40);
+    bar->minimum = 1;
+    bar->maximum = 25;
+    bar->low_limit = 1;
+    bar->high_limit = 25;
+    add_line(menu, page, bar, "GetValueU1Init gNetUnitCount");
+    EXPECT(bar->value == 25 && menu_get_int(menu, "gNetUnitCount") == 25);
+
+    menu->pages[--menu->page_count] = NULL;
+    free(page);
+}
+
 int main(void)
 {
     /* ---- the script parser ---- */
@@ -509,13 +648,13 @@ int main(void)
     EXPECT(script.blocks[0].keyword == UI_KEYWORD_BACKGROUND && strcmp(script.blocks[0].name, "NONE") == 0);
     EXPECT(script.blocks[2].keyword == UI_KEYWORD_TEXTBOX_UL && strcmp(script.blocks[2].attributes[2], "Transparent") == 0);
     EXPECT(script.blocks[3].keyword == UI_KEYWORD_BUTTON && strcmp(script.blocks[3].name, "go") == 0);
-    EXPECT(script.blocks[3].attribute_count == 11 && script.blocks[3].command_count == 4);
-    EXPECT(strcmp(script.blocks[3].commands[3], "JumpToMenu TWO") == 0);
+    EXPECT(script.blocks[3].attribute_count == 11 && script.blocks[3].command_count == 3);
+    EXPECT(strcmp(script.blocks[3].commands[2], "JumpToMenu TWO") == 0);
     ui_script_free(&script);
     static uint8_t binary[8192];
     size_t binary_size = to_binary(PAGE_ONE, binary);
     EXPECT(ui_script_parse(binary, binary_size, &script));
-    EXPECT(script.count == 9 && strcmp(script.blocks[3].commands[3], "JumpToMenu TWO") == 0);
+    EXPECT(script.count == 9 && strcmp(script.blocks[3].commands[2], "JumpToMenu TWO") == 0);
     ui_script_free(&script);
 
     MenuCommand command;
@@ -590,13 +729,16 @@ int main(void)
     EXPECT(!easy->checked && hard->checked && menu_get_int(menu, "gDifficultyLevel") == 2);
     click(menu, 120 + 10, 225, &now);     /* near the left end of the bar */
     EXPECT(speed->value < 100 && speed->value % 5 == 0 && menu_get_int(menu, "gLimitedModelPct") == speed->value);
-    click(menu, 160, 180, &now);          /* "blocked": CheckIfValueU2 7 fails, the mission number stays */
+    /* "blocked": CheckIfValueU2 tests only check boxes (0x467dd0..), so on a
+       button it answers false even though the difficulty is 1 */
+    menu_set_int(menu, "gDifficultyLevel", 1);
+    click(menu, 160, 180, &now);
     EXPECT(menu_get_int(menu, "gMissionNumber") == 1 && menu->page_count == 1);
     menu_set_int(menu, "gDifficultyLevel", 1);
     /* page TWO's value bars clamp their variables, not only what they show (0x46c880) */
     menu_set_int(menu, "gNetAIPlayers", 0);
     menu_set_int(menu, "gNetUnitCount", 12);
-    click(menu, 160, 150, &now);          /* "go": type, check passes, mission 5, jump to TWO */
+    click(menu, 160, 150, &now);          /* "go": type, mission 5, jump to TWO */
     EXPECT(menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH && menu_get_int(menu, "gMissionNumber") == 5);
     EXPECT(menu->page_count == 2 && strcmp(menu_top(menu)->name, "TWO") == 0);
     MenuPage *two = menu_top(menu);
@@ -810,6 +952,7 @@ int main(void)
     menu_draw(menu, buffer);
     EXPECT(buffer->pixels[150 * SCREEN_WIDTH + 100] == (uint8_t)menu_colour(menu, "Red"));   /* the group box border */
     free(buffer);
+    test_command_rules(menu);
     menu_free(menu);
     free(menu);
 

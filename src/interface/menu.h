@@ -84,7 +84,8 @@ typedef struct MenuWidget {
     int state, state_count;      /* multistate */
     MenuTextAlign align;
     bool underline, cropped, multi_select, empty_slot;
-    int minimum, maximum, step, value;     /* value bars */
+    int minimum, maximum, step, value;     /* value bars: +0x7a4, +0x7a8, +0x7ac, +0x7b0 */
+    int low_limit, high_limit;             /* value bars: the page's narrower range +0x7b4 / +0x7b8 */
     bool shows_number;
     int edit_flags, max_characters;        /* edit boxes: NoSpaces 1, NoNumbers 2, NoLetters 4, NoOtherChars 8; 0 no limit */
     int cursor;                            /* edit boxes: the insertion point (+0xa9c) */
@@ -214,6 +215,7 @@ typedef struct MenuSystem {
     bool screen_before_valid;
     bool pressed_outside;        /* byte 0x790068: the last press fell outside the top page */
     bool speech_playing;         /* 0x78e16c: a speech sample is queued or playing (set by the application) */
+    int32_t previous_player_side; /* 0x7908b0: the side before the last gNetPlayerSide change (0x478640) */
 } MenuSystem;
 
 /* ---- life cycle ---- */
@@ -319,9 +321,14 @@ void menu_list_add(MenuWidget *list, const char *text, MenuColour colour);
 /* AddEntry with the word wrap of 0x46f3e0: one row per line that fits the list's text width. */
 void menu_list_add_wrapped(MenuSystem *menu, MenuWidget *list, const char *text, MenuColour colour);
 void menu_request(MenuSystem *menu, MenuRequestType type, const char *text, int value);
-/* Queue a navigation (0x45b940); processed by menu_update. */
+/* QueueNavigation (0x45b9b0): queue a navigation, replacing a pending
+   one; a NULL `target2` keeps the earlier second name. Processed by
+   menu_update. */
 void menu_navigate(MenuSystem *menu, MenuNavigation kind, const char *target, const char *target2, int count);
-/* Run the stored commands of a widget (CUIObject::Execute 0x46ac70). */
+/* QueueNavigationIfIdle (0x45b940): the same, but only when nothing is
+   queued, so only the first navigation command of a list takes effect. */
+void menu_navigate_if_idle(MenuSystem *menu, MenuNavigation kind, const char *target, const char *target2, int count);
+/* Run the stored commands of a widget (RunCommands 0x46ac70, menu_commands.h). */
 void menu_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_end);
 /* Draw text in a box; `wrap` splits it into lines (text boxes), otherwise one centred line (buttons). */
 void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,

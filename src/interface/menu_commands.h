@@ -1,9 +1,9 @@
-/* The script command table (spec 11.3, 229 entries at 0x4bbb48): the ids
-   are the original ones so the dispatch rules of the spec (immediate
-   commands, the eight *AtEnd ids 148..155, the navigation ids 219..228)
-   read the same. Only the commands the shipped scripts use outside the
-   network pages have handlers; unknown names are ignored at parse time
-   like the original's "UI command {%s} is unknown" path. */
+/* The page script commands (commands.md): the 229-entry keyword table
+   at 0x4bbb48, whose index is the command code, and the executors that
+   run a widget's commands. Unknown keywords are ignored at parse time
+   like the original's "UI command {%s} is unknown" path; network,
+   modem, online and CD commands parse and do what their single-player
+   path does. */
 #ifndef DUNE2000_INTERFACE_MENU_COMMANDS_H
 #define DUNE2000_INTERFACE_MENU_COMMANDS_H
 
@@ -21,8 +21,8 @@ enum MenuCommandId {
     CMD_PREVIOUS_MISSION = 93, CMD_NEXT_MISSION = 94, CMD_SEND_UI_MSG_TO_ALL = 97,
     CMD_REFRESH_VALUE_S1 = 99, CMD_REFRESH_VALUE_S2 = 100, CMD_REFRESH_VALUE_S4 = 101, CMD_REFRESH_VALUE_U1 = 102,
     CMD_REFRESH_VALUE_U2 = 103, CMD_REFRESH_VALUE_U4 = 104, CMD_REFRESH_VALUE_BF = 105, CMD_REFRESH_VALUE_CH = 106,
-    CMD_GET_VALUE_S1_MAX_INIT = 107, CMD_GET_VALUE_S2_MAX_INIT = 108, CMD_GET_VALUE_S4_MAX_INIT = 109,
-    CMD_GET_VALUE_U1_MAX_INIT = 110, CMD_GET_VALUE_U2_MAX_INIT = 111, CMD_GET_VALUE_U4_MAX_INIT = 112,
+    CMD_GET_VALUE_U1_MAX_INIT = 107, CMD_GET_VALUE_U2_MAX_INIT = 108, CMD_GET_VALUE_U4_MAX_INIT = 109,
+    CMD_GET_VALUE_S1_MAX_INIT = 110, CMD_GET_VALUE_S2_MAX_INIT = 111, CMD_GET_VALUE_S4_MAX_INIT = 112,
     CMD_GET_VALUE_S1_INIT = 113, CMD_GET_VALUE_S2_INIT = 114, CMD_GET_VALUE_S4_INIT = 115, CMD_GET_VALUE_U1_INIT = 116,
     CMD_GET_VALUE_U2_INIT = 117, CMD_GET_VALUE_U4_INIT = 118, CMD_GET_VALUE_BF_INIT = 119, CMD_GET_VALUE_EC_INIT = 120,
     CMD_GET_STRING_INIT = 121,
@@ -42,6 +42,8 @@ enum MenuCommandId {
     CMD_SET_VALUE_S2_SPECIAL_FROM = 159, CMD_SET_VALUE_S4_SPECIAL = 160, CMD_SET_VALUE_S4_SPECIAL_FROM = 161,
     CMD_SET_VALUE_U1_SPECIAL = 162, CMD_SET_VALUE_U1_SPECIAL_FROM = 163, CMD_SET_VALUE_U2_SPECIAL = 164,
     CMD_SET_VALUE_U2_SPECIAL_FROM = 165, CMD_SET_VALUE_U4_SPECIAL = 166, CMD_SET_VALUE_U4_SPECIAL_FROM = 167,
+    CMD_SET_VALUE_BF_SPECIAL = 168, CMD_SET_VALUE_BF_SPECIAL_FROM = 169, CMD_SET_VALUE_EC_SPECIAL = 170,
+    CMD_SET_VALUE_EC_SPECIAL_FROM = 171, CMD_SET_STRING_SPECIAL = 172, CMD_SET_STRING_SPECIAL_FROM = 173,
     CMD_SET_FROM_UI_STRING_SPECIAL = 174,
     CMD_SET_VALUE_S1_TO = 175, CMD_SET_VALUE_S2_TO = 176, CMD_SET_VALUE_S4_TO = 177, CMD_SET_VALUE_U1_TO = 178,
     CMD_SET_VALUE_U2_TO = 179, CMD_SET_VALUE_U4_TO = 180, CMD_SET_VALUE_BF_TO = 181, CMD_SET_VALUE_EC_TO = 182,
@@ -68,17 +70,38 @@ int menu_command_id(const char *name, bool *immediate);
 /* Parse "Name arg1 arg2 arg3" into a record; false for an unknown name. */
 bool menu_command_parse(const char *line, MenuCommand *out, bool *immediate);
 
-/* Run an immediate command at load time (0x46c420). */
+/* True for the eight at-end codes 148..155 (table byte +0xb9). */
+bool menu_command_is_at_end(int code);
+
+/* RunInitCommand (0x46c420): an init command, run on the widget while
+   the page is parsed instead of being stored. */
 void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command);
 
-/* Run one stored command; false aborts the rest of the widget's list
-   (CheckIfValue* mismatch, a failed CD check). */
+/* RunCommands (0x46ac70): the widget's own change (a toggle flips, a
+   multi-state box steps, and on activation a check box toggles or, as a
+   radio button, sets), then its stored commands in order: the at-end
+   commands only when `at_end`, every other command otherwise. A command
+   that answers false (a failed CheckIfValue*, EditBoxEmpty, the CD
+   check) ends the list. */
+void menu_run_commands(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_end);
+
+/* One stored command of the activation or at-end pass; false ends the
+   widget's list. */
 bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command);
 
-/* The value-change pass (0x46bfa0) for a value bar, list box or edit box. */
+/* ParseEndCommands (0x45cb30): the at-end pass of every other widget of
+   the page, class by class. */
+void menu_command_parse_end(MenuSystem *menu, MenuPage *page, MenuWidget *except);
+
+/* RunSpecialCommands (0x46bfa0): after a widget's value changed (a list
+   selection, a value bar released, an edit box typed in). */
 void menu_command_value_changed(MenuSystem *menu, MenuPage *page, MenuWidget *widget);
 
-/* The refresh pass (0x46d190) when a page is (re)opened. */
+/* RefreshPageValues (0x45ccd0): the Refresh* commands (0x46d190) of the
+   page's list boxes, or with `all` of every widget class in slot order. */
+void menu_command_refresh_page(MenuSystem *menu, MenuPage *page, bool all);
+
+/* The full refresh of a page (RefreshPageValues(1)). */
 void menu_command_refresh(MenuSystem *menu, MenuPage *page);
 
 #endif

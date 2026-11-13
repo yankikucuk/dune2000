@@ -1,236 +1,767 @@
-/* Script commands (spec 11.3): the name table and the handlers that the
-   shipped single-player pages use. Network and lobby commands are listed
-   so their lines parse, but they do nothing (network play is deferred). */
+/* The page script commands (commands.md): the 229-entry keyword table
+   (0x4bbb48 / 0x4c7e90), the parser's look-up (0x4243a0) and the four
+   executors: RunCommands (0x46ac70) when a widget is activated,
+   RunSpecialCommands (0x46bfa0) when its value changes, RunInitCommand
+   (0x46c420) while the page is parsed, and the refresh pass
+   (0x46d190 over the page, 0x45ccd0). Network, modem, online and CD
+   commands parse and do what their single-player path does: nothing. */
 #include "interface/menu_commands.h"
 #include "core/text.h"
 
 #include "data/file_bytes.h"
 #include "interface/globe.h"
+#include "interface/menu_variables.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-
 typedef struct CommandName {
     const char *name;
-    int id;
-    bool immediate;
+    bool init;          /* +0xb8: run by RunInitCommand while parsing, never stored */
+    bool at_end;        /* +0xb9: run only in the at-end pass */
 } CommandName;
 
-/* The 229-entry table reduced to the names the shipped scripts use; ids are the original ones. */
-static const CommandName COMMANDS[] = {
-    {"SetLanguageTo", CMD_SET_LANGUAGE_TO, false}, {"RetryCDInDrive", CMD_RETRY_CD, false},
-    {"NoCDSoQuit", CMD_NO_CD_SO_QUIT, false}, {"CheckForCD", CMD_CHECK_FOR_CD, false}, {"InsertCD", CMD_INSERT_CD, false},
-    {"LeftGame", CMD_LEFT_GAME, false}, {"AbortGame", CMD_ABORT_GAME, false},
-    {"Dune2000CdCheck", CMD_DUNE2000_CD_CHECK, false}, {"DisplayNetMessage", CMD_DISPLAY_NET_MESSAGE, false},
-    {"SetEditFocus", CMD_SET_EDIT_FOCUS, false}, {"DisableThis", CMD_DISABLE_THIS, false},
-    {"RedrawEachTime", CMD_REDRAW_EACH_TIME, true}, {"GrabBgdEachTime", CMD_GRAB_BGD_EACH_TIME, true},
-    {"EnterText", CMD_ENTER_TEXT, true}, {"AddStringInList", CMD_ADD_STRING_IN_LIST, false},
-    {"RemoveStringInList", CMD_REMOVE_STRING_IN_LIST, false}, {"SetStringInTextBox", CMD_SET_STRING_IN_TEXTBOX, false},
-    {"SetIfOn", CMD_SET_IF_ON, false}, {"SetIfOff", CMD_SET_IF_OFF, false}, {"SetOnIf", CMD_SET_ON_IF, false},
-    {"SetOffIf", CMD_SET_OFF_IF, false}, {"ResetDDraw", CMD_RESET_DDRAW, false},
-    {"SetAnimationState", CMD_SET_ANIMATION_STATE, false}, {"JumpIfSelected", CMD_JUMP_IF_SELECTED, false},
-    {"GetComPorts", CMD_GET_COM_PORTS, true}, {"CreateProcess", CMD_CREATE_PROCESS, false},
-    {"EditBoxEmpty", CMD_EDIT_BOX_EMPTY, false}, {"ForceButtonDown", CMD_FORCE_BUTTON_DOWN, false},
-    {"GetMapList", CMD_GET_MAP_LIST, true}, {"GetMapFromList", CMD_GET_MAP_FROM_LIST, false},
-    {"StaySelected", CMD_STAY_SELECTED, false}, {"StaySelectedSpecial", CMD_STAY_SELECTED_SPECIAL, false},
-    {"StartGame", CMD_START_GAME, false}, {"CopyUserToEditBoxes", CMD_COPY_USER_TO_EDIT_BOXES, false},
-    {"PreviousMission", CMD_PREVIOUS_MISSION, false}, {"NextMission", CMD_NEXT_MISSION, false},
-    {"SendUIMsgToAll", CMD_SEND_UI_MSG_TO_ALL, false},
-    {"RefreshValueS1", CMD_REFRESH_VALUE_S1, false}, {"RefreshValueS2", CMD_REFRESH_VALUE_S2, false},
-    {"RefreshValueS4", CMD_REFRESH_VALUE_S4, false}, {"RefreshValueU1", CMD_REFRESH_VALUE_U1, false},
-    {"RefreshValueU2", CMD_REFRESH_VALUE_U2, false}, {"RefreshValueU4", CMD_REFRESH_VALUE_U4, false},
-    {"RefreshValueBF", CMD_REFRESH_VALUE_BF, false}, {"RefreshValueCH", CMD_REFRESH_VALUE_CH, false},
-    {"GetValueS1MaxInit", CMD_GET_VALUE_S1_MAX_INIT, true}, {"GetValueS2MaxInit", CMD_GET_VALUE_S2_MAX_INIT, true},
-    {"GetValueS4MaxInit", CMD_GET_VALUE_S4_MAX_INIT, true}, {"GetValueU1MaxInit", CMD_GET_VALUE_U1_MAX_INIT, true},
-    {"GetValueU2MaxInit", CMD_GET_VALUE_U2_MAX_INIT, true}, {"GetValueU4MaxInit", CMD_GET_VALUE_U4_MAX_INIT, true},
-    {"GetValueS1Init", CMD_GET_VALUE_S1_INIT, true}, {"GetValueS2Init", CMD_GET_VALUE_S2_INIT, true},
-    {"GetValueS4Init", CMD_GET_VALUE_S4_INIT, true}, {"GetValueU1Init", CMD_GET_VALUE_U1_INIT, true},
-    {"GetValueU2Init", CMD_GET_VALUE_U2_INIT, true}, {"GetValueU4Init", CMD_GET_VALUE_U4_INIT, true},
-    {"GetValueBFInit", CMD_GET_VALUE_BF_INIT, true}, {"GetValueECInit", CMD_GET_VALUE_EC_INIT, true},
-    {"GetStringInit", CMD_GET_STRING_INIT, true},
-    {"CheckIfValueS1Init", CMD_CHECK_IF_VALUE_S1_INIT, true}, {"CheckIfValueS2Init", CMD_CHECK_IF_VALUE_S2_INIT, true},
-    {"CheckIfValueS4Init", CMD_CHECK_IF_VALUE_S4_INIT, true}, {"CheckIfValueU1Init", CMD_CHECK_IF_VALUE_U1_INIT, true},
-    {"CheckIfValueU2Init", CMD_CHECK_IF_VALUE_U2_INIT, true}, {"CheckIfValueU4Init", CMD_CHECK_IF_VALUE_U4_INIT, true},
-    {"CheckIfValueBFInit", CMD_CHECK_IF_VALUE_BF_INIT, true}, {"CheckIfValueECInit", CMD_CHECK_IF_VALUE_EC_INIT, true},
-    {"CheckIfValueS1", CMD_CHECK_IF_VALUE_S1, false}, {"CheckIfValueS2", CMD_CHECK_IF_VALUE_S2, false},
-    {"CheckIfValueS4", CMD_CHECK_IF_VALUE_S4, false}, {"CheckIfValueU1", CMD_CHECK_IF_VALUE_U1, false},
-    {"CheckIfValueU2", CMD_CHECK_IF_VALUE_U2, false}, {"CheckIfValueU4", CMD_CHECK_IF_VALUE_U4, false},
-    {"CheckIfValueBF", CMD_CHECK_IF_VALUE_BF, false}, {"CheckIfValueEC", CMD_CHECK_IF_VALUE_EC, false},
-    {"UnCheck", CMD_UNCHECK, false}, {"Check", CMD_CHECK, false},
-    {"GetStringIfValueS1Init", CMD_GET_STRING_IF_VALUE_S1_INIT, true}, {"GetStringIfValueS2Init", CMD_GET_STRING_IF_VALUE_S2_INIT, true},
-    {"GetStringIfValueS4Init", CMD_GET_STRING_IF_VALUE_S4_INIT, true}, {"GetStringIfValueU1Init", CMD_GET_STRING_IF_VALUE_U1_INIT, true},
-    {"GetStringIfValueU2Init", CMD_GET_STRING_IF_VALUE_U2_INIT, true}, {"GetStringIfValueU4Init", CMD_GET_STRING_IF_VALUE_U4_INIT, true},
-    {"GetStringIfValueBFInit", CMD_GET_STRING_IF_VALUE_BF_INIT, true}, {"GetStringIfValueECInit", CMD_GET_STRING_IF_VALUE_EC_INIT, true},
-    {"SetValueS1AtEnd", CMD_SET_VALUE_S1_AT_END, false}, {"SetValueS2AtEnd", CMD_SET_VALUE_S2_AT_END, false},
-    {"SetValueS4AtEnd", CMD_SET_VALUE_S4_AT_END, false}, {"SetValueU1AtEnd", CMD_SET_VALUE_U1_AT_END, false},
-    {"SetValueU2AtEnd", CMD_SET_VALUE_U2_AT_END, false}, {"SetValueU4AtEnd", CMD_SET_VALUE_U4_AT_END, false},
-    {"SetValueBFAtEnd", CMD_SET_VALUE_BF_AT_END, false}, {"SetStringAtEnd", CMD_SET_STRING_AT_END, false},
-    {"SetValueS1Special", CMD_SET_VALUE_S1_SPECIAL, false}, {"SetValueS1SpecialFrom", CMD_SET_VALUE_S1_SPECIAL_FROM, false},
-    {"SetValueS2Special", CMD_SET_VALUE_S2_SPECIAL, false}, {"SetValueS2SpecialFrom", CMD_SET_VALUE_S2_SPECIAL_FROM, false},
-    {"SetValueS4Special", CMD_SET_VALUE_S4_SPECIAL, false}, {"SetValueS4SpecialFrom", CMD_SET_VALUE_S4_SPECIAL_FROM, false},
-    {"SetValueU1Special", CMD_SET_VALUE_U1_SPECIAL, false}, {"SetValueU1SpecialFrom", CMD_SET_VALUE_U1_SPECIAL_FROM, false},
-    {"SetValueU2Special", CMD_SET_VALUE_U2_SPECIAL, false}, {"SetValueU2SpecialFrom", CMD_SET_VALUE_U2_SPECIAL_FROM, false},
-    {"SetValueU4Special", CMD_SET_VALUE_U4_SPECIAL, false}, {"SetValueU4SpecialFrom", CMD_SET_VALUE_U4_SPECIAL_FROM, false},
-    {"SetFromUIStringSpecial", CMD_SET_FROM_UI_STRING_SPECIAL, false},
-    {"SetValueS1To", CMD_SET_VALUE_S1_TO, false}, {"SetValueS2To", CMD_SET_VALUE_S2_TO, false},
-    {"SetValueS4To", CMD_SET_VALUE_S4_TO, false}, {"SetValueU1To", CMD_SET_VALUE_U1_TO, false},
-    {"SetValueU2To", CMD_SET_VALUE_U2_TO, false}, {"SetValueU4To", CMD_SET_VALUE_U4_TO, false},
-    {"SetValueBFTo", CMD_SET_VALUE_BF_TO, false}, {"SetValueECTo", CMD_SET_VALUE_EC_TO, false},
-    {"SetStringTo", CMD_SET_STRING_TO, false},
-    {"SetFromUIValueS1To", CMD_SET_FROM_UI_VALUE_S1_TO, false}, {"SetFromUIValueS2To", CMD_SET_FROM_UI_VALUE_S2_TO, false},
-    {"SetFromUIValueS4To", CMD_SET_FROM_UI_VALUE_S4_TO, false}, {"SetFromUIValueU1To", CMD_SET_FROM_UI_VALUE_U1_TO, false},
-    {"SetFromUIValueU2To", CMD_SET_FROM_UI_VALUE_U2_TO, false}, {"SetFromUIValueU4To", CMD_SET_FROM_UI_VALUE_U4_TO, false},
-    {"SetFromUIBFValueTo", CMD_SET_FROM_UI_BF_VALUE_TO, false}, {"SetFromUIECValueTo", CMD_SET_FROM_UI_EC_VALUE_TO, false},
-    {"SetFromUIStringTo", CMD_SET_FROM_UI_STRING_TO, false},
-    {"NoSpaces", CMD_NO_SPACES, true}, {"NoLetters", CMD_NO_LETTERS, true}, {"NoNumbers", CMD_NO_NUMBERS, true},
-    {"NoOtherChars", CMD_NO_OTHER_CHARS, true}, {"MaxCharacters", CMD_MAX_CHARACTERS, true},
-    {"NoHighlight", CMD_NO_HIGHLIGHT, true}, {"EnterActions", CMD_ENTER_ACTIONS, true},
-    {"ParseEndCommands", CMD_PARSE_END_COMMANDS, false},
-    {"UISaveGame", CMD_UI_SAVE_GAME, false}, {"UICheckSaveGame", CMD_UI_CHECK_SAVE_GAME, false},
-    {"LoadMission", CMD_LOAD_MISSION, false}, {"UILoadGame", CMD_UI_LOAD_GAME, false},
-    {"GetGameSaves", CMD_GET_GAME_SAVES, true}, {"ParseEditBox", CMD_PARSE_EDIT_BOX, false},
-    {"CopyToEditBox", CMD_COPY_TO_EDIT_BOX, false}, {"CopyToEditBox_All", CMD_COPY_TO_EDIT_BOX_ALL, false},
-    {"DeleteGame", CMD_DELETE_GAME, false}, {"LoadSavedGame", CMD_LOAD_SAVED_GAME, false},
-    {"PlaySample", CMD_PLAY_SAMPLE, false}, {"PlayCDTrack", CMD_PLAY_CD_TRACK, false},
-    {"StopCDTrack", CMD_STOP_CD_TRACK, false}, {"GetCDTracks", CMD_GET_CD_TRACKS, true},
-    {"GetToggleStatus", CMD_GET_TOGGLE_STATUS, false}, {"ResetToggleButton", CMD_RESET_TOGGLE_BUTTON, false},
-    {"LoadGfxIfValueU1Is", CMD_LOAD_GFX_IF_VALUE_U1_IS, true}, {"RestartGame", CMD_RESTART_GAME, false},
-    {"QuitMenu", CMD_QUIT_MENU, false}, {"BackMenuAndJumpTo", CMD_BACK_MENU_AND_JUMP_TO, false},
-    {"BackMenu", CMD_BACK_MENU, false}, {"GoBackMenu", CMD_GO_BACK_MENU, false},
-    {"GoBackMenuAndJumpTo", CMD_GO_BACK_MENU_AND_JUMP_TO, false}, {"JumpToMenu", CMD_JUMP_TO_MENU, false},
-    {"QuitAndJumpToMenu", CMD_QUIT_AND_JUMP_TO_MENU, false}, {"RemoveMenu", CMD_REMOVE_MENU, false},
-    {"BackTo", CMD_BACK_TO, false}, {"BackToAndJumpTo", CMD_BACK_TO_AND_JUMP_TO, false},
-    /* network and lobby commands: parsed, never acted on (chapter 12 deferred) */
-    {"JoinFindGame", 28, false}, {"WigNetError", 43, false}, {"StartRegisterProg", 44, false},
-    {"ConnectToWWChat", 45, false}, {"EnterLobby", 46, true}, {"GetLobbyList", 48, true}, {"RefreshLobbyList", 49, false},
-    {"StartSession", 50, false}, {"JoinSession", 51, false}, {"JoinSessionDbl", 52, false}, {"ReEnterLobby", 53, false},
-    {"BreakFromSession", 54, false}, {"BreakFromLobby", 55, false}, {"EnterWWChat", 56, false},
-    {"LeaveWWChat", 57, false}, {"BanUser", 58, false}, {"CreateWigNet", 59, false}, {"DestroyWigNet", 60, false},
-    {"CloseSession", 61, false}, {"ReturnPageMessage", 62, false}, {"SendGameOptions", 92, false},
-    {"SendInGameMsgTo", 95, false}, {"SendMsgToAll", 96, false}, {"RefreshChatList", 98, false},
-    {"BackView", 90, false}, {"HomeView", 91, false}, {"AlterHandicap", 89, false}, {"JumpToChannelScreen", 88, false},
+/* gUICommandTable_4bbb48: the code is the index. The special (+0xba)
+   and refresh (+0xbb) bytes are never read; the executors switch on the
+   code instead. */
+static const CommandName COMMANDS[229] = {
+    {"SetLanguageTo", false, false},                    /* 0 (0x00) */
+    {"RetryCDInDrive", false, false},                   /* 1 (0x01) */
+    {"NoCDSoQuit", false, false},                       /* 2 (0x02) */
+    {"CheckForCD", false, false},                       /* 3 (0x03) */
+    {"InsertCD", false, false},                         /* 4 (0x04) */
+    {"LeftGame", false, false},                         /* 5 (0x05) */
+    {"AbortGame", false, false},                        /* 6 (0x06) */
+    {"RemoveUserName", false, false},                   /* 7 (0x07) */
+    {"QueryRemoveUserName", false, false},              /* 8 (0x08) */
+    {"Dune2000CdCheck", false, false},                  /* 9 (0x09) */
+    {"DisplayNetMessage", false, false},                /* 10 (0x0a) */
+    {"SetEditFocus", false, false},                     /* 11 (0x0b) */
+    {"DisableThis", false, false},                      /* 12 (0x0c) */
+    {"RedrawEachTime", true, false},                    /* 13 (0x0d) */
+    {"GrabBgdEachTime", true, false},                   /* 14 (0x0e) */
+    {"EnterText", true, false},                         /* 15 (0x0f) */
+    {"AddStringInList", false, false},                  /* 16 (0x10) */
+    {"RemoveStringInList", false, false},               /* 17 (0x11) */
+    {"SetStringInTextBox", false, false},               /* 18 (0x12) */
+    {"SetIfOn", false, false},                          /* 19 (0x13) */
+    {"SetIfOff", false, false},                         /* 20 (0x14) */
+    {"SetOnIf", true, false},                           /* 21 (0x15) */
+    {"SetOffIf", true, false},                          /* 22 (0x16) */
+    {"ResetDDraw", false, false},                       /* 23 (0x17) */
+    {"SetAnimationState", false, false},                /* 24 (0x18) */
+    {"JumpIfSelected", false, false},                   /* 25 (0x19) */
+    {"GetComPorts", true, false},                       /* 26 (0x1a) */
+    {"CreateProcess", false, false},                    /* 27 (0x1b) */
+    {"JoinFindGame", false, false},                     /* 28 (0x1c) */
+    {"EditBoxEmpty", false, false},                     /* 29 (0x1d) */
+    {"ForceButtonDown", false, false},                  /* 30 (0x1e) */
+    {"AddPhoneToList", false, false},                   /* 31 (0x1f) */
+    {"DeleteEntry", false, false},                      /* 32 (0x20) */
+    {"LoadPhoneInfo", true, false},                     /* 33 (0x21) */
+    {"SavePhoneInfo", false, false},                    /* 34 (0x22) */
+    {"SavePhoneNumbers", false, false},                 /* 35 (0x23) */
+    {"LoadUserNames", true, false},                     /* 36 (0x24) */
+    {"SaveUserNames", false, false},                    /* 37 (0x25) */
+    {"StoreUserNames", false, false},                   /* 38 (0x26) */
+    {"GetMapList", true, false},                        /* 39 (0x27) */
+    {"GetMapFromList", false, false},                   /* 40 (0x28) */
+    {"StaySelected", true, false},                      /* 41 (0x29) */
+    {"StaySelectedSpecial", false, false},              /* 42 (0x2a) */
+    {"WigNetError", false, false},                      /* 43 (0x2b) */
+    {"StartRegisterProg", false, false},                /* 44 (0x2c) */
+    {"ConnectToWWChat", false, false},                  /* 45 (0x2d) */
+    {"EnterLobby", true, false},                        /* 46 (0x2e) */
+    {"StartGame", false, false},                        /* 47 (0x2f) */
+    {"GetLobbyList", true, false},                      /* 48 (0x30) */
+    {"RefreshLobbyList", false, false},                 /* 49 (0x31) */
+    {"StartSession", false, false},                     /* 50 (0x32) */
+    {"JoinSession", false, false},                      /* 51 (0x33) */
+    {"JoinSessionDbl", false, false},                   /* 52 (0x34) */
+    {"ReEnterLobby", false, false},                     /* 53 (0x35) */
+    {"BreakFromSession", false, false},                 /* 54 (0x36) */
+    {"BreakFromLobby", false, false},                   /* 55 (0x37) */
+    {"EnterWWChat", false, false},                      /* 56 (0x38) */
+    {"LeaveWWChat", false, false},                      /* 57 (0x39) */
+    {"BanUser", false, false},                          /* 58 (0x3a) */
+    {"CreateWigNet", false, false},                     /* 59 (0x3b) */
+    {"DestroyWigNet", false, false},                    /* 60 (0x3c) */
+    {"CloseSession", false, false},                     /* 61 (0x3d) */
+    {"ReturnPageMessage", false, false},                /* 62 (0x3e) */
+    {"LaunchDune2KLadder", false, false},               /* 63 (0x3f) */
+    {"LaunchGameBrowse", false, false},                 /* 64 (0x40) */
+    {"LaunchChatHelp", false, false},                   /* 65 (0x41) */
+    {"CancelDownload", false, false},                   /* 66 (0x42) */
+    {"AbortDownload", false, false},                    /* 67 (0x43) */
+    {"StartDownload", false, false},                    /* 68 (0x44) */
+    {"DownloadFinished", false, false},                 /* 69 (0x45) */
+    {"CopyUserToEditBoxes", false, false},              /* 70 (0x46) */
+    {"JoinINetChannel", false, false},                  /* 71 (0x47) */
+    {"JoinPrivateGame", false, false},                  /* 72 (0x48) */
+    {"CreateGameChannel", false, false},                /* 73 (0x49) */
+    {"CreateChatChannel", false, false},                /* 74 (0x4a) */
+    {"CreateNewChannel", false, false},                 /* 75 (0x4b) */
+    {"LeaveINetChannel", false, false},                 /* 76 (0x4c) */
+    {"RequestChatChannels", false, false},              /* 77 (0x4d) */
+    {"RequestGameChannels", false, false},              /* 78 (0x4e) */
+    {"RequestUserKick", false, false},                  /* 79 (0x4f) */
+    {"RequestGameStart", false, false},                 /* 80 (0x50) */
+    {"RequestUserSquelch", false, false},               /* 81 (0x51) */
+    {"RequestFindUser", false, false},                  /* 82 (0x52) */
+    {"RequestPageUser", false, false},                  /* 83 (0x53) */
+    {"RefreshINetUserList", false, false},              /* 84 (0x54) */
+    {"RefreshINetChannelList", false, false},           /* 85 (0x55) */
+    {"RefreshINetLobbyList", false, false},             /* 86 (0x56) */
+    {"SendINetMsgToAll", false, false},                 /* 87 (0x57) */
+    {"JumpToChannelScreen", false, false},              /* 88 (0x58) */
+    {"AlterHandicap", false, false},                    /* 89 (0x59) */
+    {"BackView", false, false},                         /* 90 (0x5a) */
+    {"HomeView", false, false},                         /* 91 (0x5b) */
+    {"SendGameOptions", false, false},                  /* 92 (0x5c) */
+    {"PreviousMission", false, false},                  /* 93 (0x5d) */
+    {"NextMission", false, false},                      /* 94 (0x5e) */
+    {"SendInGameMsgTo", false, false},                  /* 95 (0x5f) */
+    {"SendMsgToAll", false, false},                     /* 96 (0x60) */
+    {"SendUIMsgToAll", false, false},                   /* 97 (0x61) */
+    {"RefreshChatList", false, false},                  /* 98 (0x62) */
+    {"RefreshValueS1", false, false},                   /* 99 (0x63) */
+    {"RefreshValueS2", false, false},                   /* 100 (0x64) */
+    {"RefreshValueS4", false, false},                   /* 101 (0x65) */
+    {"RefreshValueU1", false, false},                   /* 102 (0x66) */
+    {"RefreshValueU2", false, false},                   /* 103 (0x67) */
+    {"RefreshValueU4", false, false},                   /* 104 (0x68) */
+    {"RefreshValueBF", false, false},                   /* 105 (0x69) */
+    {"RefreshValueCH", false, false},                   /* 106 (0x6a) */
+    {"GetValueU1MaxInit", true, false},                 /* 107 (0x6b) */
+    {"GetValueU2MaxInit", true, false},                 /* 108 (0x6c) */
+    {"GetValueU4MaxInit", true, false},                 /* 109 (0x6d) */
+    {"GetValueS1MaxInit", true, false},                 /* 110 (0x6e) */
+    {"GetValueS2MaxInit", true, false},                 /* 111 (0x6f) */
+    {"GetValueS4MaxInit", true, false},                 /* 112 (0x70) */
+    {"GetValueS1Init", true, false},                    /* 113 (0x71) */
+    {"GetValueS2Init", true, false},                    /* 114 (0x72) */
+    {"GetValueS4Init", true, false},                    /* 115 (0x73) */
+    {"GetValueU1Init", true, false},                    /* 116 (0x74) */
+    {"GetValueU2Init", true, false},                    /* 117 (0x75) */
+    {"GetValueU4Init", true, false},                    /* 118 (0x76) */
+    {"GetValueBFInit", true, false},                    /* 119 (0x77) */
+    {"GetValueECInit", true, false},                    /* 120 (0x78) */
+    {"GetStringInit", true, false},                     /* 121 (0x79) */
+    {"CheckIfValueS1Init", true, false},                /* 122 (0x7a) */
+    {"CheckIfValueS2Init", true, false},                /* 123 (0x7b) */
+    {"CheckIfValueS4Init", true, false},                /* 124 (0x7c) */
+    {"CheckIfValueU1Init", true, false},                /* 125 (0x7d) */
+    {"CheckIfValueU2Init", true, false},                /* 126 (0x7e) */
+    {"CheckIfValueU4Init", true, false},                /* 127 (0x7f) */
+    {"CheckIfValueBFInit", true, false},                /* 128 (0x80) */
+    {"CheckIfValueECInit", true, false},                /* 129 (0x81) */
+    {"CheckIfValueS1", false, false},                   /* 130 (0x82) */
+    {"CheckIfValueS2", false, false},                   /* 131 (0x83) */
+    {"CheckIfValueS4", false, false},                   /* 132 (0x84) */
+    {"CheckIfValueU1", false, false},                   /* 133 (0x85) */
+    {"CheckIfValueU2", false, false},                   /* 134 (0x86) */
+    {"CheckIfValueU4", false, false},                   /* 135 (0x87) */
+    {"CheckIfValueBF", false, false},                   /* 136 (0x88) */
+    {"CheckIfValueEC", false, false},                   /* 137 (0x89) */
+    {"UnCheck", false, false},                          /* 138 (0x8a) */
+    {"Check", true, false},                             /* 139 (0x8b) */
+    {"GetStringIfValueS1Init", true, false},            /* 140 (0x8c) */
+    {"GetStringIfValueS2Init", true, false},            /* 141 (0x8d) */
+    {"GetStringIfValueS4Init", true, false},            /* 142 (0x8e) */
+    {"GetStringIfValueU1Init", true, false},            /* 143 (0x8f) */
+    {"GetStringIfValueU2Init", true, false},            /* 144 (0x90) */
+    {"GetStringIfValueU4Init", true, false},            /* 145 (0x91) */
+    {"GetStringIfValueBFInit", true, false},            /* 146 (0x92) */
+    {"GetStringIfValueECInit", true, false},            /* 147 (0x93) */
+    {"SetValueS1AtEnd", false, true},                   /* 148 (0x94) */
+    {"SetValueS2AtEnd", false, true},                   /* 149 (0x95) */
+    {"SetValueS4AtEnd", false, true},                   /* 150 (0x96) */
+    {"SetValueU1AtEnd", false, true},                   /* 151 (0x97) */
+    {"SetValueU2AtEnd", false, true},                   /* 152 (0x98) */
+    {"SetValueU4AtEnd", false, true},                   /* 153 (0x99) */
+    {"SetValueBFAtEnd", false, true},                   /* 154 (0x9a) */
+    {"SetStringAtEnd", false, true},                    /* 155 (0x9b) */
+    {"SetValueS1Special", false, false},                /* 156 (0x9c) */
+    {"SetValueS1SpecialFrom", false, false},            /* 157 (0x9d) */
+    {"SetValueS2Special", false, false},                /* 158 (0x9e) */
+    {"SetValueS2SpecialFrom", false, false},            /* 159 (0x9f) */
+    {"SetValueS4Special", false, false},                /* 160 (0xa0) */
+    {"SetValueS4SpecialFrom", false, false},            /* 161 (0xa1) */
+    {"SetValueU1Special", false, false},                /* 162 (0xa2) */
+    {"SetValueU1SpecialFrom", false, false},            /* 163 (0xa3) */
+    {"SetValueU2Special", false, false},                /* 164 (0xa4) */
+    {"SetValueU2SpecialFrom", false, false},            /* 165 (0xa5) */
+    {"SetValueU4Special", false, false},                /* 166 (0xa6) */
+    {"SetValueU4SpecialFrom", false, false},            /* 167 (0xa7) */
+    {"SetValueBFSpecial", false, false},                /* 168 (0xa8) */
+    {"SetValueBFSpecialFrom", false, false},            /* 169 (0xa9) */
+    {"SetValueECSpecial", false, false},                /* 170 (0xaa) */
+    {"SetValueECSpecialFrom", false, false},            /* 171 (0xab) */
+    {"SetStringSpecial", false, false},                 /* 172 (0xac) */
+    {"SetStringSpecialFrom", false, false},             /* 173 (0xad) */
+    {"SetFromUIStringSpecial", false, false},           /* 174 (0xae) */
+    {"SetValueS1To", false, false},                     /* 175 (0xaf) */
+    {"SetValueS2To", false, false},                     /* 176 (0xb0) */
+    {"SetValueS4To", false, false},                     /* 177 (0xb1) */
+    {"SetValueU1To", false, false},                     /* 178 (0xb2) */
+    {"SetValueU2To", false, false},                     /* 179 (0xb3) */
+    {"SetValueU4To", false, false},                     /* 180 (0xb4) */
+    {"SetValueBFTo", false, false},                     /* 181 (0xb5) */
+    {"SetValueECTo", false, false},                     /* 182 (0xb6) */
+    {"SetStringTo", false, false},                      /* 183 (0xb7) */
+    {"SetFromUIValueS1To", false, false},               /* 184 (0xb8) */
+    {"SetFromUIValueS2To", false, false},               /* 185 (0xb9) */
+    {"SetFromUIValueS4To", false, false},               /* 186 (0xba) */
+    {"SetFromUIValueU1To", false, false},               /* 187 (0xbb) */
+    {"SetFromUIValueU2To", false, false},               /* 188 (0xbc) */
+    {"SetFromUIValueU4To", false, false},               /* 189 (0xbd) */
+    {"SetFromUIBFValueTo", false, false},               /* 190 (0xbe) */
+    {"SetFromUIECValueTo", false, false},               /* 191 (0xbf) */
+    {"SetFromUIStringTo", false, false},                /* 192 (0xc0) */
+    {"NoSpaces", true, false},                          /* 193 (0xc1) */
+    {"NoLetters", true, false},                         /* 194 (0xc2) */
+    {"NoNumbers", true, false},                         /* 195 (0xc3) */
+    {"NoOtherChars", true, false},                      /* 196 (0xc4) */
+    {"MaxCharacters", true, false},                     /* 197 (0xc5) */
+    {"NoHighlight", true, false},                       /* 198 (0xc6) */
+    {"EnterActions", true, false},                      /* 199 (0xc7) */
+    {"ParseEndCommands", false, false},                 /* 200 (0xc8) */
+    {"UISaveGame", false, false},                       /* 201 (0xc9) */
+    {"UICheckSaveGame", false, false},                  /* 202 (0xca) */
+    {"LoadMission", false, false},                      /* 203 (0xcb) */
+    {"UILoadGame", false, false},                       /* 204 (0xcc) */
+    {"GetGameSaves", true, false},                      /* 205 (0xcd) */
+    {"ParseEditBox", false, false},                     /* 206 (0xce) */
+    {"CopyToEditBox", false, false},                    /* 207 (0xcf) */
+    {"CopyToEditBox_All", false, false},                /* 208 (0xd0) */
+    {"DeleteGame", false, false},                       /* 209 (0xd1) */
+    {"LoadSavedGame", false, false},                    /* 210 (0xd2) */
+    {"PlaySample", false, false},                       /* 211 (0xd3) */
+    {"PlayCDTrack", false, false},                      /* 212 (0xd4) */
+    {"StopCDTrack", false, false},                      /* 213 (0xd5) */
+    {"GetCDTracks", true, false},                       /* 214 (0xd6) */
+    {"GetToggleStatus", true, false},                   /* 215 (0xd7) */
+    {"ResetToggleButton", false, false},                /* 216 (0xd8) */
+    {"LoadGfxIfValueU1Is", true, false},                /* 217 (0xd9) */
+    {"RestartGame", false, false},                      /* 218 (0xda) */
+    {"QuitMenu", false, false},                         /* 219 (0xdb) */
+    {"BackMenuAndJumpTo", false, false},                /* 220 (0xdc) */
+    {"BackMenu", false, false},                         /* 221 (0xdd) */
+    {"GoBackMenu", false, false},                       /* 222 (0xde) */
+    {"GoBackMenuAndJumpTo", false, false},              /* 223 (0xdf) */
+    {"JumpToMenu", false, false},                       /* 224 (0xe0) */
+    {"QuitAndJumpToMenu", false, false},                /* 225 (0xe1) */
+    {"RemoveMenu", false, false},                       /* 226 (0xe2) */
+    {"BackTo", false, false},                           /* 227 (0xe3) */
+    {"BackToAndJumpTo", false, false},                  /* 228 (0xe4) */
 };
+
+#define COMMAND_COUNT ((int)(sizeof COMMANDS / sizeof COMMANDS[0]))
 
 int menu_command_id(const char *name, bool *immediate)
 {
-    for (size_t i = 0; i < sizeof COMMANDS / sizeof COMMANDS[0]; i++) {
-        if (strcmp(COMMANDS[i].name, name) == 0) {
-            if (immediate != NULL) *immediate = COMMANDS[i].immediate;
-            return COMMANDS[i].id;
+    for (int code = 0; code < COMMAND_COUNT; code++) {
+        if (strcmp(COMMANDS[code].name, name) == 0) {
+            if (immediate != NULL) *immediate = COMMANDS[code].init;
+            return code;
         }
     }
     return CMD_UNKNOWN;
 }
 
+bool menu_command_is_at_end(int code)
+{
+    return code >= 0 && code < COMMAND_COUNT && COMMANDS[code].at_end;
+}
+
+/* GetToken (0x475da0) / CountTokens (0x475e90) split on spaces and tabs;
+   word 0 is the keyword, words 1..3 the arguments. */
+static bool is_word_break(char c)
+{
+    return c == ' ' || c == '\t';
+}
+
 bool menu_command_parse(const char *line, MenuCommand *out, bool *immediate)
 {
     memset(out, 0, sizeof *out);
-    char name[MENU_NAME_LENGTH];
+    char words[4][MENU_NAME_LENGTH] = {{0}};
     const char *p = line;
-    int n = 0;
-    while (*p && !isspace((unsigned char)*p) && n < MENU_NAME_LENGTH - 1) name[n++] = *p++;
-    name[n] = 0;
-    out->id = menu_command_id(name, immediate);
+    for (int word = 0; word < 4; word++) {
+        while (*p && is_word_break(*p)) p++;
+        if (!*p) break;
+        int n = 0;
+        while (*p && !is_word_break(*p)) {
+            if (n < MENU_NAME_LENGTH - 1) words[word][n++] = *p;
+            p++;
+        }
+        words[word][n] = 0;
+    }
+    out->id = menu_command_id(words[0], immediate);
     if (out->id == CMD_UNKNOWN) return false;
     for (int argument = 0; argument < 3; argument++) {
-        while (*p && isspace((unsigned char)*p)) p++;
-        if (!*p) break;
-        n = 0;
-        while (*p && !isspace((unsigned char)*p) && n < MENU_NAME_LENGTH - 1) out->arguments[argument][n++] = *p++;
-        out->arguments[argument][n] = 0;
+        memcpy(out->arguments[argument], words[argument + 1], MENU_NAME_LENGTH);
     }
     return true;
 }
 
-/* ---- helpers ---- */
+/* ---- look-ups ---- */
 
-static bool is_check_init(int id) { return id >= CMD_CHECK_IF_VALUE_S1_INIT && id <= CMD_CHECK_IF_VALUE_EC_INIT; }
-static bool is_get_init(int id) { return id >= CMD_GET_VALUE_S1_INIT && id <= CMD_GET_VALUE_U4_INIT; }
-static bool is_get_max_init(int id) { return id >= CMD_GET_VALUE_S1_MAX_INIT && id <= CMD_GET_VALUE_U4_MAX_INIT; }
-static bool is_string_if_init(int id) { return id >= CMD_GET_STRING_IF_VALUE_S1_INIT && id <= CMD_GET_STRING_IF_VALUE_EC_INIT; }
-static bool is_check(int id) { return id >= CMD_CHECK_IF_VALUE_S1 && id <= CMD_CHECK_IF_VALUE_EC; }
-static bool is_set_to(int id) { return id >= CMD_SET_VALUE_S1_TO && id <= CMD_SET_VALUE_EC_TO; }
-static bool is_set_from_ui(int id) { return id >= CMD_SET_FROM_UI_VALUE_S1_TO && id <= CMD_SET_FROM_UI_EC_VALUE_TO; }
-static bool is_refresh(int id) { return id >= CMD_REFRESH_VALUE_S1 && id <= CMD_REFRESH_VALUE_BF; }
-static bool is_special(int id) { return id >= CMD_SET_VALUE_S1_SPECIAL && id <= CMD_SET_VALUE_U4_SPECIAL_FROM; }
-static bool is_special_from(int id) { return is_special(id) && (id % 2) == 1; }
-static bool is_at_end(int id) { return id >= CMD_SET_VALUE_S1_AT_END && id <= CMD_SET_STRING_AT_END; }
-
-/* The value a widget currently shows, as the SetFromUI* commands read it. */
-static int32_t widget_value(const MenuWidget *widget)
+/* FindTextId (0x475f90): the text.uib row whose key matches, ignoring
+   case; the scan does not stop, so the last match wins; 0 (NoText) when
+   none does. */
+static int find_text_id(const MenuSystem *menu, const char *key)
 {
-    switch (widget->type) {
-    case WIDGET_LISTBOX: return widget->selected - 1;
-    case WIDGET_VALUEBAR: return widget->value;
-    case WIDGET_MULTISTATE: return widget->state;
-    case WIDGET_CHECKBOX: return widget->checked ? 1 : 0;
-    case WIDGET_TOGGLE: return widget->toggle_state ? 1 : 0;
-    default: return 0;
+    int found = 0;
+    for (size_t row = 0; row < menu->data->text.count; row++) {
+        if (text_compare_nocase(menu->data->text.entries[row].key, key) == 0) found = (int)row;
+    }
+    return found;
+}
+
+/* The Find* accessors (0x461630..0x461a80): a widget of one class by name
+   on the page shown. */
+static MenuWidget *find_widget_of_type(MenuPage *page, const char *name, MenuWidgetType type)
+{
+    if (page == NULL) return NULL;
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *widget = &page->widgets[i];
+        if (widget->type == type && strcmp(widget->name, name) == 0) return widget;
+    }
+    return NULL;
+}
+
+/* The selection word of a list box (`selected_7e8`, 1-based, 0 none). */
+static int list_selection(const MenuWidget *list)
+{
+    return (uint16_t)list->selected;
+}
+
+/* ---- value bars ---- */
+
+/* The bar update shared by GetValue<T>Init, RefreshValue<T> and SetValue
+   (0x46ca43, 0x4654a0, 0x4780a0): unsigned clamps to the range and to the
+   page's limits; the thumb follows the value when drawn. */
+static void bar_show_value(MenuWidget *bar, uint32_t value)
+{
+    if (value < (uint32_t)bar->minimum) value = (uint32_t)bar->minimum;
+    if (value > (uint32_t)bar->maximum) value = (uint32_t)bar->maximum;
+    if (value < (uint32_t)bar->low_limit) value = (uint32_t)bar->low_limit;
+    if (value > (uint32_t)bar->high_limit) value = (uint32_t)bar->high_limit;
+    bar->value = (int)value;
+}
+
+/* ---- the variable handlers (variable-commands.md) ---- */
+
+/* The original's loops watch gGameState and gRestartGame; the port's
+   application learns of a page's change through a request instead. */
+static void announce_state(MenuSystem *menu, const char *name)
+{
+    if (strcmp(name, "gGameState") == 0) {
+        int32_t state = menu_get_int(menu, name);
+        if (state == GAME_STATE_QUIT) menu_request(menu, MENU_REQUEST_QUIT, NULL, 0);
+        if (state == GAME_STATE_MAIN_LOOP) menu_request(menu, MENU_REQUEST_START_MISSION, menu->chosen_stem, 0);
+    }
+    if (strcmp(name, "gRestartGame") == 0 && menu_get_int(menu, name) != 0) {
+        menu_request(menu, MENU_REQUEST_RESTART, NULL, 0);
     }
 }
 
-static void widget_show_value(MenuWidget *widget, int32_t value)
+/* SetValue<T>To (0x465e60..0x466130): the number of `text` (atol). */
+static void set_value_to(MenuSystem *menu, MenuVariableKind kind, const char *name, const char *text)
 {
-    switch (widget->type) {
-    case WIDGET_VALUEBAR:
-        if (value < widget->minimum) value = widget->minimum;
-        if (value > widget->maximum) value = widget->maximum;
-        widget->value = value;
-        break;
-    case WIDGET_MULTISTATE:
-        widget->state = widget->state_count > 0 ? (int)(value % widget->state_count) : 0;
-        break;
-    case WIDGET_CHECKBOX:
-        widget->checked = value != 0;
-        break;
-    case WIDGET_TEXTBOX: {
-        char number[16];
-        snprintf(number, sizeof number, "%d", value);
-        menu_widget_set_text(widget, number);
-        break;
-    }
-    default:
-        break;
-    }
+    int index = menu_variable_find(kind, name);
+    if (index < 0) return;
+    menu_variable_write(menu, kind, index, (int32_t)atol(text));
+    announce_state(menu, name);
 }
 
-static int32_t argument_value(const char *token)
+/* SetValueBFTo (0x4661c0) and SetValueBFSpecial (0x467330): TRUE, FALSE
+   or TOGGLE; any other word does nothing. */
+static void set_flag_to(MenuSystem *menu, const char *name, const char *word)
 {
-    int32_t value = 0;
-    menu_constant(token, &value);
-    return value;
+    int index = menu_variable_find(MENU_VARIABLE_BF, name);
+    if (index < 0) return;
+    if (strcmp(word, "TRUE") == 0) {
+        menu_variable_write(menu, MENU_VARIABLE_BF, index, 1);
+    } else if (strcmp(word, "FALSE") == 0) {
+        menu_variable_write(menu, MENU_VARIABLE_BF, index, 0);
+    } else if (strcmp(word, "TOGGLE") == 0) {
+        menu_variable_write(menu, MENU_VARIABLE_BF, index, menu_variable_read(menu, MENU_VARIABLE_BF, index) == 0);
+    }
+    announce_state(menu, name);
 }
 
-static void show_text_key(MenuSystem *menu, MenuWidget *widget, const char *key)
+/* SetValueECTo (0x466320): a u4 variable takes an enum constant's value,
+   stored directly (the variable's callback is never called). */
+static void set_enum_to(MenuSystem *menu, const char *name, const char *constant)
 {
-    if (strcmp(key, "ZERO") == 0) {
-        menu_widget_set_text(widget, "0");
-        return;
+    int index = menu_variable_find(MENU_VARIABLE_U4, name);
+    int value = menu_enum_find(constant);
+    if (index < 0 || value < 0) return;
+    menu_set_int(menu, menu_variable_name(MENU_VARIABLE_U4, index), (int32_t)menu_enum_value(value));
+    announce_state(menu, name);
+}
+
+/* The value a widget hands to SetValue<T>Special and SetValue<T>AtEnd: a
+   list box's selection less one (the one-byte kinds decrement only the
+   low byte, `dec al`), a value bar's value. False for other widgets. */
+static bool widget_number(const MenuWidget *widget, MenuVariableKind kind, int32_t *value)
+{
+    if (widget->type == WIDGET_LISTBOX && list_selection(widget) > 0) {
+        int32_t selection = list_selection(widget);
+        bool byte_kind = kind == MENU_VARIABLE_S1 || kind == MENU_VARIABLE_U1;
+        *value = byte_kind ? (int32_t)(uint8_t)(selection - 1) : selection - 1;
+        return true;
     }
-    const char *variable = menu_get_string(menu, key);
-    if (variable != NULL) {
-        menu_widget_set_text(widget, variable);
-        return;
+    if (widget->type == WIDGET_VALUEBAR) {
+        *value = widget->value;
+        return true;
     }
-    int id = menu_text_id(menu, key);
-    if (id < 0 && key[0] == 'g' && widget->type != WIDGET_LISTBOX) {
-        menu_widget_set_text(widget, "");      /* a string variable nothing has set yet */
-        return;
-    }
-    if (widget->type == WIDGET_LISTBOX) {
-        menu_list_add_wrapped(menu, widget, id >= 0 ? menu_text(menu, id) : key, COLOUR_NONE);
-    } else if (widget->type == WIDGET_EDITBOX) {
-        snprintf(widget->text, sizeof widget->text, "%s", id >= 0 ? menu_text(menu, id) : "");
+    return false;
+}
+
+/* SetFromUIValue<T>To (0x466460..0x466840): from a list box's selection,
+   a value bar, and for U1 a multi-state box. The one-byte kinds hand the
+   callback the selection with only its low byte decremented. U4 matches
+   the name against the U1 table and writes the U4 entry of the same
+   index (0x466840, a faithful quirk). */
+static void set_from_ui_value(MenuSystem *menu, MenuVariableKind kind, const char *name, const MenuWidget *widget)
+{
+    int index = kind == MENU_VARIABLE_U4 ? menu_variable_find(MENU_VARIABLE_U1, name) : menu_variable_find(kind, name);
+    if (index < 0 || index >= menu_variable_count(kind)) return;
+    int32_t value;
+    if (widget->type == WIDGET_LISTBOX && list_selection(widget) > 0) {
+        int32_t selection = list_selection(widget);
+        bool byte_kind = kind == MENU_VARIABLE_S1 || kind == MENU_VARIABLE_U1;
+        value = byte_kind ? (int32_t)((selection & 0xff00) | (uint8_t)(selection - 1)) : selection - 1;
+    } else if (widget->type == WIDGET_VALUEBAR) {
+        value = widget->value;
+    } else if (kind == MENU_VARIABLE_U1 && widget->type == WIDGET_MULTISTATE) {
+        value = (int8_t)widget->state;
     } else {
-        widget->text_id = id;
-        widget->has_text_override = false;
-        if (id < 0 && strcmp(key, "NoText") != 0) menu_widget_set_text(widget, key);
+        return;
+    }
+    menu_variable_write(menu, kind, index, value);
+}
+
+/* SetFromUIBFValueTo (0x466910): a check box's or toggle's state. */
+static void set_flag_from_ui(MenuSystem *menu, const char *name, const MenuWidget *widget)
+{
+    int index = menu_variable_find(MENU_VARIABLE_BF, name);
+    if (index < 0) return;
+    if (widget->type == WIDGET_CHECKBOX) menu_variable_write(menu, MENU_VARIABLE_BF, index, widget->checked);
+    else if (widget->type == WIDGET_TOGGLE) menu_variable_write(menu, MENU_VARIABLE_BF, index, widget->toggle_state);
+}
+
+/* SetFromUIStringTo / SetFromUIStringSpecial (0x4669e0): a list box's
+   selected entry or an edit box's text. */
+static void set_string_from_ui(MenuSystem *menu, const char *name, const MenuWidget *widget)
+{
+    int index = menu_variable_find(MENU_VARIABLE_STRING, name);
+    if (index < 0) return;
+    if (widget->type == WIDGET_LISTBOX && list_selection(widget) > 0) {
+        int row = list_selection(widget) - 1;
+        if (row < widget->entry_count) menu_variable_write_string(menu, index, widget->entries[row]);
+    } else if (widget->type == WIDGET_EDITBOX) {
+        menu_variable_write_string(menu, index, widget->text);
     }
 }
 
+/* SetValue<T>SpecialFrom (0x466ad0..0x467270): copy one variable of the
+   kind into another through the destination's callback. */
+static void set_value_from(MenuSystem *menu, MenuVariableKind kind, const char *destination, const char *source)
+{
+    int to = menu_variable_find(kind, destination);
+    int from = menu_variable_find(kind, source);
+    if (to < 0 || from < 0) return;
+    menu_variable_write(menu, kind, to, menu_variable_read(menu, kind, from));
+}
+
+/* SetValueU4SpecialFrom (0x467130): the source loop runs 11 times over the
+   4-entry U4 table and into the string table behind it, so a string
+   variable among its first 7 hands over its first four bytes. */
+static void set_u4_from(MenuSystem *menu, const char *destination, const char *source)
+{
+    int to = menu_variable_find(MENU_VARIABLE_U4, destination);
+    if (to < 0) return;
+    int from = menu_variable_find(MENU_VARIABLE_U4, source);
+    if (from >= 0) {
+        menu_variable_write(menu, MENU_VARIABLE_U4, to, menu_variable_read(menu, MENU_VARIABLE_U4, from));
+        return;
+    }
+    int string = menu_variable_find(MENU_VARIABLE_STRING, source);
+    if (string < 0 || string >= 7) return;
+    uint8_t bytes[4] = {0};
+    const char *text = menu_variable_read_string(menu, string);
+    size_t length = strlen(text);
+    memcpy(bytes, text, length < 4 ? length + 1 : 4);
+    uint32_t value = (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
+    menu_variable_write(menu, MENU_VARIABLE_U4, to, (int32_t)value);
+}
+
+/* SetStringSpecialFrom (0x467520). */
+static void set_string_from(MenuSystem *menu, const char *destination, const char *source)
+{
+    int to = menu_variable_find(MENU_VARIABLE_STRING, destination);
+    int from = menu_variable_find(MENU_VARIABLE_STRING, source);
+    if (to < 0 || from < 0) return;
+    char copy[MENU_STRING_LENGTH];
+    text_copy(copy, sizeof copy, menu_variable_read_string(menu, from));
+    menu_variable_write_string(menu, to, copy);
+}
+
+/* SetString{To,Special,AtEnd} (0x4663d0, 0x467490, 0x465dd0). */
+static void set_string_to(MenuSystem *menu, const char *name, const char *text)
+{
+    int index = menu_variable_find(MENU_VARIABLE_STRING, name);
+    if (index >= 0) menu_variable_write_string(menu, index, text);
+}
+
+/* CheckIfValue<T> (0x467c10..0x468150): only a check box is tested; it is
+   checked when the variable equals atoi(value) at the kind's width, and
+   the result says so. CheckIfValueU1 also sets a multi-state box's state
+   to the variable and answers true. Anything else answers false. */
+static bool check_if_value(MenuSystem *menu, MenuVariableKind kind, MenuWidget *widget, const char *name, const char *text)
+{
+    if (widget->type == WIDGET_MULTISTATE && kind == MENU_VARIABLE_U1) {
+        int index = menu_variable_find(kind, name);
+        if (index < 0) return false;
+        int state = menu_variable_read(menu, kind, index);
+        /* an out-of-range state is the fatal 'SetfCurrentState()' error
+           (0x468046): not reproduced, the state is left alone */
+        if (state != widget->state && state < widget->state_count) widget->state = state;
+        return true;
+    }
+    if (widget->type != WIDGET_CHECKBOX) return false;
+    int index = menu_variable_find(kind, name);
+    if (index < 0) return false;
+    int32_t wanted = atoi(text);
+    int32_t current = menu_variable_read(menu, kind, index);
+    bool equal;
+    switch (kind) {
+    case MENU_VARIABLE_S1: equal = (int8_t)current == (int8_t)wanted; break;
+    case MENU_VARIABLE_U1: equal = (uint8_t)current == (uint8_t)wanted; break;
+    case MENU_VARIABLE_S2: equal = (int16_t)current == (int16_t)wanted; break;
+    case MENU_VARIABLE_U2: equal = (uint16_t)current == (uint16_t)wanted; break;
+    default: equal = current == wanted; break;
+    }
+    widget->checked = equal;
+    return equal;
+}
+
+/* CheckIfValueBF (0x468230): the word must be TRUE or FALSE; any other
+   word leaves the box alone and answers false. */
+static bool check_if_flag(MenuSystem *menu, MenuWidget *box, const char *name, const char *word)
+{
+    if (box->type != WIDGET_CHECKBOX) return false;
+    int index = menu_variable_find(MENU_VARIABLE_BF, name);
+    if (index < 0) return false;
+    int wanted;
+    if (strcmp(word, "TRUE") == 0) wanted = 1;
+    else if (strcmp(word, "FALSE") == 0) wanted = 0;
+    else return false;
+    bool equal = (uint8_t)menu_variable_read(menu, MENU_VARIABLE_BF, index) == wanted;
+    box->checked = equal;
+    return equal;
+}
+
+/* CheckIfValueEC (0x4683d0): a u4 variable against an enum constant. */
+static bool check_if_enum(MenuSystem *menu, MenuWidget *box, const char *name, const char *constant)
+{
+    if (box->type != WIDGET_CHECKBOX) return false;
+    int index = menu_variable_find(MENU_VARIABLE_U4, name);
+    int value = menu_enum_find(constant);
+    if (index < 0 || value < 0) return false;
+    bool equal = (uint32_t)menu_variable_read(menu, MENU_VARIABLE_U4, index) == menu_enum_value(value);
+    box->checked = equal;
+    return equal;
+}
+
+static bool run_check(MenuSystem *menu, int code, MenuWidget *widget, const char *name, const char *value)
+{
+    switch (code) {
+    case CMD_CHECK_IF_VALUE_S1: case CMD_CHECK_IF_VALUE_S1_INIT: return check_if_value(menu, MENU_VARIABLE_S1, widget, name, value);
+    case CMD_CHECK_IF_VALUE_S2: case CMD_CHECK_IF_VALUE_S2_INIT: return check_if_value(menu, MENU_VARIABLE_S2, widget, name, value);
+    case CMD_CHECK_IF_VALUE_S4: case CMD_CHECK_IF_VALUE_S4_INIT: return check_if_value(menu, MENU_VARIABLE_S4, widget, name, value);
+    case CMD_CHECK_IF_VALUE_U1: case CMD_CHECK_IF_VALUE_U1_INIT: return check_if_value(menu, MENU_VARIABLE_U1, widget, name, value);
+    case CMD_CHECK_IF_VALUE_U2: case CMD_CHECK_IF_VALUE_U2_INIT: return check_if_value(menu, MENU_VARIABLE_U2, widget, name, value);
+    case CMD_CHECK_IF_VALUE_U4: case CMD_CHECK_IF_VALUE_U4_INIT: return check_if_value(menu, MENU_VARIABLE_U4, widget, name, value);
+    case CMD_CHECK_IF_VALUE_BF: case CMD_CHECK_IF_VALUE_BF_INIT: return check_if_flag(menu, widget, name, value);
+    default: return check_if_enum(menu, widget, name, value);
+    }
+}
+
+/* GetStringIfValue<T>Init (0x468500..0x468dc0): when the variable equals
+   the value, an edit box takes the string variable named by `text` (or
+   nothing) and a text box shows the text.uib row `text`. */
+static void string_if_value(MenuSystem *menu, MenuWidget *widget, int code, const char *name, const char *value,
+                            const char *text)
+{
+    if (widget->type != WIDGET_EDITBOX && widget->type != WIDGET_TEXTBOX) return;
+    bool equal;
+    if (code == CMD_GET_STRING_IF_VALUE_EC_INIT) {
+        int index = menu_variable_find(MENU_VARIABLE_U4, name);
+        int constant = menu_enum_find(value);
+        equal = index >= 0 && constant >= 0 &&
+                (uint32_t)menu_variable_read(menu, MENU_VARIABLE_U4, index) == menu_enum_value(constant);
+    } else {
+        static const MenuVariableKind KINDS[] = {MENU_VARIABLE_S1, MENU_VARIABLE_S2, MENU_VARIABLE_S4, MENU_VARIABLE_U1,
+                                                 MENU_VARIABLE_U2, MENU_VARIABLE_U4, MENU_VARIABLE_BF};
+        MenuVariableKind kind = KINDS[code - CMD_GET_STRING_IF_VALUE_S1_INIT];
+        int index = menu_variable_find(kind, name);
+        if (index < 0) return;
+        int32_t current = menu_variable_read(menu, kind, index);
+        int32_t wanted = atoi(value);
+        switch (kind) {
+        case MENU_VARIABLE_S1: equal = (int8_t)current == (int8_t)wanted; break;
+        case MENU_VARIABLE_U1: case MENU_VARIABLE_BF: equal = (uint8_t)current == (uint8_t)wanted; break;
+        case MENU_VARIABLE_S2: equal = (int16_t)current == (int16_t)wanted; break;
+        case MENU_VARIABLE_U2: equal = (uint16_t)current == (uint16_t)wanted; break;
+        default: equal = current == wanted; break;
+        }
+    }
+    if (!equal) return;
+    if (widget->type == WIDGET_EDITBOX) {
+        int string = menu_variable_find(MENU_VARIABLE_STRING, text);
+        text_copy(widget->text, sizeof widget->text, string >= 0 ? menu_variable_read_string(menu, string) : "");
+        widget->cursor = (int)strlen(widget->text);
+        return;
+    }
+    widget->text_id = find_text_id(menu, text);
+    widget->has_text_override = false;
+}
+
+/* EnterText (0x4691e0): a list box gets the text.uib string as wrapped
+   rows, a text box the string variable (ZERO shows "0"), a check box its
+   caption. An unknown string variable makes the original copy from
+   address 0 (a crash); the port shows an empty text. */
+static void enter_text(MenuSystem *menu, MenuWidget *widget, const char *key)
+{
+    if (widget->type == WIDGET_LISTBOX) {
+        menu_list_add_wrapped(menu, widget, menu_text(menu, find_text_id(menu, key)), COLOUR_NONE);
+        return;
+    }
+    if (widget->type == WIDGET_TEXTBOX) {
+        if (strcmp(key, "ZERO") == 0) {
+            menu_widget_set_text(widget, "0");
+            return;
+        }
+        int string = menu_variable_find(MENU_VARIABLE_STRING, key);
+        menu_widget_set_text(widget, string >= 0 ? menu_variable_read_string(menu, string) : "");
+        return;
+    }
+    if (widget->type == WIDGET_CHECKBOX) widget->text_id = find_text_id(menu, key);
+}
+
+/* GetStringInit (0x46cadc): an edit box takes the string variable; a text
+   box takes it too, or else the argument itself as its text, unless the
+   argument is NoText, which selects the empty row 0. */
+static void get_string_init(MenuSystem *menu, MenuWidget *widget, const char *name)
+{
+    int string = menu_variable_find(MENU_VARIABLE_STRING, name);
+    if (widget->type == WIDGET_EDITBOX) {
+        text_copy(widget->text, sizeof widget->text, string >= 0 ? menu_variable_read_string(menu, string) : "");
+        widget->cursor = (int)strlen(widget->text);
+        return;
+    }
+    if (widget->type != WIDGET_TEXTBOX) return;
+    if (string >= 0) {
+        menu_widget_set_text(widget, menu_variable_read_string(menu, string));
+        return;
+    }
+    if (find_text_id(menu, name) == 0 && strcmp(name, "NoText") == 0) {
+        widget->text_id = 0;
+        widget->has_text_override = false;
+        return;
+    }
+    menu_widget_set_text(widget, name);
+}
+
+/* GetValue<T>Init on a value bar (0x46c5ca..0x46ca7f): the variable itself
+   is first clamped into the bar's range at its own width and sign (signed
+   compares for S1/S2/S4, unsigned for U1/U2/U4), then the bar shows it
+   with unsigned clamps, so a negative signed value ends at the maximum. */
+static void get_value_init(MenuSystem *menu, MenuWidget *bar, MenuVariableKind kind, const char *name)
+{
+    if (bar->type != WIDGET_VALUEBAR) return;
+    int index = menu_variable_find(kind, name);
+    if (index < 0) return;
+    const char *variable = menu_variable_name(kind, index);
+    int32_t value = menu_variable_read(menu, kind, index);
+    if (kind == MENU_VARIABLE_S1 || kind == MENU_VARIABLE_S2 || kind == MENU_VARIABLE_S4) {
+        int32_t maximum = kind == MENU_VARIABLE_S1 ? (int8_t)bar->maximum
+                        : kind == MENU_VARIABLE_S2 ? (int16_t)bar->maximum : bar->maximum;
+        int32_t minimum = kind == MENU_VARIABLE_S1 ? (int8_t)bar->minimum
+                        : kind == MENU_VARIABLE_S2 ? (int16_t)bar->minimum : bar->minimum;
+        if (value > maximum) value = maximum;
+        if (value < minimum) value = minimum;
+    } else {
+        if ((uint32_t)value > (uint32_t)bar->maximum) value = bar->maximum;
+        if ((uint32_t)value < (uint32_t)bar->minimum) value = bar->minimum;
+    }
+    menu_set_int(menu, variable, value);
+    bar_show_value(bar, (uint32_t)menu_variable_read(menu, kind, index));
+}
+
+/* GetValue<T>MaxInit (0x46c759..0x46c853): the bar's maximum from the
+   variable (0 for a name the table does not hold). */
+static void get_max_init(MenuSystem *menu, MenuWidget *bar, MenuVariableKind kind, const char *name)
+{
+    if (bar->type != WIDGET_VALUEBAR) return;
+    int index = menu_variable_find(kind, name);
+    bar->maximum = index >= 0 ? menu_variable_read(menu, kind, index) : 0;
+}
+
+/* RefreshValue<T> (0x465440..0x4659b0): a value bar shows the variable;
+   RefreshValueU1 also sets a multi-state box's state; RefreshValueBF a
+   check box or a toggle. */
+static void refresh_value(MenuSystem *menu, MenuWidget *widget, MenuVariableKind kind, const char *name)
+{
+    int index = menu_variable_find(kind, name);
+    if (index < 0) return;
+    int32_t value = menu_variable_read(menu, kind, index);
+    if (kind == MENU_VARIABLE_BF) {
+        if (widget->type == WIDGET_CHECKBOX) widget->checked = (uint8_t)value != 0;
+        else if (widget->type == WIDGET_TOGGLE) widget->toggle_state = (uint8_t)value != 0;
+        return;
+    }
+    if (widget->type == WIDGET_VALUEBAR) {
+        bar_show_value(widget, (uint32_t)value);
+        return;
+    }
+    /* 0x465788: the fatal out-of-range error is not reproduced */
+    if (kind == MENU_VARIABLE_U1 && widget->type == WIDGET_MULTISTATE && value < widget->state_count) {
+        widget->state = value;
+    }
+}
+
+/* CAnimation::SetMode (0x475570) with StartMode (0x4755c0): a new mode
+   starts from the first frame, the backward modes from the last. */
+static void animation_set_mode(MenuWidget *anim, int mode)
+{
+    if (anim->mode == (MenuAnimationMode)mode) return;
+    anim->mode = (MenuAnimationMode)mode;
+    bool backward = mode == ANIM_LOOP_BACKWARD_CYCLE || mode == ANIM_LOOP_BACKWARD_ONCE;
+    anim->direction = backward ? -1 : 1;
+    anim->frame = backward && anim->frame_count > 0 ? anim->frame_count - 1 : 0;
+}
+
+/* GetEnumConstant (0x476560): a number, or a named constant. */
+static bool enum_constant(const char *text, int32_t *value)
+{
+    int index = menu_enum_find(text);
+    if (index >= 0) {
+        *value = (int32_t)menu_enum_value(index);
+        return true;
+    }
+    if (text[0] == '-' || isdigit((unsigned char)text[0])) {
+        *value = atoi(text);
+        return true;
+    }
+    return false;
+}
 /* GetMapList (0x462590): every .MAP of Data/maps, shown through the map_<stem> text keys. */
 typedef struct MapListing {
     MenuSystem *menu;
@@ -323,129 +854,176 @@ static void fill_save_list(MenuSystem *menu, MenuWidget *list)
     }
 }
 
-/* GetValue<T>Init on a value bar (0x46c5ca S1 .. 0x46c880 U1 ..): the
-   variable itself is clamped into the bar's range, first to the maximum
-   (+0x7a8), then to the minimum (+0x7a4), before the bar shows it. So a
-   new dune2000.cfg's 0 opponents (0x459758) becomes the skirmish aiBar's
-   minimum 1 the moment the page opens, and Start uses that. */
-static void clamp_variable_to_bar(MenuSystem *menu, const MenuWidget *bar, const char *variable)
-{
-    int32_t value = menu_get_int(menu, variable);
-    int32_t clamped = value;
-    if (clamped > bar->maximum) clamped = bar->maximum;
-    if (clamped < bar->minimum) clamped = bar->minimum;
-    if (clamped != value) menu_set_int(menu, variable, clamped);
-}
 
-/* ---- immediate commands (0x46c420) ---- */
+/* ---- RunInitCommand (0x46c420) ---- */
 
 void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command)
 {
     const char *a0 = command->arguments[0], *a1 = command->arguments[1], *a2 = command->arguments[2];
-    int id = command->id;
-    if (is_get_init(id)) {
-        if (widget->type == WIDGET_VALUEBAR) clamp_variable_to_bar(menu, widget, a0);
-        widget_show_value(widget, menu_get_int(menu, a0));
+    int code = command->id;
+    switch (code) {
+    case CMD_LOAD_GFX_IF_VALUE_U1_IS: {
+        /* 0x45ec10: a group box takes the picture when the U1 variable equals the value */
+        if (widget->type != WIDGET_GROUPBOX) return;
+        int index = menu_variable_find(MENU_VARIABLE_U1, a1);
+        if (index < 0 || atoi(a2) != (uint8_t)menu_variable_read(menu, MENU_VARIABLE_U1, index)) return;
+        widget->image[0] = menu_page_image(menu, page, a0);
         return;
     }
-    if (is_get_max_init(id)) { if (widget->type == WIDGET_VALUEBAR) widget->maximum = menu_get_int(menu, a0); return; }
-    if (is_check_init(id)) {
-        if (widget->type == WIDGET_MULTISTATE && a1[0] == 0) widget_show_value(widget, menu_get_int(menu, a0));
-        else widget->checked = menu_get_int(menu, a0) == argument_value(a1);
+    case CMD_GET_MAP_LIST:
+        if (widget->type == WIDGET_LISTBOX) fill_map_list(menu, widget);
         return;
-    }
-    if (is_string_if_init(id)) {
-        if (menu_get_int(menu, a0) == argument_value(a1)) show_text_key(menu, widget, a2);
+    case CMD_STAY_SELECTED:
+        if (widget->type == WIDGET_LISTBOX) widget->stay_selected = true;
         return;
-    }
-    switch (id) {
-    case CMD_GET_VALUE_EC_INIT:
-        if (widget->type == WIDGET_ANIMATION) {
-            widget->mode = (MenuAnimationMode)argument_value(a0);
-            widget->direction = widget->mode == ANIM_LOOP_BACKWARD_CYCLE || widget->mode == ANIM_LOOP_BACKWARD_ONCE ? -1 : 1;
-            widget->frame = widget->direction < 0 && widget->frame_count > 0 ? widget->frame_count - 1 : 0;
+    case CMD_REDRAW_EACH_TIME: widget->redraw_each_time = true; return;
+    case CMD_GRAB_BGD_EACH_TIME: widget->grab_background = true; return;
+    case CMD_ENTER_TEXT: enter_text(menu, widget, a0); return;
+    case CMD_SET_ON_IF:
+    case CMD_SET_OFF_IF: {
+        /* 0x45c850 / 0x45c8f0: a toggle switches on (off) when the S2 variable equals the value */
+        if (widget->type != WIDGET_TOGGLE) return;
+        int index = menu_variable_find(MENU_VARIABLE_S2, a0);
+        if (index >= 0 && (int16_t)menu_variable_read(menu, MENU_VARIABLE_S2, index) == atoi(a1)) {
+            widget->toggle_state = code == CMD_SET_ON_IF;
         }
-        break;
-    case CMD_GET_STRING_INIT:
-        show_text_key(menu, widget, a0);
-        break;
-    case CMD_ENTER_TEXT:
-        show_text_key(menu, widget, a0);
-        break;
-    case CMD_REDRAW_EACH_TIME: widget->redraw_each_time = true; break;
-    case CMD_GRAB_BGD_EACH_TIME: widget->grab_background = true; break;
-    case CMD_NO_SPACES: widget->edit_flags |= 1; break;
-    case CMD_NO_NUMBERS: widget->edit_flags |= 2; break;
-    case CMD_NO_LETTERS: widget->edit_flags |= 4; break;
-    case CMD_NO_OTHER_CHARS: widget->edit_flags |= 8; break;
+        return;
+    }
+    case CMD_CHECK:
+        if (widget->type == WIDGET_CHECKBOX) widget->checked = true;
+        return;
+    case CMD_GET_VALUE_S1_INIT: get_value_init(menu, widget, MENU_VARIABLE_S1, a0); return;
+    case CMD_GET_VALUE_S2_INIT: get_value_init(menu, widget, MENU_VARIABLE_S2, a0); return;
+    case CMD_GET_VALUE_S4_INIT: get_value_init(menu, widget, MENU_VARIABLE_S4, a0); return;
+    case CMD_GET_VALUE_U1_INIT: get_value_init(menu, widget, MENU_VARIABLE_U1, a0); return;
+    case CMD_GET_VALUE_U2_INIT: get_value_init(menu, widget, MENU_VARIABLE_U2, a0); return;
+    case CMD_GET_VALUE_U4_INIT: get_value_init(menu, widget, MENU_VARIABLE_U4, a0); return;
+    case CMD_GET_VALUE_U1_MAX_INIT: get_max_init(menu, widget, MENU_VARIABLE_U1, a0); return;
+    case CMD_GET_VALUE_U2_MAX_INIT: get_max_init(menu, widget, MENU_VARIABLE_U2, a0); return;
+    case CMD_GET_VALUE_U4_MAX_INIT: get_max_init(menu, widget, MENU_VARIABLE_U4, a0); return;
+    case CMD_GET_VALUE_S1_MAX_INIT: get_max_init(menu, widget, MENU_VARIABLE_S1, a0); return;
+    case CMD_GET_VALUE_S2_MAX_INIT: get_max_init(menu, widget, MENU_VARIABLE_S2, a0); return;
+    case CMD_GET_VALUE_S4_MAX_INIT: get_max_init(menu, widget, MENU_VARIABLE_S4, a0); return;
+    case CMD_GET_VALUE_EC_INIT: {
+        /* 0x46cab4: an animation takes the mode; an unknown name is 0 */
+        if (widget->type != WIDGET_ANIMATION) return;
+        int index = menu_enum_find(a0);
+        animation_set_mode(widget, index >= 0 ? (int)menu_enum_value(index) : 0);
+        return;
+    }
+    case CMD_GET_STRING_INIT: get_string_init(menu, widget, a0); return;
+    case CMD_CHECK_IF_VALUE_S1_INIT: case CMD_CHECK_IF_VALUE_S2_INIT: case CMD_CHECK_IF_VALUE_S4_INIT:
+    case CMD_CHECK_IF_VALUE_U1_INIT: case CMD_CHECK_IF_VALUE_U2_INIT: case CMD_CHECK_IF_VALUE_U4_INIT:
+    case CMD_CHECK_IF_VALUE_BF_INIT: case CMD_CHECK_IF_VALUE_EC_INIT:
+        run_check(menu, code, widget, a0, a1);      /* the answer is not used */
+        return;
+    case CMD_GET_STRING_IF_VALUE_S1_INIT: case CMD_GET_STRING_IF_VALUE_S2_INIT: case CMD_GET_STRING_IF_VALUE_S4_INIT:
+    case CMD_GET_STRING_IF_VALUE_U1_INIT: case CMD_GET_STRING_IF_VALUE_U2_INIT: case CMD_GET_STRING_IF_VALUE_U4_INIT:
+    case CMD_GET_STRING_IF_VALUE_BF_INIT: case CMD_GET_STRING_IF_VALUE_EC_INIT:
+        string_if_value(menu, widget, code, a0, a1, a2);
+        return;
+    case CMD_NO_SPACES: if (widget->type == WIDGET_EDITBOX) widget->edit_flags |= 1; return;
+    case CMD_NO_LETTERS: if (widget->type == WIDGET_EDITBOX) widget->edit_flags |= 4; return;
+    case CMD_NO_NUMBERS: if (widget->type == WIDGET_EDITBOX) widget->edit_flags |= 2; return;
+    case CMD_NO_OTHER_CHARS: if (widget->type == WIDGET_EDITBOX) widget->edit_flags |= 8; return;
     case CMD_MAX_CHARACTERS:
-        widget->max_characters = atoi(a0);
+        /* +0xab2 is a 16-bit count; the port's buffer bounds it */
+        if (widget->type != WIDGET_EDITBOX) return;
+        widget->max_characters = (int16_t)atoi(a0);
         if (widget->max_characters < 0 || widget->max_characters >= MENU_STRING_LENGTH) widget->max_characters = MENU_STRING_LENGTH - 1;
-        break;
-    case CMD_NO_HIGHLIGHT: widget->no_highlight = true; break;
-    case CMD_ENTER_ACTIONS: widget->enter_actions = true; break;
-    case CMD_GET_GAME_SAVES: fill_save_list(menu, widget); break;
-    case CMD_GET_MAP_LIST: fill_map_list(menu, widget); break;
-    case CMD_GET_CD_TRACKS: fill_track_list(menu, widget); break;
-    case CMD_GET_TOGGLE_STATUS:
-        /* the toggle starts down when the variable differs from the "up" value */
-        if (widget->type == WIDGET_TOGGLE) widget->toggle_state = menu_get_int(menu, a0) != argument_value(a1);
-        break;
-    case CMD_LOAD_GFX_IF_VALUE_U1_IS:
-        if (menu_get_int(menu, a1) == argument_value(a2)) widget->image[0] = menu_page_image(menu, page, a0);
-        break;
+        return;
+    case CMD_NO_HIGHLIGHT: if (widget->type == WIDGET_LISTBOX) widget->no_highlight = true; return;
+    case CMD_ENTER_ACTIONS: if (widget->type == WIDGET_BUTTON) widget->enter_actions = true; return;
+    case CMD_GET_GAME_SAVES: if (widget->type == WIDGET_LISTBOX) fill_save_list(menu, widget); return;
+    case CMD_GET_CD_TRACKS: if (widget->type == WIDGET_LISTBOX) fill_track_list(menu, widget); return;
+    case CMD_GET_TOGGLE_STATUS: {
+        /* 0x45ea50: OFF with the flag set, or ON with it clear, flips the toggle once */
+        if (widget->type != WIDGET_TOGGLE) return;
+        int index = menu_variable_find(MENU_VARIABLE_BF, a0);
+        if (index < 0) return;
+        bool flag = (uint8_t)menu_variable_read(menu, MENU_VARIABLE_BF, index) != 0;
+        if ((strcmp(a1, "OFF") == 0 && flag) || (strcmp(a1, "ON") == 0 && !flag)) widget->toggle_state = !widget->toggle_state;
+        return;
+    }
     default:
-        break;
+        /* GetValueBFInit (0x77) has no case; GetComPorts, LoadPhoneInfo,
+           LoadUserNames, EnterLobby and GetLobbyList are network lists */
+        return;
     }
 }
 
-/* ---- stored commands (0x46bce0) ---- */
+/* ---- RunCommands (0x46ac70) ---- */
 
-static void go_to_globe(MenuSystem *menu)
+/* The at-end pass (0x46af91..0x46b1ed): the widget's value goes to the
+   variable; a checked check box hands over its command's number. */
+static void run_at_end(MenuSystem *menu, MenuWidget *widget, const MenuCommand *command)
 {
-    menu_navigate(menu, NAV_BACK_AND_JUMP, "GLOBE", NULL, 0);
+    static const MenuVariableKind KINDS[] = {MENU_VARIABLE_S1, MENU_VARIABLE_S2, MENU_VARIABLE_S4,
+                                             MENU_VARIABLE_U1, MENU_VARIABLE_U2, MENU_VARIABLE_U4};
+    const char *name = command->arguments[0];
+    if (command->id == CMD_SET_VALUE_BF_AT_END) {
+        int index = menu_variable_find(MENU_VARIABLE_BF, name);
+        if (widget->type == WIDGET_CHECKBOX && index >= 0) menu_variable_write(menu, MENU_VARIABLE_BF, index, widget->checked);
+        return;
+    }
+    if (command->id == CMD_SET_STRING_AT_END) {
+        if (widget->type == WIDGET_EDITBOX) set_string_to(menu, name, widget->text);
+        return;
+    }
+    MenuVariableKind kind = KINDS[command->id - CMD_SET_VALUE_S1_AT_END];
+    int32_t value;
+    if (!widget_number(widget, kind, &value)) {
+        if (widget->type != WIDGET_CHECKBOX || !widget->checked) return;
+        value = (int32_t)atol(command->arguments[1]);
+    }
+    int index = menu_variable_find(kind, name);
+    if (index >= 0) menu_variable_write(menu, kind, index, value);
 }
 
-bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command)
+/* LoadMission (0x45d430): a campaign stem sets the house and the mission
+   and jumps to the house's mission film, whose pages lead on to the
+   briefing and the start; otherwise the LOADING page. */
+static void load_mission(MenuSystem *menu, const char *stem)
+{
+    text_copy(menu->chosen_stem, sizeof menu->chosen_stem, stem);
+    if (menu_get_int(menu, "gGameType") != GAME_TYPE_CAMPAIGN) {
+        if (!menu_is_open(menu, "LOADING")) menu_navigate(menu, NAV_JUMP, "LOADING", NULL, 0);
+        return;
+    }
+    static const char *const FILMS[3] = {"MVE_ATREIDES%d", "MVE_HARKONNEN%d", "MVE_ORDOS%d"};
+    int mission = atoi(stem[0] != 0 ? stem + 1 : stem);
+    menu_set_int(menu, "gMissionNumber", mission);
+    int house = -1;
+    switch (toupper((unsigned char)stem[0])) {
+    case 'A': house = 0; break;
+    case 'H': house = 1; break;
+    case 'O': house = 2; break;
+    default: break;
+    }
+    if (house < 0) return;
+    menu_set_int(menu, "gSideId", house);
+    char film[32];
+    snprintf(film, sizeof film, FILMS[house], mission);
+    menu_navigate(menu, NAV_JUMP, film, NULL, 0);
+}
+
+/* The commands of the main switch (0x46b21a..0x46bc76). False ends the
+   widget's list. */
+static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command)
 {
     const char *a0 = command->arguments[0], *a1 = command->arguments[1];
-    int id = command->id;
-    if (is_check(id)) return menu_get_int(menu, a0) == argument_value(a1);
-    if (is_set_to(id)) {
-        int32_t value;
-        if (id == CMD_SET_VALUE_BF_TO && strcmp(a1, "TOGGLE") == 0) value = !menu_get_int(menu, a0);
-        else value = argument_value(a1);
-        menu_set_int(menu, a0, value);
-        if (strcmp(a0, "gGameState") == 0) {
-            if (value == GAME_STATE_QUIT) menu_request(menu, MENU_REQUEST_QUIT, NULL, 0);
-            if (value == GAME_STATE_MAIN_LOOP) menu_request(menu, MENU_REQUEST_START_MISSION, menu->chosen_stem, 0);
-        }
-        if (strcmp(a0, "gRestartGame") == 0 && value) menu_request(menu, MENU_REQUEST_RESTART, NULL, 0);
-        return true;
-    }
-    if (is_set_from_ui(id)) {
-        menu_set_int(menu, a0, widget_value(widget));
-        return true;
-    }
-    if (is_refresh(id)) {
-        widget_show_value(widget, menu_get_int(menu, a0));
-        return true;
-    }
-    if (is_special(id)) {
-        if (is_special_from(id)) menu_set_int(menu, a0, menu_get_int(menu, a1));
-        else menu_set_int(menu, a0, widget_value(widget));
-        return true;
-    }
-    if (is_at_end(id)) {
-        if (id == CMD_SET_STRING_AT_END) menu_set_string(menu, a0, widget->text);
-        else menu_set_int(menu, a0, widget_value(widget));
-        return true;
-    }
-    switch (id) {
+    int code = command->id;
+    switch (code) {
     case CMD_SET_LANGUAGE_TO:
         menu_request(menu, MENU_REQUEST_LANGUAGE, a0, 0);
         return true;
+    case CMD_RETRY_CD:
+        /* 0x47ab60: the CD is always found, so BackMenu is queued */
+        menu_navigate(menu, NAV_BACK, "", NULL, 0);
+        return true;
     case CMD_NO_CD_SO_QUIT:
+        /* 0x47ab90: gGameState = 5 ends the program loop */
+        menu_set_int(menu, "gGameState", GAME_STATE_QUIT);
         menu_request(menu, MENU_REQUEST_QUIT, NULL, 0);
         return true;
     case CMD_DUNE2000_CD_CHECK:
@@ -454,92 +1032,135 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
             return false;
         }
         return true;
-    case CMD_LEFT_GAME:
-    case CMD_ABORT_GAME:
-        menu_request(menu, MENU_REQUEST_ABORT, NULL, 0);
-        return true;
-    case CMD_SET_EDIT_FOCUS: {
-        MenuWidget *edit = menu_find_widget(page, a0);
-        for (int i = 0; i < page->widget_count; i++) {
-            if (page->widgets[i].type == WIDGET_EDITBOX) page->widgets[i].focused = &page->widgets[i] == edit;
+    case CMD_SET_EDIT_FOCUS:
+        if (widget->type == WIDGET_EDITBOX) {
+            widget->focused = false;
+            MenuWidget *box = find_widget_of_type(page, a0, WIDGET_EDITBOX);
+            if (box != NULL && !box->focused) {
+                box->focused = true;
+                box->cursor = (int)strlen(box->text);
+            }
         }
+        /* falls through: no break in the binary (0x46b409) */
+    case CMD_DISABLE_THIS:
+        if (code == CMD_DISABLE_THIS || code == CMD_SET_EDIT_FOCUS) {
+            if (widget->type == WIDGET_BUTTON) widget->disabled = true;
+        }
+        /* falls through into CheckIfValueS1 with the record's own arguments */
+        return check_if_value(menu, MENU_VARIABLE_S1, widget, a0, a1);
+    case CMD_CHECK_IF_VALUE_S1: case CMD_CHECK_IF_VALUE_S2: case CMD_CHECK_IF_VALUE_S4: case CMD_CHECK_IF_VALUE_U1:
+    case CMD_CHECK_IF_VALUE_U2: case CMD_CHECK_IF_VALUE_U4: case CMD_CHECK_IF_VALUE_BF: case CMD_CHECK_IF_VALUE_EC:
+        return run_check(menu, code, widget, a0, a1);
+    case CMD_UNCHECK: {
+        /* 0x45c3c0 */
+        MenuWidget *box = find_widget_of_type(page, a0, WIDGET_CHECKBOX);
+        if (box != NULL) box->checked = false;
         return true;
     }
-    case CMD_DISABLE_THIS:
-        widget->disabled = true;
-        return false;      /* falls through into CheckIfValueS1 in the original and aborts the list */
-    case CMD_SET_STRING_IN_TEXTBOX: {
-        MenuWidget *box = menu_find_widget(page, a1);
-        if (box != NULL) show_text_key(menu, box, a0);
+    case CMD_REMOVE_STRING_IN_LIST:
+        /* 0x45c620: every list of that name loses its selected entry */
+        for (int i = 0; i < page->widget_count; i++) {
+            MenuWidget *list = &page->widgets[i];
+            if (list->type != WIDGET_LISTBOX || strcmp(list->name, a0) != 0) continue;
+            int row = list_selection(list) - 1;
+            if (row < 0 || row >= list->entry_count) continue;
+            memmove(list->entries[row], list->entries[row + 1], MENU_LIST_ENTRY_LENGTH * (size_t)(list->entry_count - row - 1));
+            memmove(&list->entry_colours[row], &list->entry_colours[row + 1], sizeof *list->entry_colours * (size_t)(list->entry_count - row - 1));
+            list->entry_count--;
+        }
+        return true;
+    case CMD_SET_STRING_IN_TEXTBOX:
+        /* 0x45c6b0: SetStringInTextBox text box -> the text box arg2 shows row arg1 */
+        for (int i = 0; i < page->widget_count; i++) {
+            MenuWidget *box = &page->widgets[i];
+            if (box->type != WIDGET_TEXTBOX || strcmp(box->name, a1) != 0) continue;
+            box->text_id = find_text_id(menu, a0);
+            box->has_text_override = false;
+        }
+        return true;
+    case CMD_SET_IF_ON:
+    case CMD_SET_IF_OFF: {
+        /* 0x45c770 / 0x45c7e0: a toggle stores atoi(value) into an S2
+           variable, a 16-bit write without the callback */
+        if (widget->type != WIDGET_TOGGLE || widget->toggle_state != (code == CMD_SET_IF_ON)) return true;
+        int index = menu_variable_find(MENU_VARIABLE_S2, a0);
+        if (index >= 0) menu_set_int(menu, menu_variable_name(MENU_VARIABLE_S2, index), (int16_t)atoi(a1));
         return true;
     }
     case CMD_SET_ANIMATION_STATE: {
-        MenuWidget *anim = menu_find_widget(page, a0);
-        if (anim != NULL) anim->mode = (MenuAnimationMode)argument_value(a1);
+        /* 0x45ca40 */
+        MenuWidget *anim = find_widget_of_type(page, a0, WIDGET_ANIMATION);
+        int32_t mode;
+        if (anim != NULL && enum_constant(a1, &mode)) animation_set_mode(anim, mode);
         return true;
     }
     case CMD_JUMP_IF_SELECTED: {
-        MenuWidget *list = menu_find_widget(page, a0);
-        if (list != NULL && list->selected > 0) menu_navigate(menu, NAV_JUMP, a1, NULL, 0);
+        /* 0x4691a0: queued unconditionally */
+        MenuWidget *list = find_widget_of_type(page, a0, WIDGET_LISTBOX);
+        if (list != NULL && list_selection(list) > 0) menu_navigate(menu, NAV_JUMP, a1, NULL, 0);
         return true;
     }
     case CMD_EDIT_BOX_EMPTY: {
-        MenuWidget *edit = menu_find_widget(page, a0);
-        return edit == NULL || edit->text[0] != 0;
+        /* 0x47b260: an empty or missing edit box ends the list */
+        MenuWidget *edit = find_widget_of_type(page, a0, WIDGET_EDITBOX);
+        return edit != NULL && edit->text[0] != 0;
     }
     case CMD_FORCE_BUTTON_DOWN: {
-        MenuWidget *button = menu_find_widget(page, a0);
+        /* 0x47b2a0, run only by an edit box: CButton::Flash of the named button */
+        if (widget->type != WIDGET_EDITBOX) return true;
+        MenuWidget *button = find_widget_of_type(page, a0, WIDGET_BUTTON);
         if (button != NULL) {
-            button->forced_down = true;     /* +0x7ad: the down look for a while, not a press */
+            button->forced_down = true;
             button->frame_time_ms = menu->now_ms;
         }
         return true;
     }
-    case CMD_GET_MAP_FROM_LIST:
-        if (widget->selected > 0) menu_set_string(menu, "gNetMap", menu->map_stems[widget->selected - 1]);
-        return true;
-    case CMD_STAY_SELECTED:
-    case CMD_STAY_SELECTED_SPECIAL:
-        widget->stay_selected = true;
-        return true;
     case CMD_START_GAME: {
         /* 0x461fc0: a skirmish goes straight into the game with gNetMap */
         const char *map = menu_get_string(menu, "gNetMap");
-        if (map == NULL || map[0] == 0) return false;
+        if (map == NULL || map[0] == 0) return true;
         menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
         menu_request(menu, MENU_REQUEST_START_MISSION, map, 1);
         return true;
     }
     case CMD_PREVIOUS_MISSION: {
+        /* 0x415200: only above mission 1 */
         int mission = menu_get_int(menu, "gMissionNumber");
-        if (mission > 1) menu_set_int(menu, "gMissionNumber", mission - 1);
-        go_to_globe(menu);
+        if (mission > 1) {
+            menu_set_int(menu, "gMissionNumber", mission - 1);
+            menu_navigate(menu, NAV_BACK_AND_JUMP, "GLOBE", NULL, 0);
+        }
         return true;
     }
     case CMD_NEXT_MISSION: {
+        /* 0x415230: only below mission 9 */
         int mission = menu_get_int(menu, "gMissionNumber");
-        if (mission < 9) menu_set_int(menu, "gMissionNumber", mission + 1);
-        go_to_globe(menu);
-        return true;
-    }
-    case CMD_UNCHECK:
-    case CMD_CHECK: {
-        MenuWidget *box = menu_find_widget(page, a0);
-        if (box != NULL) box->checked = id == CMD_CHECK;
-        return true;
-    }
-    case CMD_SET_STRING_TO:
-        menu_set_string(menu, a0, a1);
-        return true;
-    case CMD_SET_FROM_UI_STRING_SPECIAL:
-    case CMD_SET_FROM_UI_STRING_TO:
-        menu_set_string(menu, a0, widget->text);
-        if (strcmp(a0, "gNetPlayerName") == 0) snprintf(menu->player_name, sizeof menu->player_name, "%s", widget->text);
-        return true;
-    case CMD_PARSE_END_COMMANDS:
-        for (int i = 0; i < page->widget_count; i++) {
-            if (&page->widgets[i] != widget) menu_execute(menu, page, &page->widgets[i], true);
+        if (mission < 9) {
+            menu_set_int(menu, "gMissionNumber", mission + 1);
+            menu_navigate(menu, NAV_BACK_AND_JUMP, "GLOBE", NULL, 0);
         }
+        return true;
+    }
+    case CMD_SET_VALUE_S1_TO: set_value_to(menu, MENU_VARIABLE_S1, a0, a1); return true;
+    case CMD_SET_VALUE_S2_TO: set_value_to(menu, MENU_VARIABLE_S2, a0, a1); return true;
+    case CMD_SET_VALUE_S4_TO: set_value_to(menu, MENU_VARIABLE_S4, a0, a1); return true;
+    case CMD_SET_VALUE_U1_TO: set_value_to(menu, MENU_VARIABLE_U1, a0, a1); return true;
+    case CMD_SET_VALUE_U2_TO: set_value_to(menu, MENU_VARIABLE_U2, a0, a1); return true;
+    case CMD_SET_VALUE_U4_TO: set_value_to(menu, MENU_VARIABLE_U4, a0, a1); return true;
+    case CMD_SET_VALUE_BF_TO: set_flag_to(menu, a0, a1); return true;
+    case CMD_SET_VALUE_EC_TO: set_enum_to(menu, a0, a1); return true;
+    case CMD_SET_STRING_TO: set_string_to(menu, a0, a1); return true;
+    case CMD_SET_FROM_UI_VALUE_S1_TO: set_from_ui_value(menu, MENU_VARIABLE_S1, a0, widget); return true;
+    case CMD_SET_FROM_UI_VALUE_S2_TO: set_from_ui_value(menu, MENU_VARIABLE_S2, a0, widget); return true;
+    case CMD_SET_FROM_UI_VALUE_S4_TO: set_from_ui_value(menu, MENU_VARIABLE_S4, a0, widget); return true;
+    case CMD_SET_FROM_UI_VALUE_U1_TO: set_from_ui_value(menu, MENU_VARIABLE_U1, a0, widget); return true;
+    case CMD_SET_FROM_UI_VALUE_U2_TO: set_from_ui_value(menu, MENU_VARIABLE_U2, a0, widget); return true;
+    case CMD_SET_FROM_UI_VALUE_U4_TO: set_from_ui_value(menu, MENU_VARIABLE_U4, a0, widget); return true;
+    case CMD_SET_FROM_UI_BF_VALUE_TO: set_flag_from_ui(menu, a0, widget); return true;
+    case CMD_SET_FROM_UI_EC_VALUE_TO: return true;     /* 0x4669d0 is empty */
+    case CMD_SET_FROM_UI_STRING_TO: set_string_from_ui(menu, a0, widget); return true;
+    case CMD_PARSE_END_COMMANDS:
+        menu_command_parse_end(menu, page, widget);
         return true;
     case CMD_UI_SAVE_GAME: {
         /* 0x45cf90: list row i is slot i - 1 (row 0 the empty slot); the description comes from the edit box */
@@ -551,17 +1172,17 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
             list = menu_find_widget(save_page, a0);
             edit = menu_find_widget(save_page, a1);
         }
-        if (list == NULL || edit == NULL) return false;
+        if (list == NULL || edit == NULL) return true;
         int slot = list->selected > 0 ? list->selected - 1 : 0;
         menu_request(menu, MENU_REQUEST_SAVE_SLOT, edit->text, slot);
         menu_request(menu, MENU_REQUEST_SAMPLE, "GAMESAVED", 0);
-        menu_navigate(menu, NAV_GO_BACK, NULL, NULL, 2);
+        menu_navigate(menu, NAV_GO_BACK, "2", NULL, 2);
         return true;
     }
     case CMD_UI_CHECK_SAVE_GAME: {
         MenuWidget *list = menu_find_widget(page, a0);
         MenuWidget *edit = menu_find_widget(page, a1);
-        if (list == NULL || edit == NULL) return false;
+        if (list == NULL || edit == NULL) return true;
         if (edit->text[0] == 0) {
             menu_navigate(menu, NAV_JUMP, "SAVE_DESC", NULL, 0);
             return true;
@@ -575,35 +1196,12 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
         menu_navigate(menu, NAV_BACK, NULL, NULL, 0);
         return true;
     }
-    case CMD_LOAD_MISSION: {
-        /* 0x45d7a5: a campaign stem sets the house and the mission and
-           jumps to the house's mission film, whose pages lead on to the
-           briefing and the start; otherwise the LOADING page */
-        text_copy(menu->chosen_stem, sizeof menu->chosen_stem, a0);
-        if (menu_get_int(menu, "gGameType") != GAME_TYPE_CAMPAIGN) {
-            if (!menu_is_open(menu, "LOADING")) menu_navigate(menu, NAV_JUMP, "LOADING", NULL, 0);
-            return true;
-        }
-        static const char *const FILMS[3] = {"MVE_ATREIDES%d", "MVE_HARKONNEN%d", "MVE_ORDOS%d"};
-        int mission = atoi(a0[0] != 0 ? a0 + 1 : a0);
-        menu_set_int(menu, "gMissionNumber", mission);
-        int house = -1;
-        switch (toupper((unsigned char)a0[0])) {
-        case 'A': house = 0; break;
-        case 'H': house = 1; break;
-        case 'O': house = 2; break;
-        default: break;
-        }
-        if (house < 0) return true;
-        menu_set_int(menu, "gSideId", house);
-        char film[32];
-        snprintf(film, sizeof film, FILMS[house], mission);
-        menu_navigate(menu, NAV_JUMP, film, NULL, 0);
+    case CMD_LOAD_MISSION:
+        load_mission(menu, a0);
         return true;
-    }
     case CMD_UI_LOAD_GAME: {
         MenuWidget *list = menu_find_widget(page, a0);
-        if (list == NULL || list->selected <= 0) return false;
+        if (list == NULL || list->selected <= 0) return true;
         int slot = list->selected - 1;
         menu_set_int(menu, "gLoadFileID", slot);
         menu_set_int(menu, "gLoadSavedGame", 1);
@@ -611,24 +1209,20 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
         menu_request(menu, MENU_REQUEST_LOAD_SLOT, NULL, slot);
         return true;
     }
-    case CMD_PARSE_EDIT_BOX: {
-        MenuWidget *edit = menu_find_widget(page, a0);
-        if (edit != NULL) menu_execute(menu, page, edit, false);
-        return true;
-    }
-    case CMD_COPY_TO_EDIT_BOX:
-    case CMD_COPY_TO_EDIT_BOX_ALL: {
-        MenuWidget *edit = menu_find_widget(page, a0);
-        if (edit == NULL || widget->type != WIDGET_LISTBOX) return true;
-        if (widget->selected > 0) {
-            snprintf(edit->text, sizeof edit->text, "%s", widget->entries[widget->selected - 1]);
-            edit->cursor = (int)strlen(edit->text);
+    case CMD_PARSE_EDIT_BOX:
+        /* 0x45dcc0: the named edit box runs its commands when it holds text, or always on the SAVE page */
+        for (int i = 0; i < page->widget_count; i++) {
+            MenuWidget *edit = &page->widgets[i];
+            if (edit->type != WIDGET_EDITBOX || strcmp(edit->name, a0) != 0) continue;
+            MenuPage *top = menu_top(menu);
+            if (edit->text[0] != 0 || (top != NULL && strcmp(top->name, "SAVE") == 0)) {
+                menu_run_commands(menu, page, edit, false);
+            }
         }
         return true;
-    }
     case CMD_DELETE_GAME: {
         MenuWidget *list = menu_find_widget(page, a0);
-        if (list == NULL || list->selected <= 0) return false;
+        if (list == NULL || list->selected <= 0) return true;
         int slot = list->selected - 1;
         menu_request(menu, MENU_REQUEST_DELETE_SLOT, NULL, slot);
         for (int i = slot; i + 1 < MENU_SAVE_SLOTS; i++) menu->save_slots[i] = menu->save_slots[i + 1];
@@ -636,64 +1230,213 @@ bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, 
         fill_save_list(menu, list);
         return true;
     }
-    case CMD_PLAY_SAMPLE:
-        return true;       /* a no-op in the retail build */
     case CMD_PLAY_CD_TRACK: {
         /* 0x45e610: play the list's selected row and remember its stem */
-        MenuWidget *list = menu_find_widget(page, a0);
-        if (list == NULL || list->type != WIDGET_LISTBOX || list->selected <= 0) return true;
+        MenuWidget *list = find_widget_of_type(page, a0, WIDGET_LISTBOX);
+        if (list == NULL || list->selected <= 0) return true;
         menu_request(menu, MENU_REQUEST_PLAY_TRACK, menu->track_stems[list->selected - 1], 0);
         return true;
     }
     case CMD_STOP_CD_TRACK:
-        /* 0x45e5d0: stop the music; no track is current any more */
         menu_request(menu, MENU_REQUEST_STOP_TRACK, NULL, 0);
         return true;
-    case CMD_RESET_TOGGLE_BUTTON: {
-        /* 0x45eb70: the named toggle pops up and gRepeatTrack is cleared. The
-           retail sound.uil lacks the TOGGLEBUTTON line of its "repeat" toggle,
-           so the page shows none, and gRepeatTrack is never read (5.1). */
-        MenuWidget *toggle = menu_find_widget(page, a0);
-        if (toggle != NULL && toggle->type == WIDGET_TOGGLE) toggle->toggle_state = false;
-        menu_set_int(menu, "gRepeatTrack", 0);
+    case CMD_RESET_TOGGLE_BUTTON:
+        /* 0x45eb70: every toggle of that name pops up and gRepeatTrack is cleared */
+        for (int i = 0; i < page->widget_count; i++) {
+            MenuWidget *toggle = &page->widgets[i];
+            if (toggle->type != WIDGET_TOGGLE || strcmp(toggle->name, a0) != 0) continue;
+            toggle->toggle_state = false;
+            menu_set_int(menu, "gRepeatTrack", 0);
+        }
         return true;
-    }
     case CMD_RESTART_GAME:
-        menu_request(menu, MENU_REQUEST_RESTART, NULL, 0);
+        /* 0x434240: gRestartGame = 1 and QuitMenu queued unconditionally */
+        menu_set_int(menu, "gRestartGame", 1);
+        announce_state(menu, "gRestartGame");
+        menu_navigate(menu, NAV_QUIT, "", NULL, 0);
         return true;
-    case CMD_QUIT_MENU: menu_navigate(menu, NAV_QUIT, NULL, NULL, 0); return true;
-    case CMD_BACK_MENU_AND_JUMP_TO: menu_navigate(menu, NAV_BACK_AND_JUMP, a0, NULL, 0); return true;
-    case CMD_BACK_MENU: menu_navigate(menu, NAV_BACK, NULL, NULL, 0); return true;
-    case CMD_GO_BACK_MENU: menu_navigate(menu, NAV_GO_BACK, NULL, NULL, atoi(a0)); return true;
-    case CMD_GO_BACK_MENU_AND_JUMP_TO: menu_navigate(menu, NAV_GO_BACK_AND_JUMP, a1, NULL, atoi(a0)); return true;
-    case CMD_JUMP_TO_MENU: menu_navigate(menu, NAV_JUMP, a0, NULL, 0); return true;
-    case CMD_QUIT_AND_JUMP_TO_MENU: menu_navigate(menu, NAV_QUIT_AND_JUMP, a0, NULL, 0); return true;
-    case CMD_REMOVE_MENU: menu_navigate(menu, NAV_REMOVE, NULL, NULL, 0); return true;
-    case CMD_BACK_TO: menu_navigate(menu, NAV_BACK_TO, a0, NULL, 0); return true;
-    case CMD_BACK_TO_AND_JUMP_TO: menu_navigate(menu, NAV_BACK_TO_AND_JUMP, a0, a1, 0); return true;
+    case CMD_QUIT_MENU: menu_navigate_if_idle(menu, NAV_QUIT, a0, a1, 0); return true;
+    case CMD_BACK_MENU_AND_JUMP_TO: menu_navigate_if_idle(menu, NAV_BACK_AND_JUMP, a0, a1, 0); return true;
+    case CMD_BACK_MENU: menu_navigate_if_idle(menu, NAV_BACK, a0, a1, 0); return true;
+    case CMD_GO_BACK_MENU: menu_navigate_if_idle(menu, NAV_GO_BACK, a0, a1, atoi(a0)); return true;
+    case CMD_JUMP_TO_MENU: menu_navigate_if_idle(menu, NAV_JUMP, a0, a1, 0); return true;
+    case CMD_QUIT_AND_JUMP_TO_MENU: menu_navigate_if_idle(menu, NAV_QUIT_AND_JUMP, a0, a1, 0); return true;
+    case CMD_REMOVE_MENU: menu_navigate_if_idle(menu, NAV_REMOVE, a0, a1, 0); return true;
+    case CMD_BACK_TO: menu_navigate_if_idle(menu, NAV_BACK_TO, a0, a1, 0); return true;
+    case CMD_BACK_TO_AND_JUMP_TO: menu_navigate_if_idle(menu, NAV_BACK_TO_AND_JUMP, a0, a1, 0); return true;
     default:
-        return true;       /* network, jukebox and toggle commands: nothing to do */
+        /* case 116 (0x46bc76): GoBackMenuAndJumpTo, PlaySample, the init,
+           special and refresh codes, and the network, modem and online
+           commands, whose single-player path does nothing */
+        return true;
     }
 }
 
+void menu_run_commands(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_end)
+{
+    /* the widget's own change, made in both passes (0x46ac70..0x46aeb6):
+       ParseEndCommands so flips every toggle and steps every multi-state
+       box of the page as well (a faithful quirk). The network option lock
+       (0x46acfd, 0x46add8) needs a session object; the port has none. */
+    if (widget->type == WIDGET_TOGGLE) widget->toggle_state = !widget->toggle_state;
+    if (widget->type == WIDGET_MULTISTATE) {
+        int next = (uint8_t)(widget->state + 1);
+        if ((uint8_t)widget->state_count > next) widget->state = next;
+        else if (widget->state != 0) widget->state = 0;
+    }
+    if (!at_end && widget->type == WIDGET_CHECKBOX) {
+        bool radio = false;
+        for (int i = 0; i < widget->command_count; i++) radio |= widget->commands[i].id == CMD_UNCHECK;
+        widget->checked = radio ? true : !widget->checked;
+    }
+    for (int i = 0; i < widget->command_count; i++) {
+        const MenuCommand *command = &widget->commands[i];
+        if (command->id < 0 || command->id >= COMMAND_COUNT) continue;
+        if (at_end) {
+            if (COMMANDS[command->id].at_end) run_at_end(menu, widget, command);
+            continue;
+        }
+        if (COMMANDS[command->id].at_end) continue;
+        if (!run_command(menu, page, widget, command)) return;
+    }
+}
+
+bool menu_command_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command)
+{
+    if (command->id < 0 || command->id >= COMMAND_COUNT) return true;
+    if (COMMANDS[command->id].at_end) {
+        run_at_end(menu, widget, command);
+        return true;
+    }
+    return run_command(menu, page, widget, command);
+}
+
+/* The class order of the page's widget slots that ParseEndCommands and
+   RefreshPageValues walk (0x45cb30, 0x45ccd0): buttons, toggles, group
+   boxes, list boxes, check boxes, multi-state boxes, edit boxes, text
+   boxes, value bars; animations and movies are not visited. */
+static const MenuWidgetType SLOT_ORDER[] = {WIDGET_BUTTON, WIDGET_TOGGLE, WIDGET_GROUPBOX, WIDGET_LISTBOX,
+                                            WIDGET_CHECKBOX, WIDGET_MULTISTATE, WIDGET_EDITBOX, WIDGET_TEXTBOX,
+                                            WIDGET_VALUEBAR};
+
+void menu_command_parse_end(MenuSystem *menu, MenuPage *page, MenuWidget *except)
+{
+    for (size_t slot = 0; slot < sizeof SLOT_ORDER / sizeof SLOT_ORDER[0]; slot++) {
+        for (int i = 0; i < page->widget_count; i++) {
+            MenuWidget *widget = &page->widgets[i];
+            if (widget->type == SLOT_ORDER[slot] && widget != except) menu_run_commands(menu, page, widget, true);
+        }
+    }
+}
+
+/* ---- RunSpecialCommands (0x46bfa0) ---- */
+
 void menu_command_value_changed(MenuSystem *menu, MenuPage *page, MenuWidget *widget)
+{
+    static const MenuVariableKind SPECIAL_KINDS[] = {MENU_VARIABLE_S1, MENU_VARIABLE_S2, MENU_VARIABLE_S4,
+                                                     MENU_VARIABLE_U1, MENU_VARIABLE_U2, MENU_VARIABLE_U4};
+    for (int i = 0; i < widget->command_count; i++) {
+        const MenuCommand *command = &widget->commands[i];
+        const char *a0 = command->arguments[0], *a1 = command->arguments[1];
+        int code = command->id;
+        if (code >= CMD_SET_VALUE_S1_SPECIAL && code <= CMD_SET_VALUE_U4_SPECIAL_FROM) {
+            MenuVariableKind kind = SPECIAL_KINDS[(code - CMD_SET_VALUE_S1_SPECIAL) / 2];
+            if (((code - CMD_SET_VALUE_S1_SPECIAL) & 1) == 0) {
+                int32_t value;
+                int index = menu_variable_find(kind, a0);
+                if (widget_number(widget, kind, &value) && index >= 0) menu_variable_write(menu, kind, index, value);
+            } else if (kind == MENU_VARIABLE_U4) {
+                set_u4_from(menu, a0, a1);
+            } else {
+                set_value_from(menu, kind, a0, a1);
+            }
+            continue;
+        }
+        switch (code) {
+        case CMD_STAY_SELECTED_SPECIAL:
+            if (widget->type == WIDGET_LISTBOX) widget->stay_selected = true;
+            break;
+        case CMD_GET_MAP_FROM_LIST:
+            if (widget->type == WIDGET_LISTBOX && widget->selected > 0) {
+                menu_set_string(menu, "gNetMap", menu->map_stems[widget->selected - 1]);
+            }
+            break;
+        case CMD_COPY_TO_EDIT_BOX:
+        case CMD_COPY_TO_EDIT_BOX_ALL: {
+            /* 0x45dd70: the selected row into the edit box; the empty slot empties it */
+            if (widget->type != WIDGET_LISTBOX) break;
+            MenuWidget *edit = find_widget_of_type(page, a0, WIDGET_EDITBOX);
+            if (edit == NULL) break;
+            int row = list_selection(widget) - 1;
+            if (row < 0 || row >= widget->entry_count) break;
+            if (strcmp(a1, "CLEAR") == 0) {
+                edit->text[0] = 0;
+                for (int j = 0; j < page->widget_count; j++) {
+                    if (page->widgets[j].type == WIDGET_EDITBOX) page->widgets[j].focused = false;
+                }
+                edit->focused = true;
+            } else {
+                text_copy(edit->text, sizeof edit->text, widget->entries[row]);
+            }
+            edit->cursor = (int)strlen(edit->text);
+            menu_command_value_changed(menu, page, edit);
+            break;
+        }
+        case CMD_SET_VALUE_BF_SPECIAL:
+        case CMD_SET_VALUE_EC_SPECIAL:
+            /* 0xaa runs the BF handler too (a faithful quirk) */
+            set_flag_to(menu, a0, a1);
+            break;
+        case CMD_SET_VALUE_BF_SPECIAL_FROM:
+        case CMD_SET_VALUE_EC_SPECIAL_FROM:
+            set_value_from(menu, MENU_VARIABLE_BF, a0, a1);
+            break;
+        case CMD_SET_STRING_SPECIAL: set_string_to(menu, a0, a1); break;
+        case CMD_SET_STRING_SPECIAL_FROM: set_string_from(menu, a0, a1); break;
+        case CMD_SET_FROM_UI_STRING_SPECIAL: set_string_from_ui(menu, a0, widget); break;
+        default:
+            /* CopyUserToEditBoxes (0x46) fills the online log-in boxes */
+            break;
+        }
+    }
+}
+
+/* ---- the refresh pass (0x46d190 over the page, 0x45ccd0) ---- */
+
+static void refresh_widget(MenuSystem *menu, MenuWidget *widget)
 {
     for (int i = 0; i < widget->command_count; i++) {
         const MenuCommand *command = &widget->commands[i];
-        int id = command->id;
-        bool value_command = is_special(id) || id == CMD_GET_MAP_FROM_LIST || id == CMD_STAY_SELECTED_SPECIAL ||
-                             id == CMD_COPY_USER_TO_EDIT_BOXES || id == CMD_SET_FROM_UI_STRING_SPECIAL ||
-                             id == CMD_COPY_TO_EDIT_BOX || id == CMD_COPY_TO_EDIT_BOX_ALL || id == CMD_PLAY_SAMPLE;
-        if (value_command) menu_command_execute(menu, page, widget, command);
+        const char *a0 = command->arguments[0];
+        switch (command->id) {
+        case CMD_REFRESH_VALUE_S1: refresh_value(menu, widget, MENU_VARIABLE_S1, a0); break;
+        case CMD_REFRESH_VALUE_S2: refresh_value(menu, widget, MENU_VARIABLE_S2, a0); break;
+        case CMD_REFRESH_VALUE_S4: refresh_value(menu, widget, MENU_VARIABLE_S4, a0); break;
+        case CMD_REFRESH_VALUE_U1: refresh_value(menu, widget, MENU_VARIABLE_U1, a0); break;
+        case CMD_REFRESH_VALUE_U2: refresh_value(menu, widget, MENU_VARIABLE_U2, a0); break;
+        case CMD_REFRESH_VALUE_U4: refresh_value(menu, widget, MENU_VARIABLE_U4, a0); break;
+        case CMD_REFRESH_VALUE_BF: refresh_value(menu, widget, MENU_VARIABLE_BF, a0); break;
+        default:
+            /* RefreshLobbyList, the online lists and RefreshChatList are
+               network; RefreshValueS1..S4 / U1 and RefreshValueCH: see
+               the cases above (CH has none) */
+            break;
+        }
+    }
+}
+
+void menu_command_refresh_page(MenuSystem *menu, MenuPage *page, bool all)
+{
+    if (page == NULL) return;
+    for (size_t slot = 0; slot < sizeof SLOT_ORDER / sizeof SLOT_ORDER[0]; slot++) {
+        if (!all && SLOT_ORDER[slot] != WIDGET_LISTBOX) continue;
+        for (int i = 0; i < page->widget_count; i++) {
+            if (page->widgets[i].type == SLOT_ORDER[slot]) refresh_widget(menu, &page->widgets[i]);
+        }
     }
 }
 
 void menu_command_refresh(MenuSystem *menu, MenuPage *page)
 {
-    for (int w = 0; w < page->widget_count; w++) {
-        MenuWidget *widget = &page->widgets[w];
-        for (int i = 0; i < widget->command_count; i++) {
-            if (is_refresh(widget->commands[i].id)) menu_command_execute(menu, page, widget, &widget->commands[i]);
-        }
-    }
+    menu_command_refresh_page(menu, page, true);
 }
