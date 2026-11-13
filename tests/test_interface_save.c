@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char *const SAVE_PATH = "/tmp/dune2000-interface-save.sav";
+static const char *const SAVE_PATH = "dune2000-interface-save.sav";
 
 /* Just enough data for interface_init and an interface pass. */
 static GameData *make_data(void)
@@ -145,6 +145,7 @@ static void test_radar_fade_after_load(void)
 
 int main(void)
 {
+    test_enter_output_directory();
     test_round_trip();
     test_radar_fade_after_load();
     return 0;

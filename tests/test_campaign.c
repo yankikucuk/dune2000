@@ -147,7 +147,7 @@ static void test_outcome_and_save(void)
     for (int i = 0; i < 140; i++) world_tick(world);
     EXPECT(!world->won && !world->lost);
     /* a saved game restores the exact state */
-    const char *path = "/tmp/dune2000-test.sav";
+    const char *path = "dune2000-test.sav";
     SaveHeader header;
     memset(&header, 0, sizeof header);
     header.scroll_x = 123;
@@ -509,6 +509,7 @@ static void test_event_negate_bytes(void)
 
 int main(void)
 {
+    test_enter_output_directory();
     test_event_negate_bytes();
     test_add_units_spread();
     test_events();

@@ -141,6 +141,7 @@ static void test_real_film(void)
 
 int main(void)
 {
+    test_enter_output_directory();
     test_real_film();
     test_timing();
     test_lcw();

@@ -9,6 +9,7 @@
 
 int main(void)
 {
+    test_enter_output_directory();
     GameConfig config;
     config_defaults(&config);
     EXPECT(config.first_run == 1 && config.unit_count == 6 && config.tech_level == 7 && config.starting_credits == 4000);

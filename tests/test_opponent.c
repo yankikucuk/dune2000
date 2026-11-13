@@ -525,7 +525,7 @@ static void test_saved_difficulty(void)
     GameData *data = make_data();
     World *world = make_world_of(data, 2000, GAME_CAMPAIGN);
     world->difficulty = 2;
-    const char *path = "/tmp/dune2000-opponent-test.sav";
+    const char *path = "dune2000-opponent-test.sav";
     SaveHeader header;
     memset(&header, 0, sizeof header);
     EXPECT(save_game_write(path, world, &header));
@@ -1214,6 +1214,7 @@ static void test_delivery_group_minus_one(void)
 
 int main(void)
 {
+    test_enter_output_directory();
     test_defaults_and_activation();
     test_base_building_and_production();
     test_attack_group();

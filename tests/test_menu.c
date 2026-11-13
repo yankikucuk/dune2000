@@ -873,6 +873,7 @@ static void test_navigation_rules(MenuSystem *menu)
 
 int main(void)
 {
+    test_enter_output_directory();
     /* ---- the script parser ---- */
     UiScript script;
     EXPECT(ui_script_parse((const uint8_t *)PAGE_ONE, strlen(PAGE_ONE), &script));

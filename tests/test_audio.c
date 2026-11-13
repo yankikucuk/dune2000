@@ -1,6 +1,7 @@
 /* Audio (engine-spec-v2 area 11): DecodeIma, SOUND.RS, the 16-slot sample
    cache, channel choice, positional sound, the speech rings and streamer,
-   and the music streamer. Fixtures are written under audio_fixture/. */
+   and the music streamer. Fixtures are written under audio_fixture/ in
+   the test output directory (test_support.h). */
 #include "audio/audio.h"
 #include "data/aud.h"
 #include "data/file_bytes.h"
@@ -390,6 +391,7 @@ static void test_real_samples(void)
 
 int main(void)
 {
+    test_enter_output_directory();
     test_decode_ima();
     test_sound_rs();
     test_cache_and_channels();

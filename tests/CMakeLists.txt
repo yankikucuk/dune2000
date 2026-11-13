@@ -1,4 +1,8 @@
 # Each test is a small C program returning 0 on success.
+
+# Tests that write fixture files enter this folder first (test_support.h),
+# so no run, from whatever working directory, writes into the source tree.
+add_compile_definitions(DUNE2000_TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-output")
 add_executable(test_resource test_resource.c)
 target_link_libraries(test_resource PRIVATE dune2000_core)
 add_test(NAME resource_walker COMMAND test_resource)

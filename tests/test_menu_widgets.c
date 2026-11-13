@@ -595,6 +595,7 @@ static void test_page_index(MenuSystem *menu)
 
 int main(void)
 {
+    test_enter_output_directory();
     test_make_directory(TEST_ROOT);
     test_make_directory(TEST_ROOT "/UI_DATA");
     test_make_directory(TEST_ROOT "/UI_GFX");
