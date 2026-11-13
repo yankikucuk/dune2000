@@ -19,7 +19,8 @@ names the rule that settled it. Where an entry mixed two kinds it was split.
 | Decision | Kind of entry | Status written | Entries |
 |---|---|---|---:|
 | 21 | the original shows a fatal error box and exits (Error_412d70 / FileError_412f10) | decided (decision 21): the port continues | 24 |
-| 22 | out-of-bounds read or write, division by zero, endless loop or hang, heap-dependent read | decided (decision 22): guarded | 57 |
+| 22 | out-of-bounds read or write, division by zero, endless loop or hang, heap-dependent read | decided (decision 22): guarded | 54 |
+| 25 | the original's busy-wait holds (outcome speech, score count, globe speech) | open (decision 25): to be reproduced | 3 |
 | 23 | an original defect the port reproduces | decided (decision 23): kept as original in the exact edition; Classic candidate | 38, plus 9 that were already kept as original |
 | 24 | a port-only difference needed to run in 2026 | decided (decision 24): accepted, needed to run | 35, plus the save format of ADR 0002 |
 | 24 | a port-only extra the original lacks, not needed to run | decided (decision 24): removed from the exact edition; Classic candidate | 3 |
@@ -443,8 +444,8 @@ unarmed unit's chase range; both under "Opponent" below).
   computes per-player totals with a 20 % survival bonus that nothing
   shows or saves; the port leaves them out. They divide by
   `players − 1`, which would fault with a single counted player.
-- **decided 2026-11-13 (decision 22): guarded — finishing the score count
-  holds the frame (original defect, not reproduced).** Escape or Tab
+- **open — decision 25 (2026-11-13): to be reproduced — finishing the
+  score count holds the frame.** Escape or Tab
   finishes the count through `0x427c70`, which calls the count until it
   ends; inside a phase pause that loop busy-waits up to two seconds per
   remaining phase (`0x427cf2`). The port finishes at once. Guarded: the
@@ -661,8 +662,8 @@ unarmed unit's chase range; both under "Opponent" below).
   of `0x50c4b8` and of the table (`0x50c4b4`, `0x4bb36c`, `0x414d57`). The
   port ends the reveal at once. No record of the shipped `campaign.uib`
   reaches this (all 27 checked).
-- **decided 2026-11-13 (decision 22): guarded — the speech waits hold the
-  frame.** `0x4147d0` busy-waits for the playing speech (`0x414879`,
+- **open — decision 25 (2026-11-13): to be reproduced — the speech waits
+  hold the frame.** `0x4147d0` busy-waits for the playing speech (`0x414879`,
   `0x41495f`, `0x414a3f`, `0x414a00`), freezing the program. The port
   keeps the screen, the counter and the input state unchanged for those
   frames instead, so the window stays responsive; what is shown and heard
@@ -1332,7 +1333,7 @@ unarmed unit's chase range; both under "Opponent" below).
   spice (original defect, not reproduced).** MapTick calls `0x436ba0` with
   three arguments; the fourth, the side the spice bullets start from, is
   whatever lies on the stack. The port starts at the local side.
-- **decided 2026-11-13 (decision 22): guarded — the outcome speech does
+- **open — decision 25 (2026-11-13): to be reproduced — the outcome speech does
   not hold the game.** After `S_MISSIONWON` / `S_MISSIONFAILED` the
   original loops on `0x4589e0` until the speech is over
   (`0x431a37..0x431a6d`, `0x431c38..0x431c6e`), so the world stands still
