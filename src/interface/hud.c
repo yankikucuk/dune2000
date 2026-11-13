@@ -484,7 +484,7 @@ static void draw_building_column(Framebuffer *buffer, const Interface *interface
         int icon = data->sprite_index.building_icon[entry];
         if (side->building_build.type < 0) {
             draw_icon(buffer, clip, data, assets, icon, BUILDING_COLUMN_X, y, false);
-        } else if (data->templates.buildings[entry].type_id == side->building_build.type) {
+        } else if (entry == side->building_build.type) {    /* the record holds the icon's template */
             draw_clock(buffer, clip, &clocks->building, BUILDING_COLUMN_X, y);
             if (column.top == ICON_COLUMN_Y) {
                 draw_record_labels(buffer, assets, data, interface, &clocks->building, &side->building_build, BUILDING_COLUMN_X, y);
@@ -545,11 +545,9 @@ static void draw_build_page(Framebuffer *buffer, const Interface *interface, con
 {
     const Side *side = &world->sides[interface->local_side];
     if (refresh && side->building_build.type >= 0) {
-        int template_index = side->buildable_building[side->building_build.type];
-        if (template_index >= 0) {
-            refresh_clock(&clocks->building, data, assets, data->sprite_index.building_icon[template_index], &side->building_build,
-                          rebuild);
-        }
+        int template_index = side->building_build.type;
+        refresh_clock(&clocks->building, data, assets, data->sprite_index.building_icon[template_index], &side->building_build,
+                      rebuild);
     }
     for (int q = 0; q < UNIT_QUEUE_SLOTS; q++) {
         const ProductionRecord *record = &side->unit_queue[q];
@@ -616,22 +614,21 @@ static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, c
     const Side *side = &world->sides[interface->local_side];
     const ProductionRecord *record = &side->upgrade_build;
     if (refresh && record->type >= 0) {
-        int template_index = building_house_version(world, side, record->type);
-        if (template_index >= 0) refresh_clock(&clocks->building, data, assets, data->sprite_index.building_icon[template_index], record, rebuild);
+        refresh_clock(&clocks->building, data, assets, data->sprite_index.building_icon[record->type], record, rebuild);
     }
     for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
         int x = (slot & 1) ? UNIT_COLUMN_X : BUILDING_COLUMN_X;
         int y = ICON_COLUMN_Y + (slot >> 1) * ICON_PITCH;
-        int type = side->starport_upgrades[slot];
-        int template_index = type != 0xff ? building_house_version(world, side, type) : -1;
-        if (template_index < 0 || side->buildings_of_type[type] == 0) {    /* 0x40f1c6, 0x40f1d5 */
+        int template_index = side->starport_upgrades[slot];    /* the slot's template, 0xff empty */
+        int type = template_index != 0xff ? data->templates.buildings[template_index].type_id : -1;
+        if (type < 0 || side->buildings_of_type[type] == 0) {    /* 0x40f1c6, 0x40f1d5 */
             draw_icon(buffer, &SCREEN_CLIP, data, assets, data->sprite_index.blank_icon, x, y, false);
             continue;
         }
         int icon = data->sprite_index.building_icon[template_index];
         if (record->type < 0) {
             draw_icon(buffer, &SCREEN_CLIP, data, assets, icon, x, y, !production_can_upgrade(world, side, type));
-        } else if (record->type != type) {
+        } else if (record->type != template_index) {
             draw_icon(buffer, &SCREEN_CLIP, data, assets, icon, x, y, true);    /* 0x40f2e6 */
         } else {
             draw_clock(buffer, &SCREEN_CLIP, &clocks->building, x, y);

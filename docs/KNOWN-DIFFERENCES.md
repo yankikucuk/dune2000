@@ -29,16 +29,6 @@ Runs of `~/Developer/experiments/dune/difftest` (owner decision 18): the
 original under Wine and the port on the same scenario, state dumps
 compared field by field. Reports: `difftest/reports/FIRST-RUNS.md`.
 
-- **open — building and upgrade production records and orders carry type
-  ids, the original carries templates.** `+0x2651c`, `+0x265f8` and the
-  parameter of orders 0x24 / 0x25 / 0x26 / 0x2d / 0x2e are building
-  template indexes in the original (ModelBuildBuildingPick 0x43da00 stores
-  the order word, DoIconBuild 0x42e650 indexes the templates with it); the
-  port stores the type id (`production_pick_building`, `start_record`,
-  `ORDER_BUILD_PICK` / `ORDER_PLACE_BUILDING` in `src/core/orders.c`) and
-  maps it with MyVersionOfBuilding. The same order record builds template 4
-  in the original and type 4 (Atreides template 13) in the port (A3V1,
-  tick 25).
 - **open — a campaign mission is not seeded again after LoadGraphics.**
   SetModelLatency (0x42ef10, GameLoop 0x430512) calls
   `srand(clock in ms)` at 0x42ff65 for a campaign mission (a skirmish

@@ -273,8 +273,8 @@ static void test_sidebar(void)
            && !interface_in_icon_area(623, 200) && !interface_in_icon_area(560, 372));
     int types[TYPE_COUNT];
     EXPECT(interface_buildable_buildings(world, 0, types, TYPE_COUNT) == 2 && types[0] == 0 && types[1] == 3);
-    /* the windtrap icon: nothing on the press, a build pick on the release;
-       the record fills after the latency */
+    /* the windtrap icon: nothing on the press, a build pick of the icon's
+       template on the release (0x42ca45); the record fills after the latency */
     InputState input = {0};
     input.mouse_x = BUILDING_COLUMN_X + 10;
     input.mouse_y = ICON_COLUMN_Y + ICON_PITCH + 10;
@@ -285,9 +285,9 @@ static void test_sidebar(void)
     input.left_released = true;
     step_interface(interface, world, &input, ui);
     input.left_released = false;
-    EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_BUILD_PICK && world->orders.orders[0].list[0] == 3);
+    EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_BUILD_PICK && world->orders.orders[0].list[0] == WINDTRAP);
     run(world, ORDER_LATENCY_SINGLE + 1);
-    EXPECT(world->sides[0].building_build.type == 3);
+    EXPECT(world->sides[0].building_build.type == WINDTRAP);
     /* the repair button toggles the cursor mode; a right click leaves it
        (0x42c092), Escape opens the in-game menu instead (0x431567) */
     input.left_pressed = false;

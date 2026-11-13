@@ -65,12 +65,15 @@ void production_local_announcements(struct World *world);
 void production_forget_new_options(Side *side);
 
 /* ModelBuildBuildingPick (order 36, 0x43da00): starts the record or
-   resumes a held one; the other orders below follow it. */
-bool production_pick_building(struct World *world, Side *side, int type_id);
-/* Order 37 (0x43db30): only for the building being built; running -> hold,
+   resumes a held one. The building record (+0x2651c) and the parameter of
+   orders 36 / 37 / 38 are building TEMPLATE indexes, as the sidebar's icon
+   list holds them (0x42ca45), not type ids. */
+bool production_pick_building(struct World *world, Side *side, int template_index);
+/* Order 37 (0x43db30): only for the template being built; running -> hold,
    held or finished -> refund of cost x progress and cleared. */
-void production_cancel_building(struct World *world, Side *side, int type_id);
-bool production_place_building(struct World *world, Side *side, int type_id, int x, int y);
+void production_cancel_building(struct World *world, Side *side, int template_index);
+/* Order 38 (0x44018c): place the template at (x, y). */
+bool production_place_building(struct World *world, Side *side, int template_index, int x, int y);
 bool production_pick_unit(struct World *world, Side *side, int template_index);
 
 /* QueueSpecialUnits (0x42e550): the palace items (air strike, saboteur,
@@ -86,13 +89,16 @@ void production_cancel_unit(struct World *world, Side *side, int template_index)
    and the tech level of the next upgrade level is within the side's tech level. */
 bool production_can_upgrade(const struct World *world, const struct Side *side, int type_id);
 
-/* ModelUpgradePick (order 45, 0x43ed70): starts the upgrade of a type that
-   can be upgraded (on hold without money), or resumes the held one. */
+/* ModelUpgradePick (order 45, 0x43ed70): its parameter is a building
+   group (type id); starts the upgrade of a group that can be upgraded
+   (on hold without money), the record (+0x265f8) holding the side's
+   template of the group, or resumes the held one. */
 bool production_pick_upgrade(struct World *world, Side *side, int type_id);
-/* Order 46 (0x43eeb0): only for the type being upgraded; running -> hold,
-   held -> refund and cleared, priced at the level after
-   upgrade_level[template index] as the original reads it. */
-void production_cancel_upgrade(struct World *world, Side *side, int type_id);
+/* Order 46 (0x43eeb0): its parameter is a template (the upgrade page
+   slot's), only for the template being upgraded; running -> hold, held ->
+   refund and cleared, priced at the level after upgrade_level[template
+   index] as the original reads it. */
+void production_cancel_upgrade(struct World *world, Side *side, int template_index);
 
 /* DoIconBuild (0x42e650) for one side: the building record, the ten unit
    entries, the upgrade record. */

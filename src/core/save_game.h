@@ -10,8 +10,10 @@
 
 /* 2: 16-bit route budget and wait of units.
    3: the interface block 0x50efa0..0x50eff3 (SavedInterface).
-   4: the sidebar button states (0x429789 / 0x429bcc). */
-#define SAVE_GAME_VERSION 4
+   4: the sidebar button states (0x429789 / 0x429bcc).
+   5: the building and upgrade records and the upgrade page slots hold
+      building templates, as the original does (0x43da53, 0x43edc4, 0x45786d). */
+#define SAVE_GAME_VERSION 5
 
 /* The port's counterparts of the interface block 0x50efa0..0x50eff3, the
    0x54 bytes the original writes after the side records (0x42977c) and

@@ -2,6 +2,7 @@
 #include "core/building.h"
 #include "core/credits.h"
 #include "core/delivery.h"
+#include "core/orders.h"
 #include "core/production.h"
 #include "core/shroud.h"
 #include "core/unit.h"
@@ -168,8 +169,8 @@ static void test_production_and_power(void)
     run(world, 2);
     EXPECT(side->power_ratio == 0 && side->power_supply == 0);          /* no windtrap: no power */
     EXPECT(production_building_factor(world, side) == 100 / 8);        /* below 10 % power */
-    EXPECT(production_pick_building(world, side, TYPE_WINDTRAP));
-    EXPECT(!production_pick_building(world, side, TYPE_WINDTRAP));     /* record busy */
+    EXPECT(production_pick_building(world, side, WINDTRAP));
+    EXPECT(!production_pick_building(world, side, WINDTRAP));     /* record busy */
     int ticks = 0;
     while (side->building_build.progress < PROGRESS_COMPLETE && ticks < 5000) {
         world_tick(world);
@@ -177,8 +178,8 @@ static void test_production_and_power(void)
     }
     EXPECT(side->building_build.progress == PROGRESS_COMPLETE && side->building_build.paid == 300);
     EXPECT(credits_total(side) == 4700);
-    EXPECT(!production_place_building(world, side, TYPE_WINDTRAP, 2, 2));    /* footprint occupied */
-    EXPECT(production_place_building(world, side, TYPE_WINDTRAP, 8, 2));
+    EXPECT(!production_place_building(world, side, WINDTRAP, 2, 2));    /* footprint occupied */
+    EXPECT(production_place_building(world, side, WINDTRAP, 8, 2));
     run(world, 2);
     EXPECT(side->building_build.type == -1 && side->buildings_of_type[TYPE_WINDTRAP] == 1);
     EXPECT(side->power_ratio == (100 / 2 + 200) * 100 / (30 + 200));           /* half hp producer, yard demand */
@@ -189,27 +190,64 @@ static void test_production_and_power(void)
     }
     EXPECT(saw_ready == MESSAGE_BUILD_READY);
     /* cancel refunds the progress */
-    EXPECT(production_pick_building(world, side, TYPE_WINDTRAP));
+    EXPECT(production_pick_building(world, side, WINDTRAP));
     run(world, 3);
     int32_t before = credits_total(side);
     int32_t paid = side->building_build.paid;
-    production_cancel_building(world, side, TYPE_YARD);       /* another type: ignored (0x43db52) */
+    production_cancel_building(world, side, YARD);       /* another template: ignored (0x43db52) */
     EXPECT(!side->building_build.on_hold);
-    production_cancel_building(world, side, TYPE_WINDTRAP);
+    production_cancel_building(world, side, WINDTRAP);
     EXPECT(side->building_build.on_hold);
-    /* a held record resumes from any building icon, but not without money (0x43dac8) */
+    /* a held record resumes from any building icon, but not without money (0x43dac8);
+       the record holds templates (0x43da53) */
     int32_t cash = side->cash, spice = side->spice;
     side->cash = 0; side->spice = 0;
-    EXPECT(!production_pick_building(world, side, TYPE_REFINERY) && side->building_build.on_hold);
+    EXPECT(!production_pick_building(world, side, REFINERY) && side->building_build.on_hold);
     side->cash = cash; side->spice = spice;
-    EXPECT(production_pick_building(world, side, TYPE_REFINERY) && !side->building_build.on_hold
-           && side->building_build.type == TYPE_WINDTRAP);
-    production_cancel_building(world, side, TYPE_WINDTRAP);
+    EXPECT(production_pick_building(world, side, REFINERY) && !side->building_build.on_hold
+           && side->building_build.type == WINDTRAP);
+    production_cancel_building(world, side, WINDTRAP);
     EXPECT(side->building_build.on_hold);
     before = credits_total(side);
     paid = side->building_build.paid;
-    production_cancel_building(world, side, TYPE_WINDTRAP);
+    production_cancel_building(world, side, WINDTRAP);
     EXPECT(side->building_build.type == -1 && credits_total(side) == before + paid);
+    free(world);
+    free(data);
+}
+
+/* Queue a one-parameter production order of side 0 and let it run (it is
+   carried out ORDER_LATENCY_SINGLE ticks later). */
+static void run_order(World *world, int type, int parameter, int x, int y)
+{
+    Order order = {.type = (uint8_t)type, .side = 0, .count = 1, .list = {(int16_t)parameter},
+                   .building_x = (uint8_t)x, .building_y = (uint8_t)y};
+    EXPECT(orders_queue(world, &order));
+    run(world, ORDER_LATENCY_SINGLE + 1);
+}
+
+/* Orders 36 / 37 / 38 carry a building TEMPLATE index and the building
+   record keeps it as is (ModelBuildBuildingPick 0x43da53, DoIconBuild
+   0x42e6c6 indexing the templates with it, the place order 0x44018c); a
+   type id in the order means another template (rig divergence D2). */
+static void test_records_hold_templates(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
+    run(world, 2);
+    run_order(world, ORDER_BUILD_PICK, REFINERY, 0, 0);
+    EXPECT(side->building_build.type == REFINERY);
+    /* a cancel naming the refinery's type id is not for this record */
+    run_order(world, ORDER_BUILD_CANCEL, TYPE_REFINERY, 0, 0);
+    EXPECT(!side->building_build.on_hold);
+    int ticks = 0;
+    while (side->building_build.progress < PROGRESS_COMPLETE && ticks++ < 20000) world_tick(world);
+    EXPECT(side->building_build.paid == 1500);    /* the refinery template's price */
+    run_order(world, ORDER_PLACE_BUILDING, REFINERY, 12, 2);
+    EXPECT(side->building_build.type == -1 && side->buildings_of_type[TYPE_REFINERY] == 1);
     free(world);
     free(data);
 }
@@ -607,7 +645,7 @@ static void test_buildable_set(void)
     EXPECT(side->buildable_building[TYPE_REFINERY] == REFINERY && side->buildable_building[TYPE_WINDTRAP] == WINDTRAP);
 
     /* a refinery under way and a trike in the queue */
-    EXPECT(production_pick_building(world, side, TYPE_REFINERY));
+    EXPECT(production_pick_building(world, side, REFINERY));
     side->building_build.progress = 0x2d00;              /* half done */
     side->unit_queue[3].type = TRIKE;
     side->unit_queue[3].progress = 0x1680;               /* a quarter */
@@ -875,6 +913,7 @@ int main(void)
     test_skirt();
     test_placement_and_cells();
     test_production_and_power();
+    test_records_hold_templates();
     test_power_details();
     test_retreat_point();
     test_unit_production_and_sale();

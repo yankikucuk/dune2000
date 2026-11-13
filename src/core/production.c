@@ -235,7 +235,6 @@ static bool unit_available(const World *world, const Side *side, const uint8_t m
 
 /* Defined with the production records below. */
 static void refund_by_progress(Side *side, int32_t price, const ProductionRecord *record);
-static int building_record_template(const World *world, const Side *side, const ProductionRecord *record);
 
 /* MyVersionOfBuilding (0x455370) with its "not listed" argument: 0xff when
    a building icon of the group is already in the list; group 0xff gives
@@ -309,7 +308,7 @@ static void refund_lost_icons(World *world, Side *side, const uint8_t *old_build
     ProductionRecord *record = &side->building_build;
     for (int i = 0; i < old_building_count; i++) {
         if (list_holds(side->building_icons, side->building_icon_count, old_buildings[i])) continue;
-        if (record->type < 0 || building_record_template(world, side, record) != old_buildings[i]) continue;
+        if (record->type < 0 || record->type != old_buildings[i]) continue;
         refund_by_progress(side, production_building_cost(world, side, old_buildings[i], 0), record);
         record->type = -1;
     }
@@ -467,24 +466,20 @@ static void refund_by_progress(Side *side, int32_t price, const ProductionRecord
     credits_add_cash(side, (int32_t)(product / (uint32_t)PROGRESS_COMPLETE));
 }
 
-/* The building record keeps the building type (the group); the original
-   keeps the side's template of it, MyVersionOfBuilding's answer. */
-static int building_record_template(const World *world, const Side *side, const ProductionRecord *record)
-{
-    return building_house_version(world, side, record->type);
-}
-
 /* ModelBuildBuildingPick (0x43da00): an empty record starts with the
-   type, on hold with LOWMONEY (urgent) when the real pools are empty,
-   else BUILDING; a busy record of any type is only resumed from hold,
-   and only with money. */
-bool production_pick_building(World *world, Side *side, int type_id)
+   order's word as is, a building template index (the sidebar's icon,
+   0x42ca45; the opponent's MyVersionOfBuilding answer, 0x40606b), on hold
+   with LOWMONEY (urgent) when the real pools are empty, else BUILDING; a
+   busy record of any template is only resumed from hold, and only with
+   money. */
+bool production_pick_building(World *world, Side *side, int template_index)
 {
     ProductionRecord *record = &side->building_build;
-    /* 'buildingType >= kMaxAllowableBuildingTypes' ends the program */
-    if (type_id < 0 || type_id >= TYPE_COUNT) return false;
+    /* 'buildingType >= kMaxAllowableBuildingTypes' (unsigned word against
+       0x64, 0x43da2b) ends the program */
+    if ((uint16_t)template_index >= MAX_BUILDING_TEMPLATES) return false;
     if (record->type < 0) {
-        start_record(record, type_id);
+        start_record(record, (uint16_t)template_index);
         record->placement_pending = 0;    /* +0x2652d */
         if (credits_real(side) == 0) {
             record->on_hold = 1;
@@ -500,33 +495,35 @@ bool production_pick_building(World *world, Side *side, int type_id)
     return true;
 }
 
-/* ModelBuildBuildingCancel (0x43db30): a running, unfinished record goes
-   on hold (ONHOLD); a held or finished one is refunded by progress at the
-   record's own price and emptied (only its type), CANCELLED. */
-void production_cancel_building(World *world, Side *side, int type_id)
+/* ModelBuildBuildingCancel (0x43db30): only for the template in the
+   record (the order's word against the sign-extended record, so an empty
+   record never matches); a running, unfinished record goes on hold
+   (ONHOLD); a held or finished one is refunded by progress at the
+   template's price and emptied (only its type), CANCELLED. */
+void production_cancel_building(World *world, Side *side, int template_index)
 {
     ProductionRecord *record = &side->building_build;
-    if (type_id != record->type) return;    /* 0x43db52 */
+    if ((int32_t)(uint16_t)template_index != record->type) return;    /* 0x43db52 */
     if (!record->on_hold && record_progress(record) < PROGRESS_COMPLETE) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_ON_HOLD);
         return;
     }
     if (record->type < 0) return;    /* 'Invalid index' ends the program */
-    int template_index = building_record_template(world, side, record);
-    if (template_index >= 0) refund_by_progress(side, production_building_cost(world, side, template_index, 0), record);
+    refund_by_progress(side, production_building_cost(world, side, record->type, 0), record);
     record->type = -1;
     world_announce(world, side->index, MESSAGE_CANCELLED);
 }
 
-bool production_place_building(World *world, Side *side, int type_id, int x, int y)
+bool production_place_building(World *world, Side *side, int template_index, int x, int y)
 {
-    /* order 38 (0x44018c): the order's building is placed whatever the
-       record holds; the record's pending mark goes first, its type before
-       ModelAddBuilding (a building refused by the unit limit is lost) */
+    /* order 38 (0x44018c): the order's building template is placed
+       whatever the record holds; the record's pending mark goes first, its
+       type before ModelAddBuilding (a building refused by the unit limit
+       is lost). A word beyond the templates reads past the table in the
+       original (0x4401a9, no bounds test); the port places nothing. */
     ProductionRecord *record = &side->building_build;
-    int template_index = building_house_version(world, side, type_id);
-    if (template_index < 0) return false;
+    if (template_index < 0 || template_index >= templates_of(world)->building_count) return false;
     const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
     record->placement_pending = 0;
     if (template->kind == BUILDING_KIND_CONCRETE) {
@@ -638,18 +635,20 @@ void production_cancel_unit(World *world, Side *side, int template_index)
     }
 }
 
-/* ModelUpgradePick (0x43ed70): refused unless CanUpgrade; an empty
-   record starts (on hold with LOWMONEY without money), a busy one is only
-   resumed from hold with money; BUILDUPGRADE. The original keeps the
-   side's template of the group in the record (0x43edc4); the port keeps
-   the group, which names it. */
+/* ModelUpgradePick (0x43ed70): the order's word is a building group
+   (type id); refused unless CanUpgrade; an empty record starts with the
+   side's template of the group (MyVersionOfBuilding, 0x43edc4; on hold
+   with LOWMONEY without money), a busy one is only resumed from hold with
+   money; BUILDUPGRADE. */
 bool production_pick_upgrade(World *world, Side *side, int type_id)
 {
     ProductionRecord *record = &side->upgrade_build;
     if (type_id >= TYPE_COUNT) return false;    /* 'buildingGroupType >= ...' ends the program */
     if (!production_can_upgrade(world, side, type_id)) return false;
     if (record->type < 0) {
-        start_record(record, type_id);
+        int template_index = building_house_version(world, side, type_id);
+        if (template_index < 0) return false;    /* MyVersionOfBuilding's error ends the program */
+        start_record(record, (uint8_t)template_index);    /* movzx ax, al */
         if (credits_real(side) == 0) {
             record->on_hold = 1;
             world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
@@ -664,21 +663,20 @@ bool production_pick_upgrade(World *world, Side *side, int type_id)
     return true;
 }
 
-/* ModelUpgradeCancel (0x43eeb0): no progress test; a held upgrade is
-   refunded and emptied (only its type, CANCELLED), a running one goes on
-   hold (ONHOLD). */
-void production_cancel_upgrade(World *world, Side *side, int type_id)
+/* ModelUpgradeCancel (0x43eeb0): the order's word is the upgrade page
+   slot's template (0x42e1a4), compared with the record's template; no
+   progress test; a held upgrade is refunded and emptied (only its type,
+   CANCELLED), a running one goes on hold (ONHOLD). */
+void production_cancel_upgrade(World *world, Side *side, int template_index)
 {
     ProductionRecord *record = &side->upgrade_build;
-    if (type_id != record->type) return;    /* 0x43eecd */
+    if (template_index != record->type) return;    /* 0x43eecd */
     if (record->on_hold) {
-        int template_index = building_house_version(world, side, record->type);
-        if (template_index >= 0) {
-            /* 0x43eee2: the order's parameter is the slot's template index
-               (0x42e1a4), and the level is read with it as if it were the
-               group, so the price is that of the level after
-               upgrade_level[template index] (original defect, kept as
-               original, docs/KNOWN-DIFFERENCES.md) */
+        /* 0x43eee2: the level is read with the template index as if it
+           were the group, so the price is that of the level after
+           upgrade_level[template index] (original defect, kept as
+           original, docs/KNOWN-DIFFERENCES.md) */
+        if (template_index < TYPE_COUNT) {
             int level = side->upgrade_level[template_index] + 1;
             refund_by_progress(side, production_building_cost(world, side, template_index, level), record);
         }
@@ -788,8 +786,7 @@ static void tick_building_record(World *world, Side *side)
 {
     ProductionRecord *record = &side->building_build;
     if (record->type < 0 || record_progress(record) >= PROGRESS_COMPLETE || record->on_hold) return;
-    int template_index = building_record_template(world, side, record);
-    if (template_index < 0) return;    /* MyVersionOfBuilding's error ends the program */
+    int template_index = record->type;    /* a template index (0x42e6c6) */
     uint32_t speed = (uint32_t)production_building_factor(world, side);
     uint32_t step = (uint32_t)templates_of(world)->buildings[template_index].build_step[0] * speed / 100u;
     int32_t cost = production_building_cost(world, side, template_index, 0);
@@ -885,17 +882,21 @@ static void tick_upgrade_record(World *world, Side *side)
 {
     ProductionRecord *record = &side->upgrade_build;
     if (record->type < 0) return;
-    int group = record->type;
-    int template_index = building_house_version(world, side, group);
-    if (template_index < 0) return;    /* MyVersionOfBuilding's error ends the program */
+    /* the record holds a template; its group is template byte +0x88 */
+    int queued = record->type;
+    int group = templates_of(world)->buildings[queued].type_id;
     if (side->buildings_of_type[group] == 0) {
-        /* every building of the group is gone: refunded by progress, dropped */
-        int32_t price = production_building_cost(world, side, template_index, side->upgrade_level[group] + 1);
+        /* every building of the group is gone: refunded by progress at the
+           queued template's price, dropped (0x42e9c4) */
+        int32_t price = production_building_cost(world, side, queued, side->upgrade_level[group] + 1);
         refund_by_progress(side, price, record);
         record->type = -1;
         return;
     }
     if (record_progress(record) >= PROGRESS_COMPLETE || record->on_hold) return;
+    /* step and price from the side's version of the group (0x42ea3a) */
+    int template_index = building_house_version(world, side, group);
+    if (template_index < 0) return;    /* MyVersionOfBuilding's error ends the program */
     int level = side->upgrade_level[group];
     /* the step is the template dword +0x30 + level * 4, not scaled */
     const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
@@ -1086,7 +1087,8 @@ void production_starport_offers(World *world, Side *side)
         const BuildingTemplate *template = &templates->buildings[i];
         if (template->tech_level[1] == 0xff || template->type_id >= TYPE_COUNT || seen[template->type_id]) continue;
         seen[template->type_id] = true;
-        side->starport_upgrades[count++] = template->type_id;
+        /* 0x45786d: the side's template of the group, as a byte */
+        side->starport_upgrades[count++] = (uint8_t)building_house_version(world, side, template->type_id);
     }
     memset(side->starport_ordered, 0, sizeof side->starport_ordered);
     memset(side->starport_stock, 0, sizeof side->starport_stock);

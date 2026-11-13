@@ -3004,7 +3004,6 @@ static void quadrant_position(const Opponent *opponent, int quadrant, int *x, in
 static void place_concrete_step(World *world, Opponent *opponent, int concrete_template)
 {
     Side *side = own_side(world, opponent);
-    int concrete_type = building_type_of(world, concrete_template);
     for (int q = 0; q < CONCRETE_QUADRANTS; q++) {
         if (!(opponent->concrete_mask & QUADRANT_BIT[q])) continue;
         int x, y;
@@ -3012,7 +3011,7 @@ static void place_concrete_step(World *world, Opponent *opponent, int concrete_t
         bool spot = can_place_concrete(world, opponent, concrete_template, x, y) || concrete_already(world, x, y);
         if (!spot || !no_friendly_units(world, opponent, concrete_template, x, y)) continue;
         if (!concrete_already(world, x, y) && !side->building_build.placement_pending) {
-            parameter_order(world, opponent, ORDER_PLACE_BUILDING, concrete_type, x, y);
+            parameter_order(world, opponent, ORDER_PLACE_BUILDING, concrete_template, x, y);
             side->building_build.placement_pending = 1;
         }
         opponent->concrete_mask &= (uint8_t)~QUADRANT_BIT[q];
@@ -3026,7 +3025,7 @@ static void place_concrete_step(World *world, Opponent *opponent, int concrete_t
         quadrant_position(opponent, q, &x, &y);
         if (can_place_concrete(world, opponent, concrete_template, x, y)) continue;
         opponent->concrete_mask &= (uint8_t)~QUADRANT_BIT[q];
-        if (opponent->concrete_mask == 0) parameter_order(world, opponent, ORDER_BUILD_CANCEL, concrete_type, 0, 0);
+        if (opponent->concrete_mask == 0) parameter_order(world, opponent, ORDER_BUILD_CANCEL, concrete_template, 0, 0);
         return;
     }
 }
@@ -3050,12 +3049,13 @@ static void place_building_step(World *world, Opponent *opponent)
         }
         return;
     }
-    if (build->type == building_type_of(world, template_index) && !build->placement_pending) {
+    /* 0x405f73: the record (a template) against the pending template */
+    if (build->type == template_index && !build->placement_pending) {
         parameter_order(world, opponent, ORDER_PLACE_BUILDING, build->type, opponent->pending_x, opponent->pending_y);
         build->placement_pending = 1;
     }
     opponent->placement_pending = false;
-    parameter_order(world, opponent, ORDER_BUILD_CANCEL, build->type, 0, 0);
+    parameter_order(world, opponent, ORDER_BUILD_CANCEL, (uint8_t)build->type, 0, 0);    /* 0x405fb8: as a byte */
     opponent->concrete_mask = 0;
     opponent->pick_next = false;
     opponent->params[P_SPREAD_AVOIDS_BOX] = 0;     /* 0x405fd6 */
@@ -3066,7 +3066,7 @@ static void place_building_step(World *world, Opponent *opponent)
 static void pick_next_item(World *world, Opponent *opponent, int concrete_template)
 {
     int template_index = opponent->concrete_mask != 0 ? concrete_template : opponent->pending_template;
-    parameter_order(world, opponent, ORDER_BUILD_PICK, building_type_of(world, template_index), 0, 0);
+    parameter_order(world, opponent, ORDER_BUILD_PICK, template_index, 0, 0);
     opponent->pick_next = false;
 }
 
@@ -3082,7 +3082,7 @@ static void start_pending_building(World *world, Opponent *opponent, int templat
     opponent->pending_template = template_index;
     opponent->placement_pending = true;
     opponent->failed_attempts = 0;
-    parameter_order(world, opponent, ORDER_BUILD_PICK, building_type_of(world, concrete_template), 0, 0);
+    parameter_order(world, opponent, ORDER_BUILD_PICK, concrete_template, 0, 0);
     opponent->concrete_mask = QUADRANT_BIT[0];
     opponent->box_x1 = x;
     opponent->box_x2 = x + 2;
@@ -3152,9 +3152,12 @@ static void upgrade_buildings(World *world, Opponent *opponent)
     Side *side = own_side(world, opponent);
     if (side->upgrade_build.type != -1) return;
     for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
-        int type = side->starport_upgrades[slot];
-        if (type == 0xff || !production_can_upgrade(world, side, type)) continue;
-        parameter_order(world, opponent, ORDER_UPGRADE_PICK, type, 0, 0);
+        int template_index = side->starport_upgrades[slot];
+        if (template_index == 0xff) continue;
+        /* 0x408783: the slot template's group (+0x88) is tested and ordered */
+        int group = world->data->templates.buildings[template_index].type_id;
+        if (!production_can_upgrade(world, side, group)) continue;
+        parameter_order(world, opponent, ORDER_UPGRADE_PICK, group, 0, 0);
         return;
     }
 }

@@ -466,16 +466,6 @@ static int icon_entry(const uint8_t *icons, uint32_t index)
     return icons[index] == 0xff ? -1 : icons[index];
 }
 
-/* The building icons hold the side's template of each group (AddBuildingIcon
-   0x4555a0 with MyVersionOfBuilding), which the original's pick and
-   cancel orders carry; the port's building record keeps the group (type
-   id) instead and turns it back into the side's template where needed, so
-   the orders carry the icon's group. */
-static uint32_t building_record_type(const World *world, int template_index)
-{
-    return world->data->templates.buildings[template_index].type_id;
-}
-
 /* ---- 0x42b280 .. 0x42bc1b: the pointer mode ---- */
 
 /* 0x42b3f8 .. 0x42b594: units selected, a usable unit under the pointer. */
@@ -844,7 +834,7 @@ static void right_press_build_page(Pass *pass)
         /* 'Miscalculation in UI' cannot fire inside these rows */
         uint32_t row = (y - ICON_COLUMN_Y) / ICON_PITCH;
         int type = icon_entry(pass->me->building_icons, row + (uint32_t)interface->building_scroll);
-        if (type >= 0) generate_build_building_cancel_order(world, pass->local, building_record_type(world, type));
+        if (type >= 0) generate_build_building_cancel_order(world, pass->local, (uint32_t)type);    /* the icon's template */
         return;
     }
     if (rows && x > UNIT_COLUMN_X && x < UNIT_COLUMN_X + ICON_WIDTH) {
@@ -904,12 +894,10 @@ static void right_press(Pass *pass)
         selection_clear_all(world);
         return;
     }
-    /* the slot's type, -1 for an empty slot too (quirk: queued as 255,
-       which matches no upgrade); the port's slots hold the type ids its
-       upgrade handler compares with (the original's hold the side's
-       template of the type) */
-    int type = pass->me->starport_upgrades[page_icon_index(x, y)];
-    generate_upgrade_cancel_order(world, pass->local, (uint32_t)type);
+    /* 0x42e1a4: the slot's template, -1 for an empty slot too (quirk:
+       queued as 255, which matches no upgrade) */
+    int template_index = pass->me->starport_upgrades[page_icon_index(x, y)];
+    generate_upgrade_cancel_order(world, pass->local, (uint32_t)template_index);
 }
 
 /* ---- 0x42c175 .. 0x42c384: the right release, the left press, the command buttons ---- */
@@ -1110,11 +1098,12 @@ static void release_on_icons(Pass *pass, uint32_t x, uint32_t y)
     World *world = pass->world;
     Side *me = pass->me;
     if (interface->sidebar_page == PAGE_UPGRADE) {
-        int type = me->starport_upgrades[page_icon_index(x, y)];
-        if (type == 0xff) return;
-        /* template +0x88 (the group) is the port's slot value already */
-        if (!production_can_upgrade(world, me, type)) return;
-        generate_upgrade_pick_order(world, pass->local, (uint32_t)type);
+        int template_index = me->starport_upgrades[page_icon_index(x, y)];
+        if (template_index == 0xff) return;
+        /* 0x42c911: the order carries the slot template's group (+0x88) */
+        int group = world->data->templates.buildings[template_index].type_id;
+        if (!production_can_upgrade(world, me, group)) return;
+        generate_upgrade_pick_order(world, pass->local, (uint32_t)group);
         return;
     }
     if (interface->sidebar_page == PAGE_STARPORT) {
@@ -1134,7 +1123,7 @@ static void release_on_icons(Pass *pass, uint32_t x, uint32_t y)
             return;
         }
         int type = icon_entry(me->building_icons, row + (uint32_t)interface->building_scroll);
-        if (type >= 0) generate_build_building_pick_order(world, pass->local, building_record_type(world, type));
+        if (type >= 0) generate_build_building_pick_order(world, pass->local, (uint32_t)type);    /* the icon's template (0x42ca45) */
         return;
     }
     int type = icon_entry(me->unit_icons, row + (uint32_t)interface->unit_scroll);
@@ -1697,8 +1686,10 @@ void interface_home_view(Interface *interface, World *world, bool select_mcv)
 static bool any_upgrade_possible(const World *world, const Side *side)
 {
     for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
-        int type = side->starport_upgrades[slot];
-        if (type != 0xff && production_can_upgrade(world, side, type)) return true;
+        int template_index = side->starport_upgrades[slot];
+        if (template_index == 0xff) continue;
+        /* 0x42e60c: CanUpgrade of the template's group (+0x88) */
+        if (production_can_upgrade(world, side, world->data->templates.buildings[template_index].type_id)) return true;
     }
     return false;
 }
@@ -1862,7 +1853,7 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
     if (interface->cursor_mode == CURSOR_MODE_PLACE) {
         int x = input->mouse_x, y = input->mouse_y;
         int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
-        int template_index = building_house_version(world, mine, interface->place_type);
+        int template_index = interface->place_type;
         interface->placement_valid = x < VIEW_WIDTH && y > VIEW_TOP && template_index >= 0
                                   && interface_placement_valid(world, interface->local_side, template_index, tile_x, tile_y);
     }

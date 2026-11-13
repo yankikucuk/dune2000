@@ -169,9 +169,10 @@ static void test_slots_and_hit_test(void)
 {
     GameData *data = make_data();
     World *world = make_world(data);
-    /* 0x45782c: building templates in order whose level-1 tech byte is set, once per type */
+    /* 0x45782c: building templates in order whose level-1 tech byte is set,
+       once per type, each slot holding the side's template of it (0x45786d) */
     const Side *side = &world->sides[0];
-    EXPECT(side->starport_upgrades[0] == TYPE_YARD && side->starport_upgrades[1] == TYPE_BARRACKS);
+    EXPECT(side->starport_upgrades[0] == YARD && side->starport_upgrades[1] == BARRACKS);
     for (int slot = 2; slot < STARPORT_OFFERS; slot++) EXPECT(side->starport_upgrades[slot] == 0xff);
     /* strictly inside 501 < x < 623 and 184 < y < 372, the right column from 562 */
     EXPECT(interface_upgrade_slot_at(501, 200) == -1);
@@ -204,14 +205,14 @@ static void test_pick_cancel_and_tick(void)
     int32_t cash = side->cash, spice = side->spice;
     side->cash = side->spice = 0;
     EXPECT(production_pick_upgrade(world, side, TYPE_BARRACKS));
-    EXPECT(side->upgrade_build.type == TYPE_BARRACKS && side->upgrade_build.on_hold);
+    EXPECT(side->upgrade_build.type == BARRACKS && side->upgrade_build.on_hold);
     EXPECT(message_heard(world, MESSAGE_LOW_MONEY_AT_ONCE));
     /* a click on any type resumes it, only with money */
     EXPECT(!production_pick_upgrade(world, side, TYPE_YARD));
     side->cash = cash;
     side->spice = spice;
     EXPECT(production_pick_upgrade(world, side, TYPE_YARD) && !side->upgrade_build.on_hold);
-    EXPECT(side->upgrade_build.type == TYPE_BARRACKS && message_heard(world, MESSAGE_BUILD_UPGRADE));
+    EXPECT(side->upgrade_build.type == BARRACKS && message_heard(world, MESSAGE_BUILD_UPGRADE));
 
     /* the tick adds the step of the next level (build_step[level + 1]) */
     production_tick(world, side);
@@ -220,21 +221,21 @@ static void test_pick_cancel_and_tick(void)
     /* order 46: running -> hold, held -> refunded; the original prices the
        refund at the level after upgrade_level[template index], here the
        level of type 2 (1), so cost[2] = 0 and nothing comes back */
-    production_cancel_upgrade(world, side, TYPE_YARD);    /* another type: ignored */
+    production_cancel_upgrade(world, side, YARD);    /* another template: ignored */
     EXPECT(!side->upgrade_build.on_hold);
-    production_cancel_upgrade(world, side, TYPE_BARRACKS);
+    production_cancel_upgrade(world, side, BARRACKS);
     EXPECT(side->upgrade_build.on_hold && message_heard(world, MESSAGE_ON_HOLD));
     side->upgrade_level[BARRACKS] = 1;
     int32_t before = side->cash_drip;    /* refunds go to the cash drip (0x4556d0) */
-    production_cancel_upgrade(world, side, TYPE_BARRACKS);
+    production_cancel_upgrade(world, side, BARRACKS);
     EXPECT(side->upgrade_build.type == -1 && side->cash_drip == before && message_heard(world, MESSAGE_CANCELLED));
     /* with upgrade_level[2] at 0 the price is cost[1]: 500 x 2304 / 0x5a00 = 50 */
     side->upgrade_level[BARRACKS] = 0;
     EXPECT(production_pick_upgrade(world, side, TYPE_BARRACKS));
     production_tick(world, side);
-    production_cancel_upgrade(world, side, TYPE_BARRACKS);
+    production_cancel_upgrade(world, side, BARRACKS);
     before = side->cash_drip;
-    production_cancel_upgrade(world, side, TYPE_BARRACKS);
+    production_cancel_upgrade(world, side, BARRACKS);
     EXPECT(side->cash_drip - before == production_building_cost(world, side, BARRACKS, 1) * 2304 / PROGRESS_COMPLETE);
     EXPECT(side->cash_drip - before > 0);
 
@@ -292,11 +293,12 @@ static void test_tabs_and_clicks(void)
     EXPECT(world->orders.count == orders + 1);
     side->tech_level = 9;
 
-    /* a right click ends the cursor mode; over a slot order 46 for its type ... */
+    /* a right click ends the cursor mode; over a slot order 46 for its
+       template (0x42e1a4) ... */
     interface->cursor_mode = CURSOR_MODE_SELL;
     frame(interface, world, ui, 590, 200, false, false, true);
     EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL);
-    EXPECT(last_order(world)->type == ORDER_UPGRADE_CANCEL && last_order(world)->list[0] == TYPE_BARRACKS);
+    EXPECT(last_order(world)->type == ORDER_UPGRADE_CANCEL && last_order(world)->list[0] == BARRACKS);
     /* ... over an empty slot for 0xff, anywhere else the selection goes */
     frame(interface, world, ui, 590, 300, false, false, true);
     EXPECT(last_order(world)->type == ORDER_UPGRADE_CANCEL && last_order(world)->list[0] == 0xff);
@@ -457,7 +459,9 @@ static void test_real_data(void)
     EXPECT(game_data_load(data, directory, error, sizeof error));
     World *world = make_world(data);
     const Side *side = &world->sides[0];
-    static const uint8_t expected[STARPORT_OFFERS] = {0, 4, 11, 13, 15, 0xff, 0xff, 0xff};
+    /* the Atreides templates of types 0, 4, 11, 13 and 15 (as the original's
+       side record holds them in A1V1, difftest run) */
+    static const uint8_t expected[STARPORT_OFFERS] = {0, 13, 32, 35, 41, 0xff, 0xff, 0xff};
     EXPECT(side->house == 0 && memcmp(side->starport_upgrades, expected, sizeof expected) == 0);
     EXPECT(building_house_version(world, side, TYPE_BARRACKS) == 13);
     int row = uib_find_key_nocase(&data->text, "Hold");

@@ -28,7 +28,9 @@ typedef struct ObjectList {
 
 /* A production record (spec 6.3, +0x2651c / +0x26530 / +0x265f8). */
 typedef struct ProductionRecord {
-    int16_t type;             /* template (unit queue) or building type, -1 none */
+    int16_t type;             /* a template index, -1 none: a unit template in the unit queue, a
+                                 building template in the building and upgrade records
+                                 (0x43da53, 0x43edc4), never a type id */
     int16_t progress;         /* 0 .. 0x5a00 */
     int16_t previous_progress;/* +0x26520 / entry +0x4: progress before the last paid step */
     float paid_running_total; /* +0x26524: float32 sum of the exact slices paid */
@@ -114,8 +116,8 @@ typedef struct Side {
     CarryallRequest requests[CARRYALL_REQUEST_SLOTS];   /* +0x2660c */
     uint8_t request_count;                /* +0x2688c: grows with the carryalls, at most 32 */
     uint8_t starport_offers[STARPORT_OFFERS];   /* +0x262a8 unit templates */
-    uint8_t starport_upgrades[STARPORT_OFFERS]; /* +0x262c8: the upgrade page's eight slots as type ids, 0xff empty
-                                                   (the original keeps the side's template of each type, 0x457862) */
+    uint8_t starport_upgrades[STARPORT_OFFERS]; /* +0x262c8: the upgrade page's eight slots, the side's building
+                                                   template of each upgradable group (0x45786d), 0xff empty */
     int32_t starport_stock[MAX_UNIT_TEMPLATES]; /* +0x24358 */
     int32_t starport_order_total; /* +0x24540 */
     ProductionRecord building_build;               /* +0x2651c */

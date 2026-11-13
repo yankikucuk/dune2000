@@ -264,9 +264,7 @@ static void draw_placement(Framebuffer *buffer, const Interface *interface, cons
                            const ShadeTables *shade)
 {
     if (interface->cursor_mode != CURSOR_MODE_PLACE || interface->place_type < 0) return;
-    const Side *side = &world->sides[interface->local_side];
-    int template_index = building_house_version(world, side, interface->place_type);
-    if (template_index < 0) return;
+    int template_index = interface->place_type;    /* the record's template */
     const BuildingTemplate *template = &data->templates.buildings[template_index];
     if (interface->hover_y < VIEW_TOP) return;
     int tile_x = (interface->hover_x + interface->view.scroll_x) / TILE_SIZE;

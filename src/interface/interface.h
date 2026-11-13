@@ -111,7 +111,7 @@ typedef struct Interface {
     int sidebar_page;                       /* gSidebarPage_50efa0 */
     int building_scroll, unit_scroll;       /* first visible icon of each column (0x50efb0 / 0x50efb4) */
     int building_scroll_drawn, unit_scroll_drawn;   /* the positions drawn last frame (0x50efb8 / 0x50efbc) */
-    int place_type;                         /* the building type of the side's building record (+0x2651c), drawn in mode 1 */
+    int place_type;                         /* the building template of the side's building record (+0x2651c), drawn in mode 1 */
     bool dragging;                          /* gBoxDrag_50efc8 */
     int drag_x, drag_y;                     /* drag anchor in map pixels (0x50efc0 / 0x50efc4) */
     int cursor_id;                          /* gPointerMode_7941d0, kept from frame to frame */

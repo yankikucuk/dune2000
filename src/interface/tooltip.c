@@ -148,10 +148,10 @@ static Candidate sidebar_candidate(const Interface *interface, const World *worl
         return candidate;
     }
     if (interface->sidebar_page == PAGE_UPGRADE) {
-        int type = side->starport_upgrades[slot];
-        if (type == 0xff || side->buildings_of_type[type] == 0) return candidate;
-        int template_index = building_house_version(world, side, type);
-        if (template_index < 0) return candidate;
+        int template_index = side->starport_upgrades[slot];    /* the slot's template, 0xff empty */
+        if (template_index == 0xff) return candidate;
+        int type = world->data->templates.buildings[template_index].type_id;
+        if (side->buildings_of_type[type] == 0) return candidate;
         candidate.text = building_name(world, sources, template_index);
         /* the template's price of the next level, while an upgrade is possible */
         if (production_can_upgrade(world, side, type)) {

@@ -242,14 +242,7 @@ static void put_production(Region *r, uint32_t at, const ProductionRecord *recor
     if (last_byte_offset != 0) put(r, at + last_byte_offset, 1, last_byte);
 }
 
-/* The side's template of a building type id, -1 for an empty record. */
-static int16_t building_template_of(const World *world, const Side *side, int type_id)
-{
-    if (type_id < 0) return -1;
-    return (int16_t)building_house_version(world, side, type_id);
-}
-
-static void put_side(Region *r, uint32_t at, const World *world, const Side *side)
+static void put_side(Region *r, uint32_t at, const Side *side)
 {
     /* list anchors as slot indexes: free list top (+0x4), then the four kinds */
     put(r, at + 0x04, 4, side->free_count > 0 ? side->free_stack[side->free_count - 1] : NO_INDEX);
@@ -321,11 +314,7 @@ static void put_side(Region *r, uint32_t at, const World *world, const Side *sid
     /* starport and upgrade page slots, dword[8] each (0x262a8, 0x262c8) */
     for (uint32_t i = 0; i < STARPORT_OFFERS; i++) {
         put(r, at + 0x262a8 + 4 * i, 4, (uint32_t)(int32_t)(int8_t)side->starport_offers[i]);
-        /* the port keeps the building type id, the original the side's
-           template of that type (0x457862, MyVersionOfBuilding) */
-        uint8_t type = side->starport_upgrades[i];
-        int template_index = type == 0xff ? -1 : building_house_version(world, side, type);
-        put(r, at + 0x262c8 + 4 * i, 4, (uint32_t)(int32_t)template_index);
+        put(r, at + 0x262c8 + 4 * i, 4, (uint32_t)(int32_t)(int8_t)side->starport_upgrades[i]);
     }
     put(r, at + 0x262e8, 1, side->base_top);
     put(r, at + 0x262e9, 1, side->base_bottom);
@@ -353,17 +342,13 @@ static void put_side(Region *r, uint32_t at, const World *world, const Side *sid
         put(r, e + 0x36, 1, d->action);
     }
     /* production records (05-buildings-production-economy/production.md) */
-    /* The building and upgrade records hold a building TEMPLATE index in the
-       original (DoIconBuild 0x42e650 indexes the templates with it); the
-       port keeps the building type id there and maps it with
-       MyVersionOfBuilding. The dump writes the template the port builds. */
-    put_production(r, at + 0x2651c, &side->building_build, building_template_of(world, side, side->building_build.type),
+    put_production(r, at + 0x2651c, &side->building_build, side->building_build.type,
                    0x11, side->building_build.placement_pending);
     for (uint32_t i = 0; i < UNIT_QUEUE_SLOTS; i++) {
         put_production(r, at + 0x26530 + i * 0x14, &side->unit_queue[i], side->unit_queue[i].type, 0x11,
                        side->unit_queue[i].launched);
     }
-    put_production(r, at + 0x265f8, &side->upgrade_build, building_template_of(world, side, side->upgrade_build.type), 0, 0);
+    put_production(r, at + 0x265f8, &side->upgrade_build, side->upgrade_build.type, 0, 0);
     /* carryall requests, 32 x 0x14 (03-units/pickup-queue.md) */
     for (uint32_t i = 0; i < CARRYALL_REQUEST_SLOTS; i++) {
         const CarryallRequest *q = &side->requests[i];
@@ -496,7 +481,7 @@ static bool fill_regions(const World *world, Region *regions)
               region_open(&regions[18], "crater_y", 0x4fb930, 64) &&
               region_open(&regions[19], "flags", 0x6d06e8, 64);
     if (!ok) return false;
-    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_side(&regions[0], s * DUMP_SIDE_STRIDE, world, &world->sides[s]);
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_side(&regions[0], s * DUMP_SIDE_STRIDE, &world->sides[s]);
     /* cells: row table y * width (records.md "Map cells") */
     const Map *map = &world->map;
     for (int y = 0; y < map->height; y++) {
