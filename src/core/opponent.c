@@ -157,8 +157,72 @@ static void load_initial_records(Opponent *opponent)
         record->index = (uint16_t)(opponent->params[base + 2] | (opponent->params[base + 3] << 8));
         record->rebuild_delay = opponent_param_i32(opponent, base + 8);
         record->template_index = opponent_param_u8(opponent, base + 0xc);
-        record->alive = opponent_param_u8(opponent, base + 0xd) != 0;
+        record->alive = opponent_param_u8(opponent, base + 0xd);
     }
+}
+
+/* The single-byte named mirror of byte `offset` of an initial building
+   record (x, y, template, alive), or NULL for any other byte: the index and
+   the rebuild delay are wider fields, and +4..+7, +0xe, +0xf live only in
+   `params`. */
+static uint8_t *initial_record_byte(Opponent *opponent, int offset)
+{
+    if (offset < P_INITIAL_RECORDS || offset >= P_INITIAL_RECORDS + OPPONENT_INITIAL_BUILDINGS * INITIAL_RECORD) return NULL;
+    InitialBuilding *record = &opponent->initial[(offset - P_INITIAL_RECORDS) / INITIAL_RECORD];
+    switch ((offset - P_INITIAL_RECORDS) % INITIAL_RECORD) {
+    case 0x0: return &record->x;
+    case 0x1: return &record->y;
+    case 0xc: return &record->template_index;
+    case 0xd: return &record->alive;
+    default: return NULL;
+    }
+}
+
+/* One byte of the opponent record as the original holds it at
+   0x4ec3e0 + side * 0x1db8 + offset: the named mirrors of the initial
+   building list (index and rebuild delay assembled little-endian) win over
+   the stale bytes of `params`. Only FreePercentage's write past the group
+   table needs this byte view (decision 19); everything else reads named
+   fields or parameters. */
+static uint8_t record_byte(Opponent *opponent, int offset)
+{
+    if (offset >= P_INITIAL_RECORDS && offset < P_INITIAL_RECORDS + OPPONENT_INITIAL_BUILDINGS * INITIAL_RECORD) {
+        const InitialBuilding *record = &opponent->initial[(offset - P_INITIAL_RECORDS) / INITIAL_RECORD];
+        int field = (offset - P_INITIAL_RECORDS) % INITIAL_RECORD;
+        if (field == 2 || field == 3) return (uint8_t)(record->index >> ((field - 2) * 8));
+        if (field >= 8 && field <= 0xb) return (uint8_t)((uint32_t)record->rebuild_delay >> ((field - 8) * 8));
+        uint8_t *mirror = initial_record_byte(opponent, offset);
+        if (mirror != NULL) return *mirror;
+    }
+    return opponent->params[offset];
+}
+
+/* Stores one byte of the opponent record (see record_byte): into the named
+   mirror when one holds it, else into `params`, which the state dump and
+   every parameter read take. */
+static void set_record_byte(Opponent *opponent, int offset, uint8_t value)
+{
+    opponent->params[offset] = value;
+    if (offset < P_INITIAL_RECORDS || offset >= P_INITIAL_RECORDS + OPPONENT_INITIAL_BUILDINGS * INITIAL_RECORD) return;
+    InitialBuilding *record = &opponent->initial[(offset - P_INITIAL_RECORDS) / INITIAL_RECORD];
+    int field = (offset - P_INITIAL_RECORDS) % INITIAL_RECORD;
+    if (field == 2 || field == 3) {
+        int shift = (field - 2) * 8;
+        record->index = (uint16_t)((record->index & ~(0xffu << shift)) | ((uint32_t)value << shift));
+    } else if (field >= 8 && field <= 0xb) {
+        int shift = (field - 8) * 8;
+        uint32_t delay = (uint32_t)record->rebuild_delay;
+        record->rebuild_delay = (int32_t)((delay & ~(0xffu << shift)) | ((uint32_t)value << shift));
+    } else {
+        uint8_t *mirror = initial_record_byte(opponent, offset);
+        if (mirror != NULL) *mirror = value;
+    }
+}
+
+/* A little-endian dword of the record through set_record_byte. */
+static void set_record_dword(Opponent *opponent, int offset, uint32_t value)
+{
+    for (int i = 0; i < 4; i++) set_record_byte(opponent, offset + i, (uint8_t)(value >> (i * 8)));
 }
 
 /* The named working fields take their values from the record, as the
@@ -890,15 +954,32 @@ static bool splinter_into(World *world, Opponent *opponent, int source, int dest
     return record->strength != 0;
 }
 
+/* Group 0xff's record as CreateSplinterGroup addresses it: 255 * 0x2c
+   bytes past the first group of the record, i.e. 0xe48 bytes into the
+   next side's record (0x2c + 255 * 0x2c - 0x1db8). Its fields: */
+enum {
+    GROUP_255_IN_NEXT_RECORD = P_GROUP_RECORDS + NO_GROUP * GROUP_RECORD - OPPONENT_RECORD_SIZE,
+    GROUP_255_STRENGTH = GROUP_255_IN_NEXT_RECORD + 0x0c,           /* +0xe54 */
+    GROUP_255_INITIAL_STRENGTH = GROUP_255_IN_NEXT_RECORD + 0x10,   /* +0xe58 */
+    GROUP_255_PASSES = GROUP_255_IN_NEXT_RECORD + 0x18,             /* +0xe60 */
+    GROUP_255_PURPOSE = GROUP_255_IN_NEXT_RECORD + 0x1c,            /* +0xe64 */
+    GROUP_255_STAGE = GROUP_255_IN_NEXT_RECORD + 0x1d,              /* +0xe65 */
+    GROUP_255_ACTIVE = GROUP_255_IN_NEXT_RECORD + 0x26              /* +0xe6e */
+};
+
 /* ActivateAI 0x402091: FreePercentage (+0xf0d) of the guard
    group's strength is split off with CreateSplinterGroup(guard, 0xff, n)
    (0x4020cf): the random spread is drawn and the units move to "group
-   0xff", no group, as the original does. The split weighs the units with
-   the purpose byte of group 0xff, which lies past the 32 groups, in the
-   next side's opponent record (+0xe64 there; past the eight records for
-   side 7, where the port takes 0), and then writes that group's fields
-   there; that write outside the group table is not reproduced
-   (docs/KNOWN-DIFFERENCES.md, awaiting decision). */
+   0xff", no group, as the original does. Group 0xff lies past the 32
+   groups, in the next side's opponent record (GROUP_255_* above): the
+   split weighs the units with the purpose byte there (0x4035cf, read for
+   every unit) and closes with the group's five writes there (0x403629..
+   0x40363a), which land in that side's initial building records 138 to
+   140 - reproduced (owner's decision 19, 2026-11-13). Side 7's group 0xff
+   lies past the eight records, in the lens table gLensTable_4fbd78
+   (entries 79 to 82); no shipped mission or skirmish gives side 7 a
+   FreePercentage, and the port neither reads a purpose from there (0) nor
+   writes it (docs/KNOWN-DIFFERENCES.md). */
 static void release_free_percentage(World *world, Opponent *opponent, int guard)
 {
     /* 0x4020a6: the byte zero-extended, a 32-bit product, signed / 100 */
@@ -906,8 +987,8 @@ static void release_free_percentage(World *world, Opponent *opponent, int guard)
     int32_t wanted = product / 100;
     if (wanted == 0) return;
     uint32_t target = (uint32_t)spread_around(world, wanted, opponent_param_u8(opponent, P_GROUP_SIZE_RANDOM));
-    int purpose = 0;
-    if (opponent->side + 1 < SIDE_COUNT) purpose = opponent_param_u8(&world->opponents[opponent->side + 1], 0xe64);
+    Opponent *next = opponent->side + 1 < SIDE_COUNT ? &world->opponents[opponent->side + 1] : NULL;
+    int purpose = next != NULL ? record_byte(next, GROUP_255_PURPOSE) : 0;
     if (purpose >= OPPONENT_PURPOSES) purpose = 0;
     Side *side = own_side(world, opponent);
     uint32_t moved = 0;
@@ -919,6 +1000,12 @@ static void release_free_percentage(World *world, Opponent *opponent, int guard)
         unit->group = NO_GROUP;
         moved += (uint32_t)unit_strength(world, opponent, unit, purpose);
     }
+    if (next == NULL) return;
+    set_record_dword(next, GROUP_255_STRENGTH, moved);
+    set_record_dword(next, GROUP_255_INITIAL_STRENGTH, moved);
+    set_record_dword(next, GROUP_255_PASSES, 0);
+    set_record_byte(next, GROUP_255_ACTIVE, 1);
+    set_record_byte(next, GROUP_255_STAGE, STAGE_FORMING);
 }
 
 static void commence_operation(World *world, Opponent *opponent, int group);
@@ -2144,7 +2231,7 @@ static void gather_initial_buildings(World *world, Opponent *opponent)
         record->x = (uint8_t)((building->x / 65536) / TILE_PIXELS);
         record->y = (uint8_t)((building->y / 65536) / TILE_PIXELS - (template->height_px >> 5));
         record->index = i;
-        record->alive = true;
+        record->alive = 1;
         record->rebuild_delay = 0;
         int type = template->type_id;
         put_i32(opponent, P_MAX_BUILDINGS + type * 4, opponent_param_i32(opponent, P_MAX_BUILDINGS + type * 4) + 1);
@@ -2936,7 +3023,7 @@ static void monitor_buildings(World *world, Opponent *opponent)
         InitialBuilding *record = &opponent->initial[i];
         const GameObject *object = side_object(side, record->index);
         if (object->kind != OBJECT_BUILDING || object->as.building.state != BUILDING_STATE_DYING || !record->alive) continue;
-        record->alive = false;
+        record->alive = 0;
         /* +8 receives TimeBeforeRebuilding, which nothing reads (0x405672) */
         record->rebuild_delay = opponent_param_i32(opponent, P_TIME_BEFORE_REBUILDING + record->template_index * 4);
     }

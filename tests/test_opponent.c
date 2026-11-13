@@ -207,8 +207,10 @@ static void test_defaults_and_activation(void)
 
 /* ActivateAI 0x402091: FreePercentage 100 splits the whole guard group off
    to "group 0xff" (no group): one random draw for the spread (here 0, so
-   the target is the whole strength) and the units leave every group; the
-   write of group 0xff's record past the table is not reproduced. */
+   the target is the whole strength) and the units leave every group; group
+   0xff's record lies in the next side's record (decision 19), which gets
+   the five writes of 0x403629..0x40363a over its initial building records
+   138 to 140. */
 static void test_free_percentage_release(void)
 {
     uint32_t seeds[2];
@@ -224,6 +226,20 @@ static void test_free_percentage_release(void)
         EXPECT(run == 0 ? group == opponent->guard_group : group == NO_GROUP);
         /* CreateSplinterGroup writes only the destination's record */
         EXPECT(opponent->groups[opponent->guard_group].strength == 200 + 4);
+        const Opponent *next = &world->opponents[2];
+        if (run == 1) {
+            /* strength +0xe54 and start strength +0xe58 over record 138's
+               rebuild delay, template and alive byte; passes +0xe60; stage
+               +0xe65 (record 139's delay byte 1); active +0xe6e (record
+               140's index, low byte) */
+            EXPECT(opponent_param_i32(next, 0xe54) == 204 && opponent_param_i32(next, 0xe58) == 204);
+            EXPECT(next->initial[138].rebuild_delay == 204);
+            EXPECT(next->initial[138].template_index == 204 && next->initial[138].alive == 0);
+            EXPECT(opponent_param_i32(next, 0xe60) == 0 && next->params[0xe65] == 0);
+            EXPECT(next->params[0xe6e] == 1 && next->initial[140].index == 1);
+        } else {
+            EXPECT(opponent_param_i32(next, 0xe54) == 0 && next->initial[140].index == 0);
+        }
         seeds[run] = world->rng.seed;
         free(world);
         free(data);

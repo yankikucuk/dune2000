@@ -65,7 +65,8 @@ typedef struct InitialBuilding {
     uint16_t index;             /* +2 pool index */
     int32_t rebuild_delay;      /* +8 TimeBeforeRebuilding, written at death (0x405672) and never read */
     uint8_t template_index;     /* +0xc */
-    bool alive;                 /* +0xd */
+    uint8_t alive;              /* +0xd, a byte tested for not zero (0x40564b); FreePercentage's
+                                   overflowing write can store any value here (0x403629) */
 } InitialBuilding;
 
 #define NO_GROUP 0xff

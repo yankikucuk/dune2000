@@ -1038,18 +1038,34 @@ are fixed.
   the value unchanged (a factor of 100 % in the unit choice; no position
   found), and skips the routines with a zero period. No shipped mission
   has a zero value.
-- **awaiting decision — FreePercentage's write past the group table
-  (original defect, the write not reproduced).** ActivateAI (`0x4020cf`)
-  splits that percentage of the guard group's strength into "group 255"
-  with CreateSplinterGroup: the spread's random draw and the release of
-  the units (group 0xff, no group) are reproduced
-  (`release_free_percentage`, `src/core/opponent.c`); the units are
-  weighed with group 255's purpose byte, which is the next side's record
-  +0xe64 (taken from there, 0 for side 7); the closing write of group
-  255's strength, start strength, age, in-use and stage lands in the next
-  side's opponent record (+0xe54..+0xe6e) and is not reproduced. A4V1
-  side 4 and H4V1 sides 3 and 4 use 100 %; the rig (round 2) shows those
-  bytes of opponent record 5 as the only difference in A4V1.
+- **decided 2026-11-13 by Yankı: reproduced — FreePercentage's write past
+  the group table (original defect).** ActivateAI (`0x4020cf`) splits that
+  percentage of the guard group's strength into "group 255" with
+  CreateSplinterGroup (`0x403540`): the spread's random draw and the
+  release of the units (group 0xff, no group) are reproduced; the units are
+  weighed with group 255's purpose byte, the next side's record `+0xe64`
+  (`0x4035cf`); and the closing writes of group 255's strength, start
+  strength, passes, in-use and stage (`0x403629..0x40363a`) land in the
+  next side's record at `+0xe54`, `+0xe58`, `+0xe60`, `+0xe6e`, `+0xe65`,
+  i.e. over that side's initial building records 138 to 140 (rebuild delay,
+  template and alive byte of 138, delay byte 1 of 139, index low byte of
+  140). The port writes the same bytes there, named mirrors included
+  (`release_free_percentage`, `record_byte` / `set_record_byte`,
+  `src/core/opponent.c`); A4V1 and H4V1 are identical in the rig (round
+  3). Not reproduced, recorded: **side 7** (no next record). Its group 255
+  lies at `0x4ec3e0 + 8 * 0x1db8 + 0xe48`, in the lens table
+  `gLensTable_4fbd78` (BuildLensTable `0x4124b0`, 16 x 16 pairs of dwords
+  `{x, y}`): the five writes would hit entry 79's y (`0x4fbff4`, the
+  strength), entry 80's x (`0x4fbff8`, the start strength), entry 81's x
+  (`0x4fc000`, passes 0), byte 1 of entry 81's y (`0x4fc005`, stage 0) and
+  byte 2 of entry 82's y (`0x4fc00e`, in-use 1, so that y grows by
+  65536), and the purpose byte read is byte 0 of entry 81's y
+  (`0x4fc004`). The table is render data (the sonic bullet's lens fill
+  SetLensImage `0x412570`, which would then sample 65536 rows below the
+  frame buffer, an access outside it); the port keeps the table constant
+  and weighs side 7's split with purpose 0. No shipped mission and no
+  skirmish gives side 7 a FreePercentage (the rig's tick-0 dumps of every
+  mission and skirmish: `+0xf0d` of record 7 is 0), so this never runs.
 - **awaiting decision — 150 starting buildings (original behaviour, not
   reproduced).** GetInitialBuildingPositions ends the program with the
   fatal error "Too many initial buildings for %s" when its count reaches
