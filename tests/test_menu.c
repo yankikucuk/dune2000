@@ -807,12 +807,12 @@ static void test_navigation_rules(MenuSystem *menu)
     menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
     request_seen(menu, MENU_REQUEST_NONE, NULL);     /* drop what came before */
 
-    /* uncovering the main menu plays its music and refreshes it once;
-       covering it with another page stops the music in the menus */
-    EXPECT(menu_open(menu, "MAINMENU") && request_seen(menu, MENU_REQUEST_MUSIC, "options"));
-    EXPECT(menu_open(menu, "TWO") && request_seen(menu, MENU_REQUEST_STOP_TRACK, NULL));
+    /* uncovering the main menu restarts its timers and refreshes it once */
+    EXPECT(menu_open(menu, "MAINMENU"));
+    EXPECT(menu_open(menu, "TWO"));
+    menu->eyes_ms = 0;
     menu_close_top(menu);
-    EXPECT(request_seen(menu, MENU_REQUEST_MUSIC, "options") && menu_top(menu)->needs_refresh);
+    EXPECT(menu->eyes_ms == menu->now_ms && menu_top(menu)->needs_refresh);
     menu->transition.active = false;
     menu_update(menu, &input, now += 16);
     EXPECT(!menu_top(menu)->needs_refresh);
@@ -851,7 +851,7 @@ static void test_navigation_rules(MenuSystem *menu)
     /* CloseAllPages: with three pages the middle one is current once */
     request_seen(menu, MENU_REQUEST_NONE, NULL);     /* drop what came before */
     menu_close_all(menu);
-    EXPECT(menu->page_count == 0 && request_seen(menu, MENU_REQUEST_STOP_TRACK, NULL));
+    EXPECT(menu->page_count == 0);
     menu->transition.active = false;
 
     /* LOADMISSION is the house selection while gUseCampaignSelection is set (0x41dc02) */

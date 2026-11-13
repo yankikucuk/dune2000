@@ -550,21 +550,15 @@ static bool page_runs_navigation(const char *name)
     return true;
 }
 
-/* The music of the page that becomes current (OpenPage 0x45b88b,
-   ClosePage 0x45b2e2): the main menu plays options.aud and restarts the
-   eye and logo timers, a SCORE page plays score.aud, any other page in
-   the menus stops the music. */
-static void current_page_music(MenuSystem *menu, const char *name)
+/* What OpenPage and ClosePage do for the page that becomes current
+   besides its music (0x45b88b, 0x45b2e2): the main menu restarts the eye
+   and logo timers. The music itself follows the top page in the
+   application (main.c follow_page_music). */
+static void page_became_current(MenuSystem *menu, const char *name)
 {
-    if (strcmp(name, "MAINMENU") == 0) {
-        menu->eyes_ms = menu->now_ms;
-        menu->logo_ms = menu->now_ms;
-        menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
-    } else if (strncmp(name, "SCORE", 5) == 0) {
-        menu_request(menu, MENU_REQUEST_MUSIC, "score", 0);
-    } else if (menu_get_int(menu, "gGameState") == GAME_STATE_BRIEFING) {
-        menu_request(menu, MENU_REQUEST_STOP_TRACK, NULL, 0);
-    }
+    if (strcmp(name, "MAINMENU") != 0) return;
+    menu->eyes_ms = menu->now_ms;
+    menu->logo_ms = menu->now_ms;
 }
 
 bool menu_open(MenuSystem *menu, const char *name)
@@ -610,7 +604,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     compute_union(page);
     arm_transition(menu, page, true);
     menu_command_refresh(menu, page);
-    /* the page's music (0x45b88b) is followed by src/main.c on every change of the top page */
+    page_became_current(menu, name);
     if (strncmp(name, "SCORE", 5) == 0) score_open(menu, page);
     if (strcmp(name, "CREDITS") == 0) credits_open(menu);       /* the constructor's +0x34 page (0x41e257) */
     return true;
@@ -633,11 +627,11 @@ static void destroy_page(MenuSystem *menu, MenuPage *page)
 }
 
 /* What ClosePage does to the page that becomes current (0x45b2e2..
-   0x45b407): its music, its widgets enabled again, and a full refresh
-   on its next update. */
+   0x45b407): the main menu's timers, its widgets enabled again, and a
+   full refresh on its next update. */
 static void page_uncovered(MenuSystem *menu, MenuPage *page)
 {
-    current_page_music(menu, page->name);
+    page_became_current(menu, page->name);
     for (int i = 0; i < page->widget_count; i++) page->widgets[i].disabled = false;   /* EnableAll 0x425230 */
     page->needs_refresh = true;                                                       /* +0x3c */
 }
@@ -655,7 +649,7 @@ void menu_close_top(MenuSystem *menu)
 /* CloseAllPages (0x45b260) closes the slots from the bottom up while the
    current index steps down one per close, so the last leaving transition
    is the top page's and, with three or more pages, the page below the
-   top is current once (its music plays). */
+   top is current once. */
 void menu_close_all(MenuSystem *menu)
 {
     int count = menu->page_count;
@@ -1379,7 +1373,7 @@ static void play_once(MenuPage *page, const char *name, unsigned now_ms)
 /* UpdatePages (0x45a5f1): in the menus, while the main menu is the
    current page, the eyes blink when 300 s have passed since their timer
    and the logo shimmers after 20 s; both timers restart whenever the main
-   menu becomes current (current_page_music). */
+   menu becomes current (page_became_current). */
 static void main_menu_animations(MenuSystem *menu, MenuPage *page)
 {
     if (menu_get_int(menu, "gGameState") != GAME_STATE_BRIEFING || strcmp(page->name, "MAINMENU") != 0) return;
