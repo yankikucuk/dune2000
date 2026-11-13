@@ -461,8 +461,9 @@ static void attack_blocker_on_route(World *world, GameObject *object, int x, int
 
 /* 0x47bb75..0x47bd92: the occupant of the next waypoint is tolerated by
    the unit's route mode. After the re-plan, in mode 2 and above a hostile
-   occupant is attacked and any other one asked to scatter
-   (ScatterUnitsOnTile 0x47fdc0 over the unit's own side); the unit then
+   occupant is attacked and the units of any other side asked to step
+   aside (ScatterUnitsOnTile 0x47fdc0, the side read from the cell); the
+   unit then
    waits 0x50 + (index & 0xf) ticks unless already waiting. */
 static void wait_for_occupant(World *world, Side *side, GameObject *object, int x, int y)
 {

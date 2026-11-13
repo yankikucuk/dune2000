@@ -95,9 +95,11 @@ void unit_set_animation(struct World *world, Unit *unit, int animation);
    unit waiting for a carryall (state 18). */
 bool unit_can_be_displaced(const struct World *world, const GameObject *object, bool waiting_too);
 
-/* ScatterUnitsOnTile (0x47fdc0): send the displaceable units of `side`
-   standing on or reserving (x, y) into the step-aside state, travellers
-   and the mover excepted. */
+/* ScatterUnitsOnTile (0x47fdc0): when UnitAtPoint finds a unit on (x, y),
+   send the displaceable units of the cell's occupant side standing on or
+   bound for (x, y) into the step-aside state, travellers and the mover
+   excepted. `side` is not read (the original's second argument is not
+   either); the occupant side comes from the cell. */
 void unit_scatter_on_tile(struct World *world, struct Side *side, GameObject *mover, int x, int y);
 
 /* UpdateUnit (0x47fe60): one tick; false when the unit is to be removed. */

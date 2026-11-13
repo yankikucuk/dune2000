@@ -526,8 +526,9 @@ bool unit_can_be_displaced(const World *world, const GameObject *object, bool wa
     return unit->state != UNIT_STATE_MOVE_TO_TILE && unit->state != 20;
 }
 
-/* GetNextUnitOnTile (0x4a20a0): a unit standing on (x, y) or reserving it,
-   sandworms, aircraft, carried and consumed units left out. */
+/* GetNextUnitOnTile (0x4a20a0): a unit standing on (x, y) or bound for it
+   (+0x4c / +0x4d, without the bit-28 test of 0x4a1e00), sandworms,
+   aircraft, carried and consumed units left out. */
 static bool unit_counts_on_tile(const World *world, const Unit *unit, int x, int y)
 {
     if (template_of(world, unit)->special_kind == KIND_SANDWORM) return false;
@@ -537,14 +538,20 @@ static bool unit_counts_on_tile(const World *world, const Unit *unit, int x, int
 
 void unit_scatter_on_tile(World *world, Side *side, GameObject *mover, int x, int y)
 {
-    /* ScatterUnitsOnTile (0x47fdc0): every displaceable unit of the
-       occupant side on the tile steps aside, except travellers (state 7)
-       and the mover itself */
-    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
-        GameObject *other = side_object(side, i);
+    /* 0x47fdc0: the side comes from the cell, through UnitAtPoint
+       (0x4a1e70) at the cell's top-left pixel; no unit found there ends
+       the call. Then every unit of that side on the cell (0x4a20a0) that
+       may be displaced, does not travel (state 7) and is not the mover
+       steps aside. The original's second argument is not read either. */
+    (void)side;
+    int occupant_side;
+    if (combat_unit_on_tile(world, x << 5, y << 5, false, &occupant_side) == NULL) return;
+    Side *occupant = &world->sides[occupant_side];
+    for (uint16_t i = side_first(occupant, OBJECT_UNIT); i != NO_OBJECT; i = side_object(occupant, i)->next) {
+        GameObject *other = side_object(occupant, i);
         Unit *unit = &other->as.unit;
-        if (other == mover || !unit_counts_on_tile(world, unit, x, y)) continue;
-        if (unit->state == UNIT_STATE_TRAVEL || !unit_can_be_displaced(world, other, false)) continue;
+        if (!unit_counts_on_tile(world, unit, x, y)) continue;
+        if (!unit_can_be_displaced(world, other, false) || unit->state == UNIT_STATE_TRAVEL || other == mover) continue;
         unit_set_state(world, other, UNIT_STATE_STEP_ASIDE);
     }
 }

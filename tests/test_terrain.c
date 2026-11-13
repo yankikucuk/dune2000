@@ -349,6 +349,39 @@ static void test_attack_tile_on_route(void)
     free(data);
 }
 
+/* ScatterUnitsOnTile (0x47fdc0) takes the side from the cell: a unit of
+   an allied side on the next waypoint of a unit in route mode 3 steps
+   aside; a vehicle bit with no unit UnitAtPoint accepts asks no one. */
+static void test_scatter_units_of_the_cell_side(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    world->diplomacy[0][1] = 0;
+    world->diplomacy[1][0] = 0;
+    GameObject *ally = spawn(world, 1, TRIKE, 3, 10);
+    GameObject *mover = spawn(world, 0, TANK, 2, 10);
+    Unit *walker = &mover->as.unit;
+    walker->state = UNIT_STATE_TRAVEL;
+    walker->destination_x = 9;
+    walker->destination_y = 10;
+    walker->waypoint_count = 1;
+    walker->waypoint_x[0] = 3;
+    walker->waypoint_y[0] = 10;
+    walker->route_mode = ROUTE_GIVE_UP;
+    walker->route_wait = 5;
+    get_next_square(world, &world->sides[0], mover);
+    EXPECT(ally->as.unit.state == UNIT_STATE_STEP_ASIDE);
+    /* the record of the unit on (6, 12) says it stands on (7, 12):
+       UnitAtPoint finds no vehicle for the bit, so nobody is asked */
+    GameObject *stray = spawn(world, 1, TRIKE, 6, 12);
+    stray->as.unit.tile_x = 7;
+    stray->as.unit.next_tile_x = 7;
+    unit_scatter_on_tile(world, &world->sides[0], mover, 6, 12);
+    EXPECT(stray->as.unit.state == UNIT_STATE_IDLE);
+    free(world);
+    free(data);
+}
+
 static void order_scatter(World *world, uint16_t index)
 {
     Order order;
@@ -439,6 +472,7 @@ int main(void)
     test_planning_joins_own_infantry();
     test_planning_asks_the_nearest_soldier();
     test_attack_tile_on_route();
+    test_scatter_units_of_the_cell_side();
     test_scatter();
     test_building_removal();
     return 0;

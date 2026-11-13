@@ -427,8 +427,9 @@ or a port-only behaviour; the owner decides whether it stays),
   thicker cell with UnitOnTile; state 13 pushes the one unit UnitOnTile
   names at the dock (`0x481bd0`); state 16 without spice uses `0x486510`
   (3 x 3 free drive-on cell, last match). The port's harvester keeps its
-  own versions. `movement_unit_on_tile` (blocker tests of states 8 / 9 /
-  scatter) is not yet switched to the ported `combat_unit_on_tile`.
+  own versions. `movement_unit_on_tile` (blocker tests of states 8 / 9)
+  is not yet switched to the ported `combat_unit_on_tile`; route mode 1
+  and ScatterUnitsOnTile (`0x47fdc0`) use it since 2026-11-13.
 - **unverified — trig tables at facings 16 and 24 (coverage T1).** If
   the table builder `0x432e70` multiplied the extended `fcos` / `fsin`
   results in 64-bit precision, `cos[16][r]` and `sin[24][r]` would be
