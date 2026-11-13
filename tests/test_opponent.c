@@ -864,6 +864,29 @@ static void test_record_groups_travel(void)
     free(data);
 }
 
+/* Every money test of the opponent reads spice + cash only (CheckBerserk
+   0x40a408, DoOverrides 0x4097a9, CanBuildUnit 0x402381, ...): money
+   still dripping in does not count, so a practice side without a
+   refinery and with all its money in the drip goes berserk. */
+static void test_money_without_drips(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 0);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x03] = 1;                  /* EnablePractice */
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    side->cash = 0;
+    side->spice = 0;
+    side->cash_drip = 5000;
+    world->ticks = 64;
+    world_tick(world);                           /* the opponent sees tick 65: 65 & 7 == side 1 */
+    EXPECT(opponent_param_u8(opponent, 0x1e) == 1);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -886,5 +909,6 @@ int main(void)
     test_base_centre_without_buildings();
     test_record_defaults_and_repair_pad_group();
     test_record_groups_travel();
+    test_money_without_drips();
     return 0;
 }

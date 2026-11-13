@@ -2509,7 +2509,7 @@ static void berserk_check(World *world, Opponent *opponent)
     for (int k = 0; k < 7; k++) {
         if (side->primary[building_primary_slot(FACTORIES[k])] != NO_OBJECT) no_factory = false;
     }
-    bool poor = credits_total(side) < 400;
+    bool poor = credits_real(side) < 400u;    /* 0x40a408: spice + cash, unsigned */
     if ((no_refinery && no_yard && poor) || (no_factory && no_yard) || (poor && (no_harvesters || no_refinery))) {
         opponent->params[P_BESERK] = 1;
     }
@@ -2865,7 +2865,7 @@ static bool needs_building(const World *world, const Opponent *opponent, int typ
 static int best_building_to_build(World *world, Opponent *opponent)
 {
     Side *side = own_side(world, opponent);
-    uint32_t credits = (uint32_t)credits_total(side);
+    uint32_t credits = credits_real(side);    /* 0x40786b: spice + cash, without the drips */
     uint32_t stash = (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_BUILDINGS * 4);
     bool practice = opponent_param_u8(opponent, P_ENABLE_PRACTICE) != 0;
     int best_type = -1;
@@ -3028,7 +3028,7 @@ static void rebuild_buildings(World *world, Opponent *opponent)
     int concrete_template = first_building_icon(side);
     if (concrete_template < 0) return;
     ProductionRecord *build = &side->building_build;
-    if ((uint32_t)credits_total(side) > (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_BUILDINGS * 4)) {
+    if (credits_real(side) > (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_BUILDINGS * 4)) {
         opponent->pressure = false;
     }
     if (opponent->placement_pending) {
@@ -3479,7 +3479,7 @@ static void do_overrides(World *world, Opponent *opponent)
     if (!can_build) return;
     /* 0x4097a9: with no money at all the side is broke and stops here while
        it owns a refinery or has no harvester left */
-    int32_t credits = credits_total(side);
+    uint32_t credits = credits_real(side);    /* 0x4097a9: spice + cash, without the drips */
     if (credits == 0) {
         opponent->broke = true;
         if (refinery_count(world, opponent) > 0 || side->live_harvesters == 0) return;
@@ -3497,7 +3497,7 @@ static void do_overrides(World *world, Opponent *opponent)
         }
     }
     opponent->pressure = true;
-    if (repairing || credits >= 400) return;
+    if (repairing || credits >= 400u) return;
     /* the emergency sale (0x40983f): a building that needs power (the large
        gun turret), else one below 10 % hp younger than 10, else the highest
        sell priority */
@@ -3600,23 +3600,24 @@ static bool unit_in_icon_list(const World *world, const Side *side, int template
 }
 
 /* CanBuildUnit (0x402330): the factory takes it (0x42afb0), the price is
-   at most the credits and the template is in the unit icon list. */
+   at most spice + cash (the drips do not count) and the template is in
+   the unit icon list. */
 static bool can_build_unit(World *world, const Opponent *opponent, int template_index)
 {
     Side *side = own_side(world, opponent);
     if (!unit_in_icon_list(world, side, template_index)) return false;
     if (!production_can_build_unit(world, side, template_index)) return false;
-    return (uint32_t)production_unit_cost(world, side, template_index) <= (uint32_t)credits_total(side);
+    return (uint32_t)production_unit_cost(world, side, template_index) <= credits_real(side);
 }
 
-/* ShouldIBuildUnit (0x406e30): credits above CashStash[BuildUnits] plus
-   the price, or storage full, or an emergency. */
+/* ShouldIBuildUnit (0x406e30): spice + cash above CashStash[BuildUnits]
+   plus the price (unsigned), or storage full, or an emergency. */
 static bool should_build_unit(World *world, const Opponent *opponent, int template_index)
 {
     Side *side = own_side(world, opponent);
     uint32_t threshold = (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_UNITS * 4)
                        + (uint32_t)production_unit_cost(world, side, template_index);
-    return (uint32_t)credits_total(side) > threshold || opponent->ignore_stash || opponent->emergency;
+    return credits_real(side) > threshold || opponent->ignore_stash || opponent->emergency;
 }
 
 /* The general unit choice of FindBestUnitToBuild (0x4024de..0x402628):
@@ -3711,7 +3712,7 @@ static void do_build_units(World *world, Opponent *opponent)
 static void do_build_carryalls(World *world, Opponent *opponent)
 {
     Side *side = own_side(world, opponent);
-    if ((uint32_t)credits_total(side) < (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_CARRYALLS * 4)) return;
+    if (credits_real(side) < (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_CARRYALLS * 4)) return;
     int wanted = refinery_count(world, opponent) * opponent_param_u8(opponent, P_CARRYALLS_PER_REFINERY);
     if ((uint8_t)side->live_carryalls >= wanted) return;
     int carryall_type = world->data->templates.special_ids[SPECIAL_ID_CARRYALL_TYPE];
@@ -3784,7 +3785,7 @@ static void buy_units_from_starport(World *world, Opponent *opponent)
         uint8_t stock = (uint8_t)side->starport_stock[template_index];
         /* 0x40887d: the template's kind byte against the MCV template id */
         if (world->data->templates.units[template_index].special_kind == mcv_kind && stock >= 1) stock = 1;
-        while ((uint32_t)(credits_total(side) - side->starport_price[template_index]) > stash && stock > 0) {
+        while (credits_real(side) - (uint32_t)side->starport_price[template_index] > stash && stock > 0) {
             parameter_order(world, opponent, ORDER_STARPORT_PICK, template_index, 0, 0);
             picked = true;
             stock--;
