@@ -1177,6 +1177,26 @@ int main(void)
     HighScoreTable loaded;
     EXPECT(high_scores_load(TEST_ROOT "/hs.dat", &loaded));
     EXPECT(loaded.slots[1].score == 700 && loaded.slots[1].house == 2 && loaded.slots[2].mission == 1 && !loaded.slots[3].used);
+    /* no file: every entry empty with house 3 (0x42707d); a short file is
+       read as far as it goes (fread of 0x44c bytes) */
+    EXPECT(!high_scores_load(TEST_ROOT "/no-such-hs.dat", &loaded));
+    EXPECT(loaded.slots[0].house == 3 && loaded.slots[4].house == 3 && loaded.slots[5].house == 3);
+    FILE *short_file = fopen(TEST_ROOT "/short-hs.dat", "wb");
+    EXPECT(short_file != NULL);
+    uint8_t first_record[220] = {1};         /* one 0xdc-byte record */
+    first_record[0xd8] = 42;
+    fwrite(first_record, 1, sizeof first_record, short_file);
+    fclose(short_file);
+    EXPECT(high_scores_load(TEST_ROOT "/short-hs.dat", &loaded));
+    EXPECT(loaded.slots[0].used && loaded.slots[0].score == 42 && !loaded.slots[1].used && loaded.slots[1].house == 0);
+
+    /* ComputeScore (0x426d80): a part nobody lost or harvested gives both sides 0 */
+    ScoreStats quiet;
+    memset(&quiet, 0, sizeof quiet);
+    quiet.records[0] = (ScoreRecord){.active = true, .units_lost = 4};
+    quiet.records[1] = (ScoreRecord){.active = true, .units_lost = 4};
+    score_targets(&quiet, our, their);
+    EXPECT(our[0] == 75 && their[0] == 75 && our[1] == 0 && their[1] == 0 && our[2] == 0 && their[2] == 0);
 
     /* ---- the credits' fades (0x425773..0x42582e): 30 pixels at each end ---- */
     EXPECT(credits_line_level(50) == -1 && credits_line_level(350) == -1);

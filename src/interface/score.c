@@ -21,21 +21,25 @@ static const int RANK_THRESHOLDS[12] = {0, 250, 300, 350, 500, 650, 800, 950, 11
 
 /* ---- formulas (11.6) ---- */
 
+/* ComputeScore (0x426d80): unsigned 32-bit sums and shares; a sum of 0
+   gives both sides 0 for that part. */
 void score_targets(const ScoreStats *stats, int our[3], int their[3])
 {
-    long units = 0, buildings = 0, spice = 0;
+    uint32_t sums[3] = {0, 0, 0};
     const ScoreRecord *own = &stats->records[stats->local_side];
     for (int s = 0; s < 8; s++) {
         const ScoreRecord *record = &stats->records[s];
         if (!record->active) continue;
-        units += record->units_lost;
-        buildings += record->buildings_lost;
-        spice += record->spice_harvested;
+        sums[0] += (uint32_t)record->units_lost;
+        sums[1] += (uint32_t)record->buildings_lost;
+        sums[2] += (uint32_t)record->spice_harvested;
     }
-    our[0] = units > 0 ? (int)(150 * (units - own->units_lost) / units) : 0;
-    our[1] = buildings > 0 ? (int)(100 * (buildings - own->buildings_lost) / buildings) : 0;
-    our[2] = spice > 0 ? (int)(50 * own->spice_harvested / spice) : 0;
-    for (int i = 0; i < 3; i++) their[i] = WEIGHTS[i] - our[i];
+    uint32_t shares[3] = {sums[0] - (uint32_t)own->units_lost, sums[1] - (uint32_t)own->buildings_lost,
+                          (uint32_t)own->spice_harvested};
+    for (int i = 0; i < 3; i++) {
+        our[i] = sums[i] != 0 ? (int)(shares[i] * (uint32_t)WEIGHTS[i] / sums[i]) : 0;
+        their[i] = sums[i] != 0 ? WEIGHTS[i] - our[i] : 0;
+    }
 }
 
 void score_totals(const ScoreStats *stats, const int our[3], const int their[3], int *our_score, int *their_score)
@@ -60,17 +64,27 @@ int score_rank(int score)
 
 /* ---- hs.dat ---- */
 
+/* LoadHighScores (0x426ff0): with no file every entry is empty with house
+   3 (0x42707d); a file is read over the table, at most 0x44c bytes (a
+   shorter one leaves the rest of the zeroed table), and the scratch entry
+   is emptied with house 3. */
 bool high_scores_load(const char *path, HighScoreTable *table)
 {
     memset(table, 0, sizeof *table);
     table->new_slot = -1;
     table->slots[HIGH_SCORE_SLOTS].house = 3;    /* the scratch record (0x427062) */
     FileBytes file;
-    if (!file_bytes_read(path, &file)) return false;
-    bool ok = file.size >= HIGH_SCORE_RECORD * HIGH_SCORE_SLOTS;
+    if (!file_bytes_read(path, &file)) {
+        for (int i = 0; i < HIGH_SCORE_SLOTS; i++) table->slots[i].house = 3;
+        return false;
+    }
+    uint8_t bytes[HIGH_SCORE_RECORD * HIGH_SCORE_SLOTS];
+    memset(bytes, 0, sizeof bytes);
+    memcpy(bytes, file.bytes, file.size < sizeof bytes ? file.size : sizeof bytes);
+    bool ok = true;
     if (ok) {
         for (int i = 0; i < HIGH_SCORE_SLOTS; i++) {
-            const uint8_t *r = file.bytes + i * HIGH_SCORE_RECORD;
+            const uint8_t *r = bytes + i * HIGH_SCORE_RECORD;
             HighScore *slot = &table->slots[i];
             slot->used = r[0];
             memcpy(&slot->rank, r + 4, 4);
@@ -182,13 +196,15 @@ int score_practice_order(const ScoreStats *stats, uint8_t order[8])
     return count;
 }
 
-/* One header of the table: centred, underlined, white (0x4260e1..0x42652e). */
+/* One header of the table: centred and white; only the title is
+   underlined (0x426102, 0x4260e1..0x42652e). */
 static void add_header(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
                        const char *key)
 {
     MenuColour white = menu_colour(menu, "White");
+    bool underline = strcmp(name, "title") == 0;
     const MenuTextBoxSpec spec = {name, x, y, width, height, COLOUR_NONE, white, COLOUR_NONE, white, key, NULL,
-                                  TEXT_CENTRE, true};
+                                  TEXT_CENTRE, underline};
     menu_add_text_box(menu, page, &spec);
 }
 
@@ -276,11 +292,12 @@ void score_open(MenuSystem *menu, MenuPage *page)
     static const char *const BAR_COLOURS[3] = {"b", "r", "g"};     /* blue Atreides, red Harkonnen, green Ordos */
     int house = screen->stats.house % 3;
     screen->house_picture = menu_page_image(menu, page, PICTURES[house]);
-    /* the enemy's bars (0x42597d): the campaign record of the player's house
-       and gMissionNumber, which the win has already advanced, so the record
-       of the next mission names the enemy; an index past the table or an
-       enemy outside 0..2 loads no enemy bars ("Enemy house not valid") */
-    int record_index = house * 10 + menu_get_int(menu, "gMissionNumber");
+    /* the enemy's bars (0x42599a): the dword at 0x78e1dc + (house * 10 +
+       gMissionNumber) * 0x104, the table starting at 0x78e1e0, is +0x100 of
+       the record before, so with gMissionNumber already advanced by the win
+       it is the mission just played; an enemy outside 0..2 is the fatal
+       "Enemy house not valid", the port loads no enemy bars */
+    int record_index = house * 10 + menu_get_int(menu, "gMissionNumber") - 1;
     int enemy = record_index >= 0 && record_index < 30 ? menu->data->campaign[record_index].enemy_house : -1;
     static const char *const OUR_PREFIX[3] = {"u1_", "b1_", "s1_"};
     static const char *const THEIR_PREFIX[3] = {"u2_", "b2_", "s2_"};
@@ -367,8 +384,10 @@ static bool count_step(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
     menu_request(menu, MENU_REQUEST_SAMPLE, "S_SCORETICK", 0);
     if (screen->our_shown[phase] != screen->our_target[phase]) screen->our_shown[phase]++;
     if (screen->their_shown[phase] != screen->their_target[phase]) screen->their_shown[phase]++;
-    if (screen->our_shown[phase] == screen->our_target[phase] && screen->their_shown[phase] == screen->their_target[phase]) {
-        screen->paused = true;          /* 0x427a8e */
+    /* the units and buildings phases end with a pause (0x427a8e), the spice phase does not */
+    if (phase < 2 && screen->our_shown[phase] == screen->our_target[phase] &&
+        screen->their_shown[phase] == screen->their_target[phase]) {
+        screen->paused = true;
         screen->pause_start_ms = menu->now_ms;
     }
     refresh_boxes(screen, page);
