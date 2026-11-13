@@ -1,7 +1,9 @@
-/* In-game tooltips (ToolTips 0x4333a0, drawn by 0x40b3d0; spec 11.5). */
+/* In-game tool tips (UpdateToolTip 0x4333a0, drawn by DrawTipBox 0x40b3d0;
+   engine-spec-v2/09-interface-ingame/tooltips.md). */
 #include "interface/tooltip.h"
 
 #include "core/building.h"
+#include "core/combat.h"
 #include "core/production.h"
 #include "core/shroud.h"
 
@@ -103,11 +105,18 @@ static Candidate map_candidate(Tooltip *tooltip, const Interface *interface, con
         candidate.text = text_for_key(sources, "Unrevealed");
         return candidate;
     }
+    /* 0x433518: UnitAtPoint at the pointer's map pixel, cloaked units
+       included; then the building on the cell (0x4a22f0) */
     int side = 0;
-    uint16_t index = NO_OBJECT;
-    ObjectKind kind = interface_object_at(world, view, interface->hover_x, interface->hover_y, &side, &index);
-    if (kind == OBJECT_UNIT || kind == OBJECT_BUILDING) {
-        candidate.text = object_text(world, sources, kind, side, index);
+    GameObject *unit = combat_unit_on_tile((World *)world, interface->hover_x + view->scroll_x,
+                                           interface->hover_y - VIEW_TOP + view->scroll_y, false, &side);
+    if (unit != NULL) {
+        candidate.text = object_text(world, sources, OBJECT_UNIT, side, unit->index);
+        return candidate;
+    }
+    GameObject *building = building_on_cell((World *)world, tile_x, tile_y, &side);
+    if (building != NULL) {
+        candidate.text = object_text(world, sources, OBJECT_BUILDING, side, building->index);
         return candidate;
     }
     /* the terrain name of the tile (TILEATR text ids; 0 means none) */
@@ -153,21 +162,20 @@ static Candidate sidebar_candidate(const Interface *interface, const World *worl
         }
         return candidate;
     }
-    int list[TYPE_COUNT];
+    /* the icon lists +0x260bc / +0x261b4 (templates, -1 empty: no tip) */
     if (mouse_x < BUILDING_COLUMN_X + ICON_WIDTH) {
-        int count = interface_buildable_buildings(world, interface->local_side, list, TYPE_COUNT);
         int index = interface->building_scroll + row;
-        if (index >= count) return candidate;
-        int template_index = side->buildable_building[list[index]];
+        int template_index = index >= 0 && index < ICON_LIST_SIZE ? side->building_icons[index] : 0xff;
+        if (template_index == 0xff) return candidate;
         candidate.text = building_name(world, sources, template_index);
         candidate.price = production_building_cost(world, side, template_index, 0);
         candidate.right_limit = BUILDING_COLUMN_X;
     } else if (mouse_x > UNIT_COLUMN_X) {
-        int count = interface_buildable_units(world, interface->local_side, list, TYPE_COUNT);
         int index = interface->unit_scroll + row;
-        if (index >= count) return candidate;
-        candidate.text = unit_name(world, sources, list[index]);
-        candidate.price = production_unit_cost(world, side, list[index]);
+        int template_index = index >= 0 && index < ICON_LIST_SIZE ? side->unit_icons[index] : 0xff;
+        if (template_index == 0xff) return candidate;
+        candidate.text = unit_name(world, sources, template_index);
+        candidate.price = production_unit_cost(world, side, template_index);
         candidate.right_limit = UNIT_COLUMN_X;
     }
     return candidate;
@@ -272,8 +280,9 @@ void tooltip_update(Tooltip *tooltip, const Interface *interface, const World *w
     if (tooltip->visible) {
         snprintf(tooltip->text, sizeof tooltip->text, "%s", candidate.text);
         tooltip->terrain = candidate.terrain;
-        if (candidate.price > 0) snprintf(tooltip->price, sizeof tooltip->price, "$%d", candidate.price);
-        else tooltip->price[0] = 0;    /* a price of 0 shows no line (0x434000) */
+        /* '$%d' for every price but -1; a price of 0 then becomes -1 (0x434002), no line */
+        if (candidate.price != -1 && candidate.price != 0) snprintf(tooltip->price, sizeof tooltip->price, "$%d", candidate.price);
+        else tooltip->price[0] = 0;
         lay_out(tooltip, &candidate, sources);
         tooltip->was_visible = true;
     } else if (tooltip->was_visible) {

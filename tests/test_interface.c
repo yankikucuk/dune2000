@@ -396,7 +396,8 @@ static void test_tooltips(void)
     snprintf(data->templates.building_type_names[3], NAME_FIELD, "WIND_TRAP");
     static UibEntry entries[] = {{"None", "", {0, 0}}, {"Wind_Trap", "Wind Trap", {0, 0}},
                                  {"Construction_Yard", "Construction Yard", {0, 0}}, {"Repair", "Repair", {0, 0}},
-                                 {"Unrevealed", "Unrevealed Terrain", {0, 0}}, {"Spice", "Spice", {0, 0}}};
+                                 {"Unrevealed", "Unrevealed Terrain", {0, 0}}, {"Spice", "Spice", {0, 0}},
+                                 {"EnemyUnit", "Enemy Unit", {0, 0}}};
     UibTable text = {NULL, entries, sizeof entries / sizeof entries[0]};
     static TileAttributes attributes;
     for (int i = 0; i < 800; i++) attributes.text_id[i] = -1;
@@ -447,6 +448,19 @@ static void test_tooltips(void)
     interface->hover_y = VIEW_TOP + 9 * TILE_PIXELS + 4;
     for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
     EXPECT(tooltip.visible && tooltip.terrain && strcmp(tooltip.text, "Spice") == 0);
+
+    /* a unit on the cell (UnitAtPoint 0x4a1e70, cloaked ones found too): an
+       enemy's gives "EnemyUnit", a cloaked enemy's no tip at all (0x433658) */
+    uint16_t enemy = unit_spawn(world, 1, TRIKE, 12, 8, 12, 8, 0, 0);
+    world->diplomacy[0][1] = 1;
+    world->map.cells[8 * world->map.width + 12].shroud = 0;
+    interface->hover_x = 12 * TILE_PIXELS + 16;
+    interface->hover_y = VIEW_TOP + 8 * TILE_PIXELS + 16;
+    for (int f = 0; f <= TOOLTIP_REST_FRAMES; f++) tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(tooltip.visible && strcmp(tooltip.text, "Enemy Unit") == 0);
+    side_object(&world->sides[1], enemy)->as.unit.flags |= UNIT_HIDDEN;
+    tooltip_update(&tooltip, interface, world, &sources);
+    EXPECT(!tooltip.visible);
 
     /* the repair button: after the rest, left of the button on the row at y 160 */
     interface->hover_x = 500;
