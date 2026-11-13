@@ -1256,12 +1256,12 @@ int main(void)
     /* the spice phase has nothing to count and no pause: the count is over */
     EXPECT(!menu_continue_hold(menu, now = held_from + 4000, false) && menu->hold == MENU_HOLD_NONE);
     EXPECT(screen->count_done && !screen->table_built);
-    int ticks = 0;
+    int voices = 0;
     count = menu_take_requests(menu, requests, MENU_REQUESTS);
     for (int i = 0; i < count; i++) {
-        if (requests[i].type == MENU_REQUEST_SAMPLE && strcmp(requests[i].text, "S_SCORETICK") == 0) ticks++;
+        if (requests[i].type == MENU_REQUEST_VOICE && strcmp(requests[i].text, "S_SCORETICK") == 0) voices++;
     }
-    EXPECT(ticks == 2);    /* the tick sound once per step: units, buildings */
+    EXPECT(voices == 2);    /* PlaySpeech once per step: units, buildings (0x4277f7, 0x42753e) */
     frame(&input, 0, 0, false, false);
     menu_update(menu, &input, now += 16);       /* the table */
     EXPECT(screen->table_built && menu_find_widget(menu_top(menu), "high_scores") != NULL);

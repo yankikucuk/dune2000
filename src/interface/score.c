@@ -380,7 +380,9 @@ static bool count_step(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
         screen->count_done = true;      /* 0x427291 */
         return false;
     }
-    menu_request(menu, MENU_REQUEST_SAMPLE, "S_SCORETICK", 0);
+    /* PlaySpeech(FindSampleId("S_SCORETICK"), 0, 0, 0) (0x4272b5,
+       0x42753e, 0x4277f7): a non-urgent voice, dropped while a ring holds one */
+    menu_request(menu, MENU_REQUEST_VOICE, "S_SCORETICK", 0);
     if (screen->our_shown[phase] != screen->our_target[phase]) screen->our_shown[phase]++;
     if (screen->their_shown[phase] != screen->their_target[phase]) screen->their_shown[phase]++;
     /* the units and buildings phases end with a pause (0x427a8e), the spice phase does not */
