@@ -152,10 +152,11 @@ static void draw_icon_label(Framebuffer *buffer, const ClipRect *clip, const Hud
 void hud_build_grey_remap(HudAssets *assets, const Palette *palette)
 {
     /* 0x4a074f .. 0x4a0788: every entry, 0 included, matched with
-       0x419d90(g, g, g, palette, 0, 0, 1), which skips entries 0 and 1 */
+       0x419d90(g, g, g, palette, 0, 0, 1), which skips entries 0 and 1;
+       g = (uint8_t)((R8 + G8 + B8) / 6) >> 2, plus 3 (imul 0x2aaaaaab) */
     for (int i = 0; i < 256; i++) {
-        int average = (palette->red[i] + palette->green[i] + palette->blue[i]) / 3;
-        int grey = (average >> 2) + 3;
+        int sixth = (palette->red[i] + palette->green[i] + palette->blue[i]) / 6;
+        int grey = ((uint8_t)sixth >> 2) + 3;
         assets->grey_remap[i] = palette_nearest_in_range(palette, grey, grey, grey, 2, 256);
     }
 }

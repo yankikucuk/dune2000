@@ -30,7 +30,7 @@ bool palette_load_file(const char *path, Palette *out)
 
 uint8_t palette_nearest_in_range(const Palette *palette, int red, int green, int blue, int first, int limit)
 {
-    int best_index = 0;
+    int best_index = first;     /* the start result is the first candidate (0x419dc6) */
     int best_distance = 0x8000000;
     for (int i = first; i < limit; i++) {
         int dr = red - (palette->red[i] >> 2);

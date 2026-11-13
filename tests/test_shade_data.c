@@ -1,7 +1,10 @@
-/* The shade tables the game uses come from the shipped cache PALETTE.RES
-   (0x453a87): loaded byte for byte; the rebuilt tables (spec 4.4 formulas)
-   are reported for reference. Runs only with DUNE2000_DATA set. */
+/* The 8-bit colour tables (10-render/palettes.md). Retail loads the block
+   from PALETTE.RES (0x453a87); the builders of the development path,
+   applied to PALETTE.BIN patched with the house colours of COLOURS.BIN
+   (SetupSideColours 0x44ace0), give the same block byte for byte. Runs only
+   with DUNE2000_DATA set. */
 #include "data/file_bytes.h"
+#include "data/game_tables.h"
 #include "data/palette.h"
 #include "render/shade.h"
 #include "test_support.h"
@@ -9,13 +12,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define RES_DARKEN 0x00000
-#define RES_LIGHTEN 0x02000
-#define RES_BLEND 0x04000
-#define RES_ADDITIVE 0x14000
-#define RES_HALF 0x24000
-#define RES_SIZE 0x24100
 
 static int count_differences(const uint8_t *expected, const uint8_t *actual, size_t size)
 {
@@ -30,28 +26,38 @@ int main(void)
     if (directory == NULL) return 77;
     char path[1200];
     file_path_join(path, sizeof path, directory, "bin/PALETTE.BIN");
+    Palette base;
+    EXPECT(palette_load_file(path, &base));
+    file_path_join(path, sizeof path, directory, "bin/COLOURS.BIN");
+    FileBytes colours_file;
+    EXPECT(file_bytes_read(path, &colours_file));
+    uint16_t colours[8][16];
+    EXPECT(colours_parse(colours_file.bytes, colours_file.size, colours));
+    file_bytes_free(&colours_file);
     Palette palette;
-    EXPECT(palette_load_file(path, &palette));
+    palette_apply_house_colours(&palette, &base, (const uint16_t (*)[16])colours);
+
     file_path_join(path, sizeof path, directory, "PALETTE.RES");
     FileBytes res;
-    EXPECT(file_bytes_read(path, &res) && res.size == RES_SIZE);
-    ShadeTables *tables = calloc(1, sizeof *tables);
-    shade_tables_build(tables, &palette);
-    file_path_join(path, sizeof path, directory, "PALETTE.RES");
-    ShadeTables *rebuilt = calloc(1, sizeof *rebuilt);
-    *rebuilt = *tables;
-    EXPECT(shade_tables_load_cache(tables, path));
-    int darken = count_differences(res.bytes + RES_DARKEN, &tables->darken[0][0], 32 * 256);
-    int lighten = count_differences(res.bytes + RES_LIGHTEN, &tables->lighten[0][0], 32 * 256);
-    int blend = count_differences(res.bytes + RES_BLEND, &tables->blend[0][0], 256 * 256);
-    int additive = count_differences(res.bytes + RES_ADDITIVE, &tables->additive[0][0], 256 * 256);
-    int half = count_differences(res.bytes + RES_HALF, tables->half, 256);
-    printf("PALETTE.RES differences: darken %d, lighten %d, blend %d, additive %d, half %d\n", darken, lighten, blend, additive, half);
+    EXPECT(file_bytes_read(path, &res) && res.size == SHADE_CACHE_SIZE);
+    ShadeTables *built = calloc(1, sizeof *built);
+    shade_tables_build(built, &palette);
+    int darken = count_differences(res.bytes + SHADE_BLOCK_DARKEN, &built->darken[0][0], 32 * 256);
+    int lighten = count_differences(res.bytes + SHADE_BLOCK_LIGHTEN, &built->lighten[0][0], 32 * 256);
+    int blend = count_differences(res.bytes + SHADE_BLOCK_BLEND, &built->blend[0][0], 256 * 256);
+    int additive = count_differences(res.bytes + SHADE_BLOCK_ADDITIVE, &built->additive[0][0], 256 * 256);
+    int half = count_differences(res.bytes + SHADE_BLOCK_HALF, built->half, 256);
+    printf("built from PALETTE.BIN + COLOURS.BIN against PALETTE.RES: darken %d, lighten %d, blend %d, additive %d, half %d\n",
+           darken, lighten, blend, additive, half);
     EXPECT(darken == 0 && lighten == 0 && blend == 0 && additive == 0 && half == 0);
-    printf("rebuilt from PALETTE.BIN: darken %d, blend %d differ\n", count_differences(res.bytes, &rebuilt->darken[0][0], 32 * 256),
-           count_differences(res.bytes + RES_BLEND, &rebuilt->blend[0][0], 256 * 256));
-    free(rebuilt);
+
+    /* the cache is the block as it is */
+    ShadeTables *loaded = calloc(1, sizeof *loaded);
+    EXPECT(shade_tables_load_cache(loaded, path));
+    EXPECT(memcmp(loaded->block, res.bytes, SHADE_CACHE_SIZE) == 0);
+    EXPECT(&loaded->half[0] == &loaded->block[SHADE_BLOCK_HALF]);
+    free(loaded);
     file_bytes_free(&res);
-    free(tables);
+    free(built);
     return 0;
 }
