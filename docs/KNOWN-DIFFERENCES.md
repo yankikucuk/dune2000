@@ -36,22 +36,63 @@ or a port-only behaviour; the owner decides whether it stays),
   fewer than four icons left below sets the first shown icon to the
   column's last one (`n - 1`, `0x42e36c` / `0x42e422`) instead of `n - 4`,
   so that icon stands alone at the top. The port does the same
-  (`src/interface/interface.c`, `scroll_by_column`).
+  (`src/interface/interface.c`, `page_column`).
 - **awaiting decision — a click on an empty starport slot (original
   defect, not reproduced: memory outside the side).** An empty offer slot
   holds -1 (`0x4576e1`); the left release (`0x42c99a`) and the right
   click (`0x42c143`) send it with order 41 / 42, whose handlers
   (`0x43ea3e`, `0x43eb12`) take it as 0xffff and read the stock, counts
   and prices far past the side (order 42, when the count it reads is not
-  0, also writes there). The port sends nothing for an empty slot.
+  0, also writes there). The port sends nothing for an empty slot
+  (`src/interface/interface.c`, `right_press`, `release_on_icons`).
 
-- **open — the cursor and click hit test.** The cursor routine and the
-  map clicks follow `0x42b3ae..0x42bc13` and `0x42d120..0x42d8fb` branch
-  by branch, but the original finds the unit under the pointer with
-  `0x4a1e70` (by map pixel and cell occupancy) and the building by its
-  solid cells (`0x4a2240`); the port's `interface_object_at` tests unit
-  pictures by their selection box, so near a tile edge it can pick a
-  different unit. Buildings already use the cell.
+- **kept as original (original defects), awaiting decision — quirks of
+  the input pass** (`0x42b280`, docs/coverage-v2/interface-ingame.md):
+  Shift + digit answers and deselects the other sides only while the
+  digit's latch is already set, then every frame (`0x42dcee`); Ctrl +
+  digit and F9..F12 act every frame while held; the Up / Down keys scroll
+  the icon columns every frame without the scroll sounds; in repair and
+  sell mode the pointer is set twice per pass; the "nothing selected"
+  and repair pointer look-ups use the cell's top-left pixel, and a
+  cloaked unit found anyway is ignored when the side is hostile; column
+  0 and row 0 of the radar cannot be clicked and an odd
+  `width - map width` admits the column past the map; the starport and
+  upgrade icons split at x 561; the diagonal scroll arrows are taken
+  from the pointer mode left over from an earlier frame; a box dragged
+  over the sidebar keeps scrolling the map right; a building placed on
+  map row 0 is sent for row 1; the stop key gives orders 0x1c and 0x1d
+  for selected units alone (`0x4415e0`); the primary order lists every
+  selected building (`0x441840`); the upgrade cancel goes out for an
+  empty slot as 255; the move order reads only the low byte of the cell
+  (`0x440df0`); ClearInputState's message drain sets queued latches
+  again (`0x42a420`).
+- **awaiting decision — the fatal checks of the input and the order
+  generators (original defects, not reproduced: they end the program).**
+  `0x42b280` asserts an even map size and the pointer's cell inside the
+  map ('Invalid index to gGameMap.map (1)' / '(2)'); the port leaves the
+  pointer mode alone instead. `0x440df0` ('Invalid targetX / Y'),
+  `0x441090` ('Enemy is not a valid unit / target unit') and `0x441970`
+  ('Invalid buildingType ...') end the program; the port queues nothing.
+  `0x4333a0` ('TOOLTIPS: Map item out of range', 'TT: INVALID TILE') ends
+  the program; the port shows no tip. 'Miscalculation in UI' cannot fire
+  inside the tested rows.
+- **awaiting decision — icon list entries past the 60th (original
+  defect, not reproduced: it reads the next fields of the side).** The
+  build page reads `+0x260bc[row + scroll]`; with a scroll of `count - 1`
+  (the right-click quirk) and 57 or more icons the index passes 60 and
+  the original reads the icon count and the unit list as building types.
+  The port reads such entries as empty. No shipped data has that many
+  icons.
+- **awaiting decision — the power bar's store runs in the model tick
+  (port only).** `DrawPowerBar` (`0x40d070`) stores the ratio it drew in
+  `+0x245b4` once per drawn frame; the port stores it with the same rule
+  once per model tick, right after the power sounds (`0x4328c0`) read it
+  (`src/core/production.c`, `power_transition_sounds`).
+- **awaiting decision — the input pass's speech calls are played after
+  it (port only).** The original calls `PlaySpeech` / `PlayUnitResponse`
+  inside `0x42b280`; the port keeps the calls in order
+  (`Interface.speech`, a unit response with the selection at the call)
+  and the main loop plays them right after the pass.
 - **kept as original (original defect), awaiting decision — aircraft
   flash.** The target flash of units and buildings runs down only for
   records of the display list (`0x411d41`, `0x411d4f`); aircraft and
@@ -86,10 +127,10 @@ or a port-only behaviour; the owner decides whether it stays),
   the unit dots of `0x40d800` use exact 16-bit constants (`0x432b97..`,
   side colours `0x78e058`); the port shows the 8-bit entries through the
   palette. The view frame and the worm dots are exact.
-- **unverified — sell-mode capture cheat.** In single player without the
-  debug flag, sell mode on an enemy building captures it (`0x4565f0`,
-  spec 7.2.3, mode 3). Check whether the port has it; if added, keep it
-  single player only.
+- **no difference — sell-mode capture.** The capture path of sell mode
+  on another side's building (`0x42cf68`, `0x4565f0`) needs byte
+  `0x4e6cc8` at 0, which is 1 in the file and never written; it is dead
+  in retail, and the port has none.
 - **deferred — network keys.** F1..F5 message one player, F6 everyone,
   F7 / F8 paging (internet games), A alliance (`0x42d94a`,
   `0x42de8e..0x42e10e`); in multiplayer Escape after the end opens
