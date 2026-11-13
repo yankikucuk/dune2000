@@ -577,46 +577,57 @@ static void draw_upgrade_page(Framebuffer *buffer, const Interface *interface, c
     }
 }
 
-static const char *text_of(const GameData *data, const char *key, const char *fallback)
-{
-    int row = uib_find_key_nocase(&data->text, key);
-    return row >= 0 ? data->text.entries[row].value : fallback;
-}
-
 static void blit_image_opaque(Framebuffer *buffer, const ResourceImage *image, int x, int y);
 
-/* The score panel of the map toggle (0x40d460): the plain radar frame, the
-   headings UI_Name at the area's corner (0x4de38c, 0x4de390) and UI_Score
-   right-aligned to the corner plus the width of house 0's emblem
-   (0x6d18d8[0], 0x40d4f5), then one row per listed side 12 pixels apart
-   from 20 below the top: the name on the left and the units plus buildings
-   it destroyed right-aligned to the same edge, in the side's text colour
-   (palette 128 + colour * 16 + 9). Outside network games the rows are the
-   local side under the player's name and every active computer opponent
-   as "Computer" (0x40d685 .. 0x40d6eb); other sides get no row. */
+/* The score panel of the map toggle (DrawScorePanel 0x40d460), drawn only
+   on ticks with bit 4 clear: the plain radar frame (0x77b2a8) at the
+   panel's corner, the headings 'UI_Name' there and 'UI_Score' ending at
+   the corner plus the width of house 0's emblem (0x6d18d8[0], 0x40d4f5),
+   in 0x4d7fe0 = 0x00c8c8dc (DrawString with -1); then one line per side
+   12 pixels apart from 20 below: a side is looked at when it is the local
+   side or its opponent record's byte +1 is 1 (the network slot flag
+   0x6b1dc0 is 0 outside network games); outside network games the local
+   side shows the player's name, a computer side still in the game
+   (elimination order 0x790640 = 0xff) 'UI_Computer', any other no line
+   (no space taken); the score, units plus buildings destroyed (+0x24c90 +
+   +0x24c94) as "%d", ends at the same edge. Lines are in the side colour
+   passed as the pixel (DrawString's second form: the 8-bit index 0x77fb30
+   / the 16-bit word 0x78e058). The debug lines of 0x51042c are dead
+   (nothing writes it). */
 static void draw_score_panel(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                              const HudAssets *assets)
 {
     blit_image_opaque(buffer, &assets->ui->singles[UI_SINGLE_RADAR_PLAIN], RADAR_X, RADAR_Y);
     const Font *font = assets->font;
-    uint8_t heading = palette_nearest_in_range(assets->palette, 0xc8 >> 2, 0xc8 >> 2, 0xdc >> 2, 1, 128);
+    HudPen heading = hud_pen(assets, 0xc8, 0xc8, 0xdc);
     int right = RADAR_X + assets->ui->singles[UI_SINGLE_RADAR_FRAME_FIRST].width;
-    hud_draw_text(buffer, assets, RADAR_X, RADAR_Y, text_of(data, "UI_Name", "Name"), heading);
-    const char *score_heading = text_of(data, "UI_Score", "Score");
-    hud_draw_text(buffer, assets, right - font_string_width(font, assets->font_map, score_heading), RADAR_Y, score_heading, heading);
-    int y = RADAR_Y + 20;
+    const char *name_heading = text_or_first(data, "UI_Name");
+    const char *score_heading = text_or_first(data, "UI_Score");
+    const char *computer = text_or_first(data, "UI_Computer");
+    if (name_heading != NULL) hud_draw_text_pen(buffer, assets, RADAR_X, RADAR_Y, name_heading, heading);
+    if (score_heading != NULL) {
+        hud_draw_text_pen(buffer, assets, right - font_string_width(font, assets->font_map, score_heading), RADAR_Y, score_heading,
+                          heading);
+    }
+    int y = RADAR_Y + 0x14;
     for (int s = 0; s < SIDE_COUNT; s++) {
+        bool computer_side = world->opponents[s].active;
+        if (s != interface->local_side && !computer_side) continue;    /* 0x40d583 */
         const Side *side = &world->sides[s];
-        if (!side->active) continue;
-        if (s != interface->local_side && !world->opponents[s].active) continue;
-        uint8_t colour = (uint8_t)(128 + (side->colour & 7) * 16 + 9);
-        const char *name = s == interface->local_side && assets->player_name != NULL && assets->player_name[0]
-                         ? assets->player_name : text_of(data, "UI_Computer", "Computer");
-        hud_draw_text(buffer, assets, RADAR_X, y, name, colour);
+        HudPen colour = {world->radar.colours.side[s].index, world->radar.colours.side[s].pixel};
+        const char *name;
+        if (s == interface->local_side) {
+            name = assets->player_name != NULL ? assets->player_name : "";
+        } else if (computer_side && world->campaign.elimination_order[s] == 0xff) {
+            name = computer;
+        } else {
+            continue;                                                  /* 0x40d6f5 */
+        }
+        if (name != NULL) hud_draw_text_pen(buffer, assets, RADAR_X, y, name, colour);
         char score[16];
         snprintf(score, sizeof score, "%d", side->enemy_units_destroyed + side->enemy_buildings_destroyed);
-        hud_draw_text(buffer, assets, right - font_string_width(font, assets->font_map, score), y, score, colour);
-        y += 12;
+        hud_draw_text_pen(buffer, assets, right - font_string_width(font, assets->font_map, score), y, score, colour);
+        y += 0xc;
     }
 }
 

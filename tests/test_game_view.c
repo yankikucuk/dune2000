@@ -422,6 +422,9 @@ static void test_radar_area_carries_over(void)
     GameData *data = make_data();
     World *world = make_world(data);
     world->game_type = GAME_SKIRMISH;
+    static UibEntry texts[3] = {{"UI_Name", "Name", {0, 0}}, {"UI_Score", "Score", {0, 0}}, {"UI_Computer", "Computer", {0, 0}}};
+    data->text.entries = texts;
+    data->text.count = 3;
     Interface *interface = calloc(1, sizeof *interface);
     interface_init(interface, world, 0);
     static UiResource ui;
@@ -445,6 +448,7 @@ static void test_radar_area_carries_over(void)
     assets.ui = &ui;
     assets.font = &font;
     assets.palette = &game_palette;
+    assets.player_name = "Player";
     Framebuffer *buffer = calloc(1, sizeof *buffer);
     static HudRadarPicture picture;
     hud_forget_radar_picture(&picture);
@@ -489,6 +493,59 @@ static void test_radar_area_carries_over(void)
     memset(buffer->rgb, 0, sizeof buffer->rgb);
     hud_draw_radar(buffer, interface, world, data, &assets, &picture);    /* the same frame again: blue stays 30, not 29 */
     EXPECT(radar_pixel16(buffer, 5, 0) == 0x0400 && radar_pixel16(buffer, 5, 1) == 30);
+    free(buffer);
+    free(interface);
+    free(world);
+    free(data);
+}
+
+/* DrawScorePanel (0x40d460): the local side and computer sides still in
+   the game get a line, an eliminated computer side none (no space taken);
+   the headings are 0x00c8c8dc as a 16-bit word, the lines the side's
+   16-bit colour (word 8 of its house ramp). */
+static void test_score_panel_lines(void)
+{
+    GameData *data = make_data();
+    for (int colour = 0; colour < 8; colour++) data->house_colours[colour][8] = (uint16_t)(0x100 + colour);
+    static UibEntry texts[3] = {{"UI_Name", "N", {0, 0}}, {"UI_Score", "S", {0, 0}}, {"UI_Computer", "C", {0, 0}}};
+    data->text.entries = texts;
+    data->text.count = 3;
+    World *world = make_world(data);
+    world->opponents[1].active = true;
+    world->opponents[2].active = true;
+    world->opponents[3].active = true;
+    for (int s = 0; s < SIDE_COUNT; s++) world->campaign.elimination_order[s] = 0xff;    /* as the mission load leaves it */
+    world->campaign.elimination_order[2] = 0;
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    interface->map_toggle = true;
+    static UiResource ui;
+    static uint8_t plain[RADAR_SIZE * RADAR_SIZE];
+    static uint16_t palette[256];
+    ui.singles[UI_SINGLE_RADAR_FRAME_FIRST] = (ResourceImage){RADAR_SIZE, RADAR_SIZE, 0, 0, 8, plain, palette};
+    ui.singles[UI_SINGLE_RADAR_PLAIN] = (ResourceImage){RADAR_SIZE, RADAR_SIZE, 0, 0, 8, plain, palette};
+    static Font font;
+    static const uint8_t dot = 1;
+    font.glyphs[0] = (Glyph){1, 1, &dot};
+    static Palette game_palette;
+    HudAssets assets;
+    memset(&assets, 0, sizeof assets);
+    assets.ui = &ui;
+    assets.font = &font;
+    assets.palette = &game_palette;
+    assets.player_name = "P";
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    buffer->true_colour = true;
+    static HudRadarPicture picture;
+    hud_forget_radar_picture(&picture);
+    world->ticks = 0x20;
+    radar_frame(buffer, interface, world, data, &assets, &picture);
+    uint16_t heading = (uint16_t)(((0xc8 >> 3) << 10) | ((0xc8 >> 3) << 5) | (0xdc >> 3));
+    EXPECT(radar_pixel16(buffer, 0, 0) == heading && radar_pixel16(buffer, RADAR_SIZE - 1, 0) == heading);
+    EXPECT(radar_pixel16(buffer, 0, 20) == data->house_colours[world->sides[0].colour][8]);
+    EXPECT(radar_pixel16(buffer, 0, 32) == data->house_colours[world->sides[1].colour][8]);
+    EXPECT(radar_pixel16(buffer, 0, 44) == data->house_colours[world->sides[3].colour][8]);    /* side 2 left no gap */
+    EXPECT(radar_pixel16(buffer, 0, 56) == 0);
     free(buffer);
     free(interface);
     free(world);
@@ -572,6 +629,7 @@ int main(void)
     test_production_sweep();
     test_radar_fade_counter();
     test_radar_area_carries_over();
+    test_score_panel_lines();
     test_primary_and_viewing();
     test_move_markers();
     test_message_lines();

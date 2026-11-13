@@ -226,9 +226,10 @@ or a port-only behaviour; the owner decides whether it stays),
 - **open — exact 16-bit colours of shapes and text.** FillRect,
   DrawHLine / DrawVLine, DrawRectFrame, DrawBevelBox and DrawString take
   `0x00RRGGBB` and write `ColourToPixel16` words in 16-bit mode
-  (`0x415310` ..); the port's callers (tool tips, menus, score panel,
-  credits page) pass the nearest palette index, shown through the palette.
-  The 'FontCol' lines and the selection marks already use exact words.
+  (`0x415310` ..); the menus and the credits page (area 8) still pass the
+  nearest palette index, shown through the palette. The in-game
+  interface (tool tips, score panel, upgrade page 'Hold', 'FontCol'
+  lines, selection marks, radar) uses the exact words (`HudPen`).
 - **open — the placement click on row 0.** The footprint is drawn from
   map row 1 when the pointer is on row 0 (`0x40fe5e`); the click must
   place it there too (09 input-left-release-and-icons.md, `cy = 1`),
