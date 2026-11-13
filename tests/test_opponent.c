@@ -11,6 +11,7 @@
 #include "core/world.h"
 #include "test_support.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1001,6 +1002,62 @@ static void test_patrol_box_refusal(void)
     }
 }
 
+/* GetBestBuildingToBuild (0x407830) divides at x87 precision and an
+   unordered comparison counts as "below": a NaN BuildRatio makes its type
+   the choice over a lower ratio met before it. */
+static void test_building_choice_with_nan_ratio(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 9000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x03] = 1;                          /* practice: no NeedBuilding */
+    opponent->params[0x1d45] = 1;                        /* RebuildBuildings */
+    float half = 0.5f, nan_ratio = NAN;
+    memcpy(&opponent->params[0x16cc + TYPE_WINDTRAP * 4], &half, 4);      /* ratio 2 */
+    memcpy(&opponent->params[0x16cc + TYPE_WALL * 4], &nan_ratio, 4);    /* ratio NaN */
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    world_activate_opponent(world, 1);
+    for (int t = 0; t < 64 && !opponent->placement_pending; t++) {
+        world->ticks++;
+        opponent_tick(world, opponent);
+    }
+    EXPECT(opponent->placement_pending && opponent->pending_template == WALL);
+    free(world);
+    free(data);
+}
+
+/* GetBestUnit (0x402890) takes a unit whose priority is NaN (the x87
+   compare is unordered): an AttackUnit group idle for three visits gets
+   that unit as its target instead of going home. */
+static void test_best_unit_with_nan_priority(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    float nan_priority = NAN;
+    memcpy(&opponent->params[0x1bd8 + INFANTRY * 4], &nan_priority, 4);
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    uint16_t own = unit_spawn(world, 1, TANK, 30, 25, 30, 25, 0, 0);
+    uint16_t enemy = unit_spawn(world, 0, INFANTRY, 5, 5, 5, 5, 0, 0);
+    world_activate_opponent(world, 1);
+    OpponentGroup *group = &opponent->groups[6];
+    group->active = true;
+    group->purpose = PURPOSE_ATTACK_UNIT;
+    group->stage = STAGE_IDLE;
+    group->idle_passes = 2;
+    group->strength = group->initial_strength = 204;
+    group->target_side = 0;
+    Unit *unit = &side_object(&world->sides[1], own)->as.unit;
+    unit->group = 6;
+    unit->ticks_since_hit = 0xff;
+    unit->ticks_since_shot = 0xff;
+    world->ticks = 6 + 64;                               /* MonitorGroups visits group 6 */
+    opponent_tick(world, opponent);
+    EXPECT(group->purpose == PURPOSE_ATTACK_UNIT && group->target_index == enemy && group->stage == STAGE_MOVING);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -1027,5 +1084,7 @@ int main(void)
     test_override_sale_precision();
     test_protection_airlift_needs_a_slot();
     test_patrol_box_refusal();
+    test_building_choice_with_nan_ratio();
+    test_best_unit_with_nan_priority();
     return 0;
 }

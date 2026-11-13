@@ -726,8 +726,9 @@ static GameObject *best_building(World *world, const Opponent *opponent, int tar
 
 /* GetBestUnit (0x402890): over the units of `target_side`, a unit whose
    AttackUnitPriority (+0x1bd8 per template) exceeds the score held so far
-   becomes the choice with the score truncated distance x the record float
-   +0xf60 + its priority; the last such unit wins. NULL for none. */
+   (or is not ordered against it, a NaN) becomes the choice with the score
+   truncated distance x the record float +0xf60 + its priority; the last
+   such unit wins. NULL for none. */
 static GameObject *best_unit(World *world, const Opponent *opponent, int target_side, int x, int y)
 {
     Side *side = &world->sides[target_side];
@@ -736,7 +737,7 @@ static GameObject *best_unit(World *world, const Opponent *opponent, int target_
     for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Unit *unit = &side_object(side, i)->as.unit;
         float table = opponent_param_f32(opponent, P_ATTACK_UNIT_PRIORITY + unit->template_index * 4);
-        if (!(held < (double)table)) continue;
+        if (held >= (double)table) continue;    /* 0x4028d9 fcom: an unordered compare takes the unit */
         int32_t dx = (x & 0xff) - unit_cell_x(unit), dy = (y & 0xff) - unit_cell_y(unit);
         uint32_t distance = (uint32_t)(int64_t)sqrt((double)(dx * dx + dy * dy));
         held = (double)distance * (double)opponent_param_f32(opponent, P_UNIT_DISTANCE_WEIGHT) + (double)table;
@@ -2862,7 +2863,8 @@ static bool needs_building(const World *world, const Opponent *opponent, int typ
 }
 
 /* GetBestBuildingToBuild (0x407830): over the icon list, the type with the
-   lowest (owned + 1) / BuildRatio, below MaxBuildings, not concrete and -
+   lowest (owned + 1) / BuildRatio (a NaN ratio wins the comparison),
+   below MaxBuildings, not concrete and -
    outside practice games - with a dead initial building (NeedBuilding
    0x4083c0). Money only gates: credits above CashStash[BuildBuildings]
    (unsigned, 0x4078c9) or pressure; the price is not part of the test. */
@@ -2877,14 +2879,16 @@ static int best_building_to_build(World *world, Opponent *opponent)
     for (int type = 0; type < TYPE_COUNT; type++) {
         if (side->buildable_building[type] < 0) continue;
         int owned = side->buildings_of_type[type];
-        float score = (float)(owned + 1) / opponent_param_f32(opponent, P_BUILD_RATIO + type * 4);
+        /* 0x4078a6: fild / fdiv at x87 precision, compared before it is
+           stored as a float; an unordered compare counts as "below" */
+        double score = (double)(owned + 1) / (double)opponent_param_f32(opponent, P_BUILD_RATIO + type * 4);
         if (!(credits > stash) && !opponent->pressure) continue;
-        if (!(score < best_score)) continue;
+        if (!(score < (double)best_score) && !isnan(score)) continue;
         if ((uint32_t)owned >= (uint32_t)opponent_param_i32(opponent, P_MAX_BUILDINGS + type * 4)) continue;
         int version = building_house_version(world, side, type);
         if (version >= 0 && world->data->templates.buildings[version].kind == BUILDING_KIND_CONCRETE) continue;
         if (!practice && !needs_building(world, opponent, type)) continue;
-        best_score = score;
+        best_score = (float)score;
         best_type = type;
     }
     return best_type;
