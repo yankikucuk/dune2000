@@ -347,6 +347,51 @@ or a port-only behaviour; the owner decides whether it stays),
 
 ## Units and transport
 
+- **awaiting decision — fatal checks of the unit code are not reproduced
+  (they end the original).** UpdateUnit 0x47fe60 and its helpers stop the
+  program on 'Invalid unit state %d' (0x4838a5, state 20 and states
+  outside 2 .. 33), 'enemyIndex out of raneg (5)' (0x4838e5), 'Unit %d
+  Side %d is waiting with To and From blocks different' (0x4803d2),
+  'EnemyIndex out of range (1..3)' (0x4809f8, 0x480ad7, 0x480c1b),
+  'refineryIndex out of range (1)' (0x481fb6), 'Invalid unitType' (0x4820ca),
+  'Error with unit code. BlockFrom / BlockTo' (0x4821a6, 0x482270),
+  'Invalid type for thumper' (0x483730), 'Attacked by strange type'
+  (0x480011), 'oldSide illegal for deviated unit' (0x487d9d) and
+  'Cannot find correct construction yard' (0x483456, after reading one
+  template past the table). The port skips the step (or gives up) and
+  goes on (docs/coverage-v2/units.md).
+- **awaiting decision — dock frame count without an EX_HARV explosion
+  (original reads out of bounds).** State 14 compares the frame with
+  `g_6ceb10[g_6cec58] - 1` (0x481e2d) without testing 0xff; the port uses
+  a count of 1 then.
+- **awaiting decision — unit crate on a type no template carries
+  (original reads past the templates).** PickUpCrate's MyVersionOfUnit
+  may return 0xff and the original then reads template 0xff
+  (0x487118); the port draws again, which costs extra random draws.
+- **kept as original (original defect), awaiting decision — a bird marks
+  its first cell as a vehicle.** ModelAddUnit leaves only template classes
+  2, 8, 9, 10 and 5 off the cell flags (0x43d7b3), so a bird (class 15)
+  sets the vehicle bit and its side on the cell it is created on and,
+  flying away, never clears it (FlyUnit marks only bit 23). The port does
+  the same.
+- **open — alliance order messages.** Order 27 (0x43fae8) writes "%s Ally
+  %s", "%s BreakAlly %s" (player name and UI_Computer outside network
+  games) into the message line; the port changes the hostility, plays
+  S_CHATMSG and shows "UnableToAlly", but not the composed lines.
+- **deferred — order 0x32 (a computer side takes over, LetAITakeOver
+  0x4578e0) has no order type in the port; network only.**
+- **open — side +0x25418 (buildings killed per building type and victim
+  side).** Written by the enter-building state (0x4824dc, 0x482620) and
+  DamageTiles (0x4858e4), read by nothing else; the port does not keep it.
+- **open — crate limit when crates are off.** The original sets
+  `gMaxCrates_540ba8` to 0 unless the crate option is on (0x4305b8,
+  0x4325ee); the port keeps NumberOfCrates in `crate_limit` and a
+  separate `crates_enabled`, so the outcome test that reads the limit
+  (campaign.c, 0x43b9bf) sees a non-zero value in campaign games.
+- **awaiting decision — home view without buildings or units.**
+  GetSideViewOrigin (0x456072) keeps the current view then; the core does
+  not know the view and answers (0, 0) for the ornithopter entry point.
+
 - **awaiting decision — stray frame under an empty carryall (original
   defect, not reproduced).** After a delivery
   the original keeps flag `0x20000000` and reads `units[0] = 0xfe`, which
