@@ -212,7 +212,8 @@ static void put_explosion(Region *r, uint32_t at, const Explosion *e)
 }
 
 /* One slot: the kind tag and links always, the body only when in use (the
-   original's release clears +0x00..+0x7b, so a free body is all zero). */
+   original's release clears +0x00..+0x7b, so a free body is all zero). A
+   free slot's links are written by put_free_links. */
 static void put_slot(Region *r, uint32_t at, const GameObject *object)
 {
     put(r, at + 0x90, 4, (uint32_t)object->kind);
@@ -243,10 +244,29 @@ static void put_production(Region *r, uint32_t at, const ProductionRecord *recor
     if (last_byte_offset != 0) put(r, at + last_byte_offset, 1, last_byte);
 }
 
+/* The free slots as the original chains them (release 0x454cd0, take
+   0x454c60): a stack of doubly linked slots, +0x80 the slot below, +0x7c
+   the slot above (none for the top), side +0x0 the bottom and +0x4 the
+   top. The port's free_stack holds the same order, bottom first; written
+   so that a release order that differs shows when it happens, not only
+   when a later allocation takes a different slot. (An emptied stack would
+   leave the original's bottom pointer stale; the port does not write the
+   bottom then.) */
+static void put_free_links(Region *r, uint32_t at, const Side *side)
+{
+    for (int position = 0; position < side->free_count; position++) {
+        uint32_t slot_at = at + SLOT_BASE + side->free_stack[position] * SLOT_SIZE;
+        put(r, slot_at + 0x7c, 4, position + 1 < side->free_count ? side->free_stack[position + 1] : NO_INDEX);
+        put(r, slot_at + 0x80, 4, position > 0 ? side->free_stack[position - 1] : NO_INDEX);
+    }
+    if (side->free_count > 0) put(r, at + 0x00, 4, side->free_stack[0]);
+}
+
 static void put_side(Region *r, uint32_t at, const Side *side)
 {
     /* list anchors as slot indexes: free list top (+0x4), then the four kinds */
     put(r, at + 0x04, 4, side->free_count > 0 ? side->free_stack[side->free_count - 1] : NO_INDEX);
+    put_free_links(r, at, side);
     static const ObjectKind kinds[4] = {OBJECT_UNIT, OBJECT_BUILDING, OBJECT_BULLET, OBJECT_EXPLOSION};
     for (int k = 0; k < 4; k++) {
         put(r, at + 0x08 + 8u * (uint32_t)k, 4, index_or_none(side->lists[kinds[k]].head));
