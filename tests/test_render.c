@@ -182,6 +182,15 @@ static void test_sixteen_bit(void)
     buffer->rgb[1] = 0x1234;
     image_blit_keyed(buffer, &SCREEN, 0, 0, &keyed, NULL, shade);
     EXPECT(buffer->rgb[0] == 0x00ef && buffer->rgb[1] == 0x1234);
+
+    /* BlitTImageShade: gSatSub[c][s] = max(c - s, 0); a negative byte reads
+       the row before at column 32 + s */
+    uint8_t levels[2] = {3, 0xff};
+    ResourceImage shade_mask = image8(levels, 2, 1, NULL);
+    buffer->rgb[0] = rgb555(20, 2, 31);
+    buffer->rgb[1] = rgb555(20, 2, 31);
+    image_blit_shade(buffer, &SCREEN, 0, 0, &shade_mask, shade);
+    EXPECT(buffer->rgb[0] == rgb555(17, 0, 28) && buffer->rgb[1] == rgb555(0, 0, 0));
     free(shade);
     free(buffer);
 }

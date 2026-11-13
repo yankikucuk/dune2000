@@ -22,7 +22,7 @@ bool font_parse(const uint8_t *bytes, size_t size, Font *out)
     out->space_advance = copy[1];
     out->first_character = copy[2];
     out->spacing = copy[3];
-    out->line_height = read_i32(copy + 4);
+    out->line_height = copy[4];      /* the height byte; bytes 5..7 are padding (FontHeight 0x4162c0) */
     size_t cursor = FONT_RECORD_SIZE;
     for (int g = 0; g < FONT_GLYPH_COUNT; g++) {
         if (cursor + 8 > size) {

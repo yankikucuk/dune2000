@@ -370,6 +370,17 @@ void image_blit_cloak(Framebuffer *buffer, const ClipRect *clip, int x, int y, c
     }
 }
 
+/* gSatSub_788c50[channel * 32 + level] (filled at 0x44f37c: row - column,
+   at least 0) with the sign-extended mask byte: the shipped levels 0..31
+   give max(channel - level, 0); a level outside reads another row, and a
+   read before or past the 32 x 32 table gives 0 here. */
+static int saturating_sub(int channel, int level)
+{
+    int index = channel * 32 + level;
+    if (index < 0 || index >= 32 * 32) return 0;
+    return at_least_zero(index / 32 - index % 32);
+}
+
 void image_blit_shade(Framebuffer *buffer, const ClipRect *clip, int x, int y, const ResourceImage *mask,
                       const ShadeTables *shade)
 {
@@ -381,12 +392,9 @@ void image_blit_shade(Framebuffer *buffer, const ClipRect *clip, int x, int y, c
         for (int column = 0; column < span.width; column++, source++, target++) {
             uint8_t s = mask->pixels[source];
             if (buffer->true_colour && mask->depth == 8) {
-                /* gSatSub[c * 32 + (int8_t)s] = max(c - s, 0) for the shipped
-                   levels 0..31; a level outside reads another row of the table */
-                int level = (int8_t)s;
                 uint16_t c = buffer->rgb[target];
-                buffer->rgb[target] = pack(at_least_zero(red_of(c) - level), at_least_zero(green_of(c) - level),
-                                           at_least_zero(blue_of(c) - level));
+                buffer->rgb[target] = pack(saturating_sub(red_of(c), (int8_t)s), saturating_sub(green_of(c), (int8_t)s),
+                                           saturating_sub(blue_of(c), (int8_t)s));
             } else if (!buffer->true_colour) {
                 buffer->pixels[target] = shade->block[SHADE_BLOCK_DARKEN + s * 256 + buffer->pixels[target]];
             }
