@@ -107,9 +107,9 @@ typedef struct Opponent {
     int failed_attempts;                /* +0x1d4c */
     uint8_t concrete_mask;              /* +0x1d50 */
     InitialBuilding initial[OPPONENT_INITIAL_BUILDINGS];
-    int initial_count;
+    int initial_count;                  /* +0xf0c */
     float starport_factor;              /* +0xf68 */
-    int repair_pad_type;               /* +0x1d46 */
+    uint8_t repair_pad_group;           /* +0x1d46: building type (group) of the side's repair pad, NO_GROUP none */
     int box_x1, box_y1, box_x2, box_y2; /* +0xf2c.. the pending building's box, kept free of own units */
 } Opponent;
 

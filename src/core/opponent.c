@@ -46,8 +46,15 @@ enum {
     P_UNIT_BUILD_RATE = 0x1d2c, P_PROTECT_TICKS = 0x1d34, P_DEFEND_TICKS = 0x1d38, P_BASE_GROUP = 0x1d3c,
     P_GUARD_GROUP = 0x1d3d, P_SAVED_SELECTION = 0x1d40, P_AIRLIFT_AND_ATTACK = 0x1d44, P_REBUILD_BUILDINGS = 0x1d45,
     P_PLACEMENT_PENDING = 0x1d49, P_DEFEND_AREA_COUNT = 0x1d51, P_BASE_AREA = 0x1d52, P_DEFEND_AREAS = 0x1d54,
-    P_UNUSED_DELAY = 0xf1c
+    P_UNUSED_DELAY = 0xf1c, P_UNUSED_DELAY_2 = 0xf20, P_UNUSED_DELAY_RESULT = 0xf24, P_UNUSED_STRENGTH = 0xf3c,
+    P_UNUSED_WORD = 0x1d22, P_BUILD_BOX = 0xf2c, P_REPAIR_PAD_GROUP = 0x1d46, P_PENDING_X = 0x1d47,
+    P_PENDING_Y = 0x1d48, P_PENDING_TEMPLATE = 0x1d4a, P_FAILED_ATTEMPTS = 0x1d4c, P_CONCRETE_MASK = 0x1d50,
+    P_GROUP_RECORDS = 0x2c, P_INITIAL_RECORDS = 0x5ac, P_INITIAL_COUNT = 0xf0c
 };
+
+/* The 0x2c-byte group records from +0x2c and the 16-byte initial
+   building records from +0x5ac (spec 07-opponent/record.md). */
+enum { GROUP_RECORD = 0x2c, INITIAL_RECORD = 0x10 };
 
 /* A defend area record (+0x1d54 + area * 20): x1, x2, y1, y2 bytes, the
    required strength (+8), the check period (+0xc) and a third value
@@ -110,6 +117,49 @@ static int32_t ftol32(double value)
     return (int32_t)(uint32_t)(uint64_t)(int64_t)value;
 }
 
+/* The 32 group records of the record (+0x2c, 0x2c bytes each); every
+   shipped mission has them all zero, but the original runs on whatever
+   the record holds (ActivateAI 0x401eda resets only some fields). */
+static void load_group_records(Opponent *opponent)
+{
+    for (int g = 0; g < OPPONENT_GROUPS; g++) {
+        int base = P_GROUP_RECORDS + g * GROUP_RECORD;
+        OpponentGroup *record = &opponent->groups[g];
+        record->target_side = opponent_param_u8(opponent, base);
+        record->target_index = (uint16_t)(opponent->params[base + 2] | (opponent->params[base + 3] << 8));
+        record->budget = opponent_param_i32(opponent, base + 0x08);
+        record->strength = opponent_param_i32(opponent, base + 0x0c);
+        record->initial_strength = opponent_param_i32(opponent, base + 0x10);
+        record->idle_passes = opponent_param_i32(opponent, base + 0x14);
+        record->passes = opponent_param_i32(opponent, base + 0x18);
+        record->purpose = opponent_param_u8(opponent, base + 0x1c);
+        record->stage = opponent_param_u8(opponent, base + 0x1d);
+        record->flags = (uint32_t)opponent_param_i32(opponent, base + 0x20);
+        record->point_x = opponent_param_u8(opponent, base + 0x24);
+        record->point_y = opponent_param_u8(opponent, base + 0x25);
+        record->active = opponent_param_u8(opponent, base + 0x26) != 0;
+        record->delivery_action = opponent_param_u8(opponent, base + 0x27);
+        record->defend_area = opponent_param_u8(opponent, base + 0x28);
+    }
+}
+
+/* The initial building list (+0x5ac, 16-byte records, count +0xf0c). */
+static void load_initial_records(Opponent *opponent)
+{
+    int count = opponent_param_u8(opponent, P_INITIAL_COUNT);
+    opponent->initial_count = count < OPPONENT_INITIAL_BUILDINGS ? count : OPPONENT_INITIAL_BUILDINGS;
+    for (int i = 0; i < OPPONENT_INITIAL_BUILDINGS; i++) {
+        int base = P_INITIAL_RECORDS + i * INITIAL_RECORD;
+        InitialBuilding *record = &opponent->initial[i];
+        record->x = opponent_param_u8(opponent, base);
+        record->y = opponent_param_u8(opponent, base + 1);
+        record->index = (uint16_t)(opponent->params[base + 2] | (opponent->params[base + 3] << 8));
+        record->rebuild_delay = opponent_param_i32(opponent, base + 8);
+        record->template_index = opponent_param_u8(opponent, base + 0xc);
+        record->alive = opponent_param_u8(opponent, base + 0xd) != 0;
+    }
+}
+
 /* The named working fields take their values from the record, as the
    original reads them from it (spec 9.5): after Init's defaults and again
    after the mission record has replaced the whole record. */
@@ -138,6 +188,18 @@ static void load_working_fields(Opponent *opponent)
     opponent->guard_group = opponent_param_u8(opponent, P_GUARD_GROUP);
     opponent->saved_selection = (uint16_t)opponent_param_i32(opponent, P_SAVED_SELECTION);
     opponent->placement_pending = opponent_param_u8(opponent, P_PLACEMENT_PENDING) != 0;
+    opponent->box_x1 = opponent_param_i32(opponent, P_BUILD_BOX);
+    opponent->box_y1 = opponent_param_i32(opponent, P_BUILD_BOX + 4);
+    opponent->box_x2 = opponent_param_i32(opponent, P_BUILD_BOX + 8);
+    opponent->box_y2 = opponent_param_i32(opponent, P_BUILD_BOX + 12);
+    opponent->repair_pad_group = opponent_param_u8(opponent, P_REPAIR_PAD_GROUP);
+    opponent->pending_x = opponent_param_u8(opponent, P_PENDING_X);
+    opponent->pending_y = opponent_param_u8(opponent, P_PENDING_Y);
+    opponent->pending_template = opponent_param_u8(opponent, P_PENDING_TEMPLATE);
+    opponent->failed_attempts = opponent_param_i32(opponent, P_FAILED_ATTEMPTS);
+    opponent->concrete_mask = opponent_param_u8(opponent, P_CONCRETE_MASK);
+    load_group_records(opponent);
+    load_initial_records(opponent);
 }
 
 /* Init (0x401a30): the record is cleared (0x401a52) and given its
@@ -175,6 +237,8 @@ void opponent_init(Opponent *opponent, uint8_t side)
     put_i32(opponent, P_PROTECT_TICKS, 4);
     put_i32(opponent, P_DEFEND_TICKS, 25);
     put_i32(opponent, P_BASE_DEFENCE_RADIUS, 64);
+    put_f32(opponent, P_UNIT_DISTANCE_WEIGHT, 1.0f);       /* 0x4bb370 */
+    put_f32(opponent, P_BUILDING_DISTANCE_WEIGHT, 1.0f);   /* 0x4bb374 */
     opponent->params[P_ATTACK_BUILDING_STRENGTH] = 15;
     opponent->params[P_PROTECT_STRENGTH] = 15;
     opponent->params[P_DEFEND_STRENGTH] = 15;
@@ -209,10 +273,13 @@ void opponent_init(Opponent *opponent, uint8_t side)
     put_i32(opponent, P_REMEMBERED_Y, -1);
     opponent->params[P_DEFEND_GROUP] = NO_GROUP;
     opponent->params[P_GUARD_GROUP] = NO_GROUP;
+    /* fields that only the dead parser or nothing reads (0x401b5c..0x401d16) */
+    put_i32(opponent, P_UNUSED_DELAY, 6000);
+    put_i32(opponent, P_UNUSED_DELAY_2, 5000);
+    opponent->params[P_UNUSED_STRENGTH] = 15;
+    opponent->params[P_UNUSED_WORD] = 0xff;
+    opponent->params[P_UNUSED_WORD + 1] = 0xff;
     load_working_fields(opponent);
-    opponent->base_group = NO_GROUP;
-    opponent->pending_template = -1;
-    opponent->repair_pad_type = -1;
 }
 
 /* The mission's record replaces the whole record, working fields included. */
@@ -603,13 +670,15 @@ static int32_t spread_around(World *world, int32_t value, int spread)
     return ftol32(spread_factor(world, spread) * (double)value);
 }
 
-/* (100 + k) x 0.01 x value, truncated: the delays of ActivateAI (0x401dfe,
-   0x401e58), where the factor is loaded as a signed 32-bit integer. */
-static int32_t spread_activation(World *world, int32_t value, int spread)
+/* (100 + k) x 0.01 x value, truncated by 0x4acdb0 to its low 32 bits: the
+   delays of ActivateAI (0x401dfe, 0x401e58), where the factor is loaded as
+   a signed 32-bit integer. `value` is the delay as the original loads it:
+   FirstAttackBuildingDelay signed (fimul), +0xf1c unsigned (fild qword). */
+static int32_t spread_activation(World *world, double value, int spread)
 {
-    if (spread == 0) return value;
+    if (spread == 0) return ftol32(value);
     double factor = (double)(100 + spread_offset(world, spread)) * ONE_PERCENT;
-    return (int32_t)(factor * (double)value);
+    return ftol32(factor * value);
 }
 
 /* ---- targets ---- */
@@ -2054,6 +2123,22 @@ static void add_base_area(World *world, Opponent *opponent)
     opponent->params[P_DEFEND_AREA_COUNT] = (uint8_t)(area + 1);
 }
 
+/* FindBuildingGroupOfClass (0x4a2c70) as ActivateAI calls it (class 6,
+   the repair pad): the building type (template +0x88) of the first of
+   the 100 templates of that class whose house mask has bit `side` - the
+   side index, not its house, as in the original - else NO_GROUP. */
+static uint8_t repair_pad_group(const World *world, int side)
+{
+    const Templates *templates = &world->data->templates;
+    for (int t = 0; t < 100 && t < templates->building_count; t++) {
+        const BuildingTemplate *template = &templates->buildings[t];
+        if (template->kind == BUILDING_KIND_REPAIR_PAD && (template->house_mask & (uint8_t)(1u << side)) != 0) {
+            return template->type_id;
+        }
+    }
+    return NO_GROUP;
+}
+
 /* ActivateAI (0x401d30), in the original's order: the starport price
    factor, the repair pad type, the first attack delay and the unused
    +0xf24 delay (each a random draw), the hard-difficulty build rate, the
@@ -2066,19 +2151,22 @@ void opponent_activate(World *world, Opponent *opponent)
     Side *side = own_side(world, opponent);
     opponent->active = true;
     opponent->starport_factor = (float)((double)(60 + rng_next(&world->rng) % 30) * ONE_PERCENT);
-    for (int i = 0; i < world->data->templates.building_count; i++) {
-        if (world->data->templates.buildings[i].kind == BUILDING_KIND_REPAIR_PAD) opponent->repair_pad_type = world->data->templates.buildings[i].type_id;
-    }
+    opponent->repair_pad_group = repair_pad_group(world, opponent->side);
     int timing_random = opponent_param_u8(opponent, P_TIMING_RANDOM);
-    opponent->attack_timer = spread_activation(world, opponent_param_i32(opponent, P_FIRST_ATTACK_DELAY), timing_random);
-    (void)spread_activation(world, opponent_param_i32(opponent, P_UNUSED_DELAY), timing_random);   /* +0xf24, never read */
-    if (world->difficulty == 2) put_i32(opponent, P_UNIT_BUILD_RATE, opponent_param_i32(opponent, P_UNIT_BUILD_RATE) * 3 / 4);
+    opponent->attack_timer = spread_activation(world, (double)opponent_param_i32(opponent, P_FIRST_ATTACK_DELAY), timing_random);
+    /* +0xf24 (0x401e44), stored and never read */
+    put_i32(opponent, P_UNUSED_DELAY_RESULT,
+            spread_activation(world, (double)(uint32_t)opponent_param_i32(opponent, P_UNUSED_DELAY), timing_random));
+    if (world->difficulty == 2) {
+        /* 0x401e99: x 0.75 (0x4bb380) of the rate read unsigned, truncated */
+        put_i32(opponent, P_UNIT_BUILD_RATE, ftol32((double)(uint32_t)opponent_param_i32(opponent, P_UNIT_BUILD_RATE) * 0.75));
+    }
     gather_initial_buildings(world, opponent);
     clear_groups(opponent);
     int guard = free_group(opponent);
     opponent->guard_group = (uint8_t)guard;
     opponent->groups[guard].purpose = PURPOSE_GUARDING;
-    if (world->game_type == GAME_CAMPAIGN) group_new_units(world, opponent, guard, true);
+    if (world->game_type != GAME_SKIRMISH) group_new_units(world, opponent, guard, true);   /* 0x401f2d; no network play */
     do_unit_facings(world, opponent);
     opponent->groups[guard].strength = group_strength_for(world, opponent, guard, PURPOSE_BASE);
     opponent->groups[guard].initial_strength = opponent->groups[guard].strength;
@@ -3727,8 +3815,8 @@ void opponent_tick(World *world, Opponent *opponent)
     monitor_harvesters(world, opponent);
     do_build_units(world, opponent);
     do_overrides(world, opponent);
-    if (opponent_param_u8(opponent, P_REPAIR_UNITS) && opponent->repair_pad_type >= 0
-        && side->buildings_of_type[opponent->repair_pad_type] != 0) {
+    if (opponent_param_u8(opponent, P_REPAIR_UNITS) && opponent->repair_pad_group != NO_GROUP
+        && side->buildings_of_type[opponent->repair_pad_group] != 0) {
         do_repair_units(world, opponent);
     }
     do_attack_buildings(world, opponent);

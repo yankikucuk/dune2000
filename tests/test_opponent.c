@@ -794,6 +794,76 @@ static void test_base_centre_without_buildings(void)
     free(data);
 }
 
+/* InitAI (0x401a30) writes the fields nothing reads as well (+0xf1c 6000,
+   +0xf20 5000, +0xf3c 15, +0x1d22 0xffff) and both distance factors 1.0;
+   ActivateAI stores the spread +0xf1c delay at +0xf24 (0x401e44) and takes
+   the repair pad's type from the first repair pad template whose house
+   mask has the bit of the side index (0x4a2c70). */
+static void test_record_defaults_and_repair_pad_group(void)
+{
+    Opponent fresh;
+    opponent_init(&fresh, 2);
+    EXPECT(opponent_param_i32(&fresh, 0xf1c) == 6000 && opponent_param_i32(&fresh, 0xf20) == 5000);
+    EXPECT(opponent_param_u8(&fresh, 0xf3c) == 15 && fresh.params[0x1d22] == 0xff && fresh.params[0x1d23] == 0xff);
+    EXPECT(opponent_param_f32(&fresh, 0xf60) == 1.0f && opponent_param_f32(&fresh, 0xf64) == 1.0f);
+    EXPECT(fresh.base_group == 0 && fresh.repair_pad_group == 0);
+
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->building_count = 8;
+    define_building(t, 6, BUILDING_KIND_REPAIR_PAD, 20, 700, 30, 0x0033, TYPE_YARD);
+    t->buildings[6].house_mask = 0x01;           /* side 0 only: not side 1 */
+    define_building(t, 7, BUILDING_KIND_REPAIR_PAD, 21, 700, 30, 0x0033, TYPE_YARD);
+    t->buildings[7].house_mask = 0x02;
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0xf6e] = 0;                 /* no spread: +0xf24 is +0xf1c */
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    world_activate_opponent(world, 1);
+    EXPECT(opponent->repair_pad_group == 21);
+    EXPECT(opponent_param_i32(opponent, 0xf24) == 6000);
+    free(world);
+    free(data);
+
+    data = make_data();
+    t = &data->templates;
+    t->building_count = 7;
+    define_building(t, 6, BUILDING_KIND_REPAIR_PAD, 20, 700, 30, 0x0033, TYPE_YARD);
+    t->buildings[6].house_mask = 0x01;
+    world = make_world(data, 5000);
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    world_activate_opponent(world, 1);
+    EXPECT(world->opponents[1].repair_pad_group == NO_GROUP);
+    free(world);
+    free(data);
+}
+
+/* The mission record carries the groups (+0x2c) and the initial building
+   list (+0x5ac, count +0xf0c) as well; the copy of the skirmish set-up
+   brings them along like every other working field. */
+static void test_record_groups_travel(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *source = &world->opponents[0];
+    source->params[0x2c + 3 * 0x2c + 0x1c] = PURPOSE_DEFEND_AREA;
+    source->params[0x2c + 3 * 0x2c + 0x26] = 1;
+    source->params[0x2c + 3 * 0x2c + 0x28] = 2;
+    put_param_i32(source, 0x2c + 3 * 0x2c + 0x0c, 777);
+    source->params[0xf0c] = 1;
+    source->params[0x5ac + 0x0c] = WINDTRAP;
+    source->params[0x5ac + 0x0d] = 1;
+    source->params[0x1d50] = 6;
+    opponent_copy_record(&world->opponents[2], source);
+    const Opponent *copy = &world->opponents[2];
+    EXPECT(copy->groups[3].purpose == PURPOSE_DEFEND_AREA && copy->groups[3].active && copy->groups[3].defend_area == 2);
+    EXPECT(copy->groups[3].strength == 777);
+    EXPECT(copy->initial_count == 1 && copy->initial[0].template_index == WINDTRAP && copy->initial[0].alive);
+    EXPECT(copy->concrete_mask == 6);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -814,5 +884,7 @@ int main(void)
     test_special_weapons_berserk_gate();
     test_opponent_record_copy();
     test_base_centre_without_buildings();
+    test_record_defaults_and_repair_pad_group();
+    test_record_groups_travel();
     return 0;
 }
