@@ -125,12 +125,16 @@ static void take_key(InputState *input, const SDL_KeyboardEvent *key_event, bool
     if (key == KEY_NONE) return;
     input->held[key] = down;
     if (down) input->pressed[key] = true;
+    if (down && key_event->repeat) input->repeated[key] = true;    /* a WM_KEYDOWN auto-repeat */
 }
 
 static void take_button(Platform *platform, InputState *input, const SDL_MouseButtonEvent *button, bool down)
 {
+    /* every second click of a run is a double click, as Windows counts them */
+    bool second_click = down && button->clicks >= 2 && button->clicks % 2 == 0;
     if (button->button == SDL_BUTTON_LEFT) {
         input->left_held = down;
+        if (second_click) input->left_double_clicked = true;
         if (down) {
             input->left_pressed = true;
             screen_point(platform, button->x, button->y, &input->left_press_x, &input->left_press_y);
@@ -140,6 +144,7 @@ static void take_button(Platform *platform, InputState *input, const SDL_MouseBu
         }
     } else if (button->button == SDL_BUTTON_RIGHT) {
         input->right_held = down;
+        if (second_click) input->right_double_clicked = true;
         if (down) input->right_pressed = true; else input->right_released = true;
     }
 }
@@ -149,9 +154,11 @@ void platform_poll(Platform *platform, InputState *input)
     SDL_Event event;
     /* the game takes every latch it reads in the frame it is set, so the
        latches start each frame empty */
-    for (int i = 0; i < KEY_COUNT; i++) input->pressed[i] = false;
+    for (int i = 0; i < KEY_COUNT; i++) input->pressed[i] = input->repeated[i] = false;
+    input->left_double_clicked = input->right_double_clicked = false;
     input->left_pressed = input->left_released = false;
     input->right_pressed = input->right_released = false;
+    input->left_double_clicked = input->right_double_clicked = false;
     input->text[0] = 0;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) {
@@ -191,8 +198,10 @@ void platform_clear_input(InputState *input)
 {
     for (int i = 0; i < KEY_COUNT; i++) {
         input->pressed[i] = false;
+        input->repeated[i] = false;
         input->held[i] = false;
     }
+    input->left_double_clicked = input->right_double_clicked = false;
     input->right_held = input->right_pressed = input->right_released = false;
     input->left_held = input->left_pressed = input->left_released = false;
     input->key_left = input->key_right = input->key_up = input->key_down = input->key_escape = false;

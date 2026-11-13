@@ -31,12 +31,18 @@ typedef struct InputState {
     bool key_escape;
     bool ctrl, shift, alt;                        /* held; on macOS Command counts as Ctrl */
     bool pressed[KEY_COUNT];                      /* went down (or repeated) this frame */
+    bool repeated[KEY_COUNT];                     /* the keyboard's auto-repeat sent it again this frame (WM_KEYDOWN repeats) */
     bool held[KEY_COUNT];                         /* down: set by a key-down event, cleared by its key-up (0x49fa9e, 0x49fb65) */
     int mouse_x, mouse_y;                         /* in 640 x 400 screen pixels, clamped to 639 x 399 (0x49fc56) */
     bool left_held, left_pressed, left_released;
     bool right_held, right_pressed, right_released;
     int left_press_x, left_press_y;               /* where the left button went down (gLeftPressX_794128 / Y) */
     int left_release_x, left_release_y;           /* where it came up (gLeftReleaseX_794018 / Y) */
+    /* the press was the second of a double click: the window class has
+       CS_DBLCLKS (0x4a0373), so Windows sends WM_LBUTTONDBLCLK /
+       WM_RBUTTONDBLCLK for it instead of a button-down message; the
+       pressed flags above are set as well */
+    bool left_double_clicked, right_double_clicked;
     char text[32];                                /* printable characters typed this frame (menus) */
 } InputState;
 
