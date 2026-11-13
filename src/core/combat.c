@@ -247,11 +247,17 @@ GameObject *combat_unit_on_tile(World *world, int px, int py, bool skip_hidden, 
     if (x > 127) x = 127;
     if (y > 127) y = 127;
     *out_side = NO_SIDE;
+    /* the original's 128 x 128 cell array is zero outside the map, which
+       takes the "none" exit below */
     if (!map_contains(&world->map, (int)x, (int)y)) return NULL;
     uint32_t flags = map_cell(&world->map, (int)x, (int)y)->flags;
     int side_index = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
     if (!(flags & 0x3f8u)) return NULL;
     Side *owner = &world->sides[side_index];
+    /* 0x4a1ec5: the cell's side is written before the search; the "none"
+       exits (0x4a2091) and a vehicle search without a match put 0xff
+       back, the other misses keep it */
+    *out_side = side_index;
     const uint32_t gone = UNIT_CONSUMED | UNIT_CARRIED | UNIT_AIR;
     if (flags & CELL_VEHICLE_OR_BUILDING) {
         for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
@@ -259,13 +265,16 @@ GameObject *combat_unit_on_tile(World *world, int px, int py, bool skip_hidden, 
             const Unit *unit = &object->as.unit;
             if (!stands_on(unit, (int)x, (int)y) || !is_vehicle_cell_occupant(unit_template(world, unit))
                 || (unit->flags & gone)) continue;
-            if (skip_hidden && (unit->flags & UNIT_HIDDEN)) return NULL;
-            *out_side = side_index;
+            if (skip_hidden && (unit->flags & UNIT_HIDDEN)) return NULL;    /* 0x4a1f82: the side stays */
             return object;
         }
+        *out_side = NO_SIDE;
         return NULL;
     }
-    if (!(flags & INFANTRY_SLOT_MASK)) return NULL;
+    if (!(flags & INFANTRY_SLOT_MASK)) {
+        *out_side = NO_SIDE;
+        return NULL;
+    }
     /* infantry cells answer the soldier nearest to the probe point by
        Manhattan pixel distance, the first one on a tie (0x4a1fa8) */
     GameObject *nearest = NULL;
@@ -280,8 +289,7 @@ GameObject *combat_unit_on_tile(World *world, int px, int py, bool skip_hidden, 
         best = distance;
         nearest = object;
     }
-    if (nearest != NULL) *out_side = side_index;
-    return nearest;
+    return nearest;    /* 0x4a2072: no match keeps the cell's side */
 }
 
 /* The square spiral of the target searches (direction tables 0x4e710c,

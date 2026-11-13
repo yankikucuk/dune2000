@@ -102,7 +102,6 @@ row below.
 
 ## What remains
 
-Nothing in this area's scope. Outside it, the blocker tests of the move
-states 8 / 9 in `unit.c` still use `movement_unit_on_tile` instead of
-UnitAtPoint (area 3, recorded in KNOWN-DIFFERENCES under "harvester
-details").
+Nothing. The blocker tests of the move states 8 / 9 in `unit.c` use
+UnitAtPoint (`combat_unit_on_tile`); the port's own
+`movement_unit_on_tile` is removed (2026-11-13).

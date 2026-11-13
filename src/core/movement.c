@@ -89,21 +89,6 @@ bool movement_free_cell_spiral(const World *world, int *x, int *y, int radius)
     return false;
 }
 
-/* UnitOnTile (0x4a1e70): the unit of `side` standing on or reserving (x, y). */
-GameObject *movement_unit_on_tile(World *world, int side, int x, int y)
-{
-    Side *owner = &world->sides[side];
-    for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
-        GameObject *object = side_object(owner, i);
-        const Unit *unit = &object->as.unit;
-        if ((unit->tile_x == x && unit->tile_y == y)
-            || ((unit->flags & UNIT_BLOCK_TO_MARKED) && unit->next_tile_x == x && unit->next_tile_y == y)) {
-            return object;
-        }
-    }
-    return NULL;
-}
-
 /* 0x4863c0: the unit is about to leave its cell: a step is under way
    (+0x4f), a route is stored (+0x74) or it travels (state 7). */
 static bool unit_is_on_its_way(const Unit *unit)

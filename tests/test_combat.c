@@ -785,8 +785,31 @@ static void test_death_hand_start_state(void)
     free(data);
 }
 
+/* UnitAtPoint 0x4a1e70: the side output. A cell without occupant bits
+   and a vehicle cell without a match answer 0xff (0x4a2091); a skipped
+   cloaked vehicle (0x4a1f82) and an infantry cell without a match
+   (0x4a2072) keep the cell's side. */
+static void test_unit_at_point_side(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    int side = 0;
+    EXPECT(combat_unit_on_tile(world, 2 * 32, 2 * 32, false, &side) == NULL && side == NO_SIDE);
+    map_cell(&world->map, 2, 2)->flags |= CELL_VEHICLE_OR_BUILDING | 3u;
+    EXPECT(combat_unit_on_tile(world, 2 * 32, 2 * 32, false, &side) == NULL && side == NO_SIDE);
+    map_cell(&world->map, 2, 2)->flags = 0x20u | 3u;    /* an infantry slot of side 3, nobody there */
+    EXPECT(combat_unit_on_tile(world, 2 * 32, 2 * 32, false, &side) == NULL && side == 3);
+    uint16_t tank = unit_spawn(world, 4, TANK, 6, 6, 6, 6, 0, 0);
+    EXPECT(combat_unit_on_tile(world, 6 * 32, 6 * 32, true, &side) == side_object(&world->sides[4], tank) && side == 4);
+    side_object(&world->sides[4], tank)->as.unit.flags |= UNIT_HIDDEN;
+    EXPECT(combat_unit_on_tile(world, 6 * 32, 6 * 32, true, &side) == NULL && side == 4);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_unit_at_point_side();
     test_death_hand_start_state();
     test_weapon_choice_and_range();
     test_fire_and_damage();

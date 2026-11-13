@@ -59,7 +59,10 @@ bool combat_find_enemy_building(struct World *world, int side, int x, int y, int
    ornithopter, Death Hand or sandworm and not used up, carried or
    airborne; a cloaked one makes the answer NULL when skip_hidden is set.
    On an infantry cell the soldier nearest to the probe point (Manhattan
-   pixel distance). *out_side receives the cell's side or NO_SIDE. */
+   pixel distance). *out_side receives the cell's side, also when a
+   cloaked vehicle is skipped or no soldier of an infantry cell matches;
+   NO_SIDE for a cell without occupant bits and for a vehicle cell
+   without a matching unit (0x4a1f82, 0x4a2072, 0x4a2091). */
 GameObject *combat_unit_on_tile(struct World *world, int px, int py, bool skip_hidden, int *out_side);
 
 /* NearestFootprintCell (0x47f670): the solid cell of a building nearest

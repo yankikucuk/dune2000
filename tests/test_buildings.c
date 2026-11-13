@@ -709,6 +709,18 @@ static void test_take_over_units(void)
     EXPECT((map_cell(&world->map, 3, 3)->flags & CELL_OCCUPANT_SIDE_MASK) == 0);
     free(world);
     free(data);
+
+    /* the gate is UnitOnTile (0x4a1e70): a carryall alone on the cell is
+       not an answer, so nobody is taken over */
+    data = make_data();
+    world = make_world(data, 24, 5000);
+    uint16_t carrier = unit_spawn(world, 1, TRIKE, 3, 3, 3, 3, 0, 0);
+    side_object(&world->sides[1], carrier)->as.unit.template_index = CARRYALL;
+    building_spawn(world, 0, WINDTRAP, 2, 2, true, false, true);
+    EXPECT(world->sides[1].units_lost == 0 && world->sides[0].lists[OBJECT_UNIT].count == 0);
+    EXPECT(!(side_object(&world->sides[1], carrier)->as.unit.flags & UNIT_CONSUMED));
+    free(world);
+    free(data);
 }
 
 /* Capture (0x4565f0): the victim's count goes at once (0x435b90), the

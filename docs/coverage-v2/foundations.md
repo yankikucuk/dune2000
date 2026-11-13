@@ -78,7 +78,7 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 | Address | Name | Port | Status | Notes |
 |---------|------|------|--------|-------|
 | 0x43d2e0 | ModelAddUnit | `src/core/unit.c:382` `unit_spawn` | FIXED | A unit of a side other than the local one starts hunting outside network games (`0x43d708`; the port did it only in the campaign, so skirmish computer units stood idle); the Death Hand enters state 7 through SetUnitState (`0x43d5b4`, fresh-state flag). Kept (KNOWN-DIFFERENCES): birds at creation (`0x43d2fc`, `0x43d7b3`, open), signed cell bytes of the position (`0x43d494`), the request count clamp is equivalent. |
-| 0x43dc40 | sub_43dc40 (lay concrete) | `src/core/building.c:195` `building_lay_concrete` | EXACT | Not called for the map's values 60..62 (open, unreachable with shipped data). |
+| 0x43dc40 | sub_43dc40 (lay concrete) | `src/core/building.c:202` `building_lay_concrete` | EXACT | Also called for the map's values 60..62 since 2026-11-13 (unreachable with the shipped TILEDATA.BIN). |
 | 0x43dde0 | building allocator | `src/core/building.c:400` `building_spawn` | EXACT | Field by field fill of the delivery vs the port's memset gives the same record; harvester id 0xff skipped (shipped id is valid). |
 | 0x43e460 | ModelAddBullet | `src/core/bullet.c:19` `bullet_spawn` | FIXED | Homing steps doubled after the ballistic fall speed (`0x43e6c8`); the velocity is the 32-bit product `speed * dx` (`0x43e63d`). Kept: the facing bytes `+0x44..+0x46` (open, tied to BulletTick), the lost slot at distance 0 (`0x43e62f`, existing entry), the dropped bomb's altitude from a non-unit firer. |
 | 0x43e780 | AddClickPuff | `src/interface/interface.c:57` | DIFFERENT-kept | The stray clear of `0x50f0ac` (SUMMARY quirk) is left out (existing entry). |
@@ -88,9 +88,9 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 
 | Address | Name | Port | Status | Notes |
 |---------|------|------|--------|-------|
-| 0x4a1e70 | UnitAtPoint | `src/core/combat.c:144` `combat_unit_on_tile` | DIFFERENT-kept | The side output for a skipped hidden vehicle and an unmatched infantry cell (open entry). |
+| 0x4a1e70 | UnitAtPoint | `src/core/combat.c:244` `combat_unit_on_tile` | FIXED | The side output: the cell's side is written before the search and kept for a skipped hidden vehicle (`0x4a1f82`) and an infantry cell without a match (`0x4a2072`); 0xff only on the "none" exits and a vehicle search without a match (2026-11-13). |
 | 0x4a1e00 | UnitStandsOn | `src/core/movement.c:143` `unit_covers_tile` | EXACT | |
-| 0x4a20a0 | GetNextUnitOnTile | `src/core/building.c:300`, `src/core/unit.c:531` | EXACT | |
+| 0x4a20a0 | GetNextUnitOnTile | `src/core/building.c:315` `unit_on_cell`, `src/core/unit.c:531` | EXACT | |
 | 0x4a2170 | BuildingCoversCell | `src/core/movement.c:158` | EXACT | |
 | 0x4a2240 | BuildingOnCell | `src/core/building.c:161` `building_on_cell` | EXACT | |
 | 0x4a22f0 | sub_4a22f0 | - | N/A-in-port | Wrapper; callers use `building_on_cell`. |
@@ -116,7 +116,7 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 | 0x4352e0 | sub_4352e0 | `src/core/unit.c:1807` | EXACT | |
 | 0x435410 | sub_435410 | `src/core/unit.c:647` | EXACT | |
 | 0x435620 | sub_435620 | `src/core/unit.c:621` | EXACT | |
-| 0x435880 | MarkBuildingCells | `src/core/building.c:328` `claim_cells` | DIFFERENT-kept | The take-over gate uses `movement_unit_on_tile`, not UnitAtPoint's filter (existing open entry "UnitOnTile in the building take-over"). |
+| 0x435880 | MarkBuildingCells | `src/core/building.c:345` `claim_cells` | FIXED | The take-over gate is UnitAtPoint at the cell's top-left pixel with its kind filter and its side (2026-11-13; the port's own `movement_unit_on_tile`, which had no kind filter, is removed). |
 | 0x435b90 | RemoveBuildingCells | `src/core/building.c:676`, `:1029`, `:365` | EXACT | |
 | 0x435c10 | UnmarkBuildingCells | `src/core/building.c:365` `release_cells` | EXACT | |
 | 0x435dd0 | RemoveUnitTileData | `src/core/movement.c:704` | DIFFERENT-kept | Aircraft and sandworms clear only bit 23 / 24 (open entry "birds at creation", to change together). |

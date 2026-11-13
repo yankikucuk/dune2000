@@ -816,14 +816,6 @@ or a port-only behaviour; the owner decides whether it stays),
   past its SPEED.BIN row for a movement class of 4 or more after a
   warning (`0x48769c`). No template has either; the port counts no steps
   and uses class 0.
-- **open — harvester details (coverage D).** State 12 sets the radar
-  pixel only for level 1 (`0x4817c0`) and finds the occupant of the
-  thicker cell with UnitOnTile; state 13 pushes the one unit UnitOnTile
-  names at the dock (`0x481bd0`); state 16 without spice uses `0x486510`
-  (3 x 3 free drive-on cell, last match). The port's harvester keeps its
-  own versions. `movement_unit_on_tile` (blocker tests of states 8 / 9)
-  is not yet switched to the ported `combat_unit_on_tile`; route mode 1
-  and ScatterUnitsOnTile (`0x47fdc0`) use it since 2026-11-13.
 - **unverified — trig tables at facings 16 and 24 (coverage T1).** If
   the table builder `0x432e70` multiplied the extended `fcos` / `fsin`
   results in 64-bit precision, `cos[16][r]` and `sin[24][r]` would be
@@ -1105,10 +1097,6 @@ or a port-only behaviour; the owner decides whether it stays),
   through `0x487730` (`0x4870e2`), now `shroud_reveal_side`; the explode
   crate, the pick-up explosions and sounds and the unit crate's house
   version (`0x486e70`) are part of the crate work.
-- **open — UnitOnTile in the building take-over.** `0x435880` gates each
-  claimed cell on `0x4a1e70`, which leaves out carryalls, frigates,
-  ornithopters, Death Hands and sandworms and picks the nearest infantry;
-  the port asks `movement_unit_on_tile`, which has no kind filter.
 - **awaiting decision — the random seed of a mission (port only).** The
   original seeds `rand` only in SetModelLatency `0x42ef10`: a campaign
   mission with `time()` (`0x42ff5d`, after LoadGraphics' 96 draws, which
@@ -1157,9 +1145,6 @@ Found by the 2026-11-13 comparison with engine-spec-v2
   building clears every side's selection and keeps the new record
   selected (`0x456760`, `0x4a2390`); `building_capture` leaves the
   selection to the interface.
-- **open — UnitAtPoint's side output.** `0x4a1e70` keeps the cell's side
-  for a hidden vehicle skipped (`0x4a1f82`) and for an infantry cell
-  without a match (`0x4a2072`); `combat_unit_on_tile` returns no side.
 - **unverified — the power speech reference.** The previous power ratio
   `+0x245b4` that `0x4328c0` compares with is written by the power-bar
   draw (`0x40d1e4`), once per frame; the port writes it in the tick. With

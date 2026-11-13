@@ -4,7 +4,6 @@
 #include "core/credits.h"
 #include "core/delivery.h"
 #include "core/explosion.h"
-#include "core/movement.h"
 #include "core/production.h"
 #include "core/shroud.h"
 #include "core/unit.h"
@@ -320,16 +319,18 @@ static bool unit_on_cell(const World *world, const Unit *unit, int x, int y)
     return (unit->next_tile_x == x && unit->next_tile_y == y) || (unit->tile_x == x && unit->tile_y == y);
 }
 
-/* 0x43592d..0x435a14: when UnitOnTile (0x4a1e70) finds a unit on a solid
-   cell the building claims, every unit of that cell's occupant side on
-   the cell (0x4a20a0) that is not the new owner's is counted as lost by
-   its side and handed to the owner (0x456200 with keep_state 0). */
+/* 0x43592d..0x435a14: when UnitOnTile (0x4a1e70, cloaked units included)
+   finds a unit at the top-left pixel of a solid cell the building claims,
+   every unit of the side it answers on the cell (0x4a20a0) is counted as
+   lost by that side and handed to the owner (0x456200 with keep_state 0),
+   unless that side is the owner itself. UnitOnTile leaves out carryalls,
+   frigates, ornithopters, Death Hands, sandworms and airborne units, so
+   a cell they alone hold takes nobody over. */
 static void take_over_units_on_cell(World *world, int new_side, int x, int y)
 {
-    uint32_t flags = map_cell(&world->map, x, y)->flags;
-    int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
-    if (!(flags & OCCUPANCY_MASK) || occupant == new_side) return;
-    if (movement_unit_on_tile(world, occupant, x, y) == NULL) return;
+    int occupant = NO_SIDE;
+    if (combat_unit_on_tile(world, x << 5, y << 5, false, &occupant) == NULL) return;
+    if (occupant == new_side) return;
     Side *owner = &world->sides[occupant];
     for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
         const Unit *unit = &side_object(owner, i)->as.unit;

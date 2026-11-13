@@ -50,10 +50,6 @@ bool find_free_neighbour(struct World *world, const GameObject *object, int side
    cell in (*x, *y) when found. */
 bool movement_free_cell_spiral(const struct World *world, int *x, int *y, int radius);
 
-/* UnitOnTile (0x4a1e70): the first unit of `side` standing on (x, y) or
-   reserving it as its next tile; NULL when there is none. */
-GameObject *movement_unit_on_tile(struct World *world, int side, int x, int y);
-
 /* First free infantry slot mask (0x435740): 0x200 .. 0x20, or 0 when full. */
 unsigned free_infantry_slot_mask(uint32_t cell_flags);
 
