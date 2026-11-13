@@ -137,6 +137,7 @@ typedef struct Side {
     int32_t starport_timer;                       /* price update countdown */
     int32_t stock_timer;
     bool starport_order_pending;                  /* +0x262a5 */
+    bool purchase_queued;                         /* +0x262a4: a purchase order 0x2b is queued (0x441c40), cleared when it runs (0x43eb95) */
     bool low_money_announced;                     /* 0x50eff0 */
     int32_t repair_tick;
 } Side;

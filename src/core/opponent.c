@@ -1,4 +1,5 @@
 #include "core/opponent.h"
+#include "core/order_generators.h"
 #include "core/building.h"
 #include "core/combat.h"
 #include "core/credits.h"
@@ -3911,7 +3912,7 @@ static void buy_units_from_starport(World *world, Opponent *opponent)
     }
     if (!picked) return;
     side->starport_order_pending = true;
-    parameter_order(world, opponent, ORDER_STARPORT_PURCHASE, 0, 0, 0);
+    generate_starport_purchase_order(world, opponent->side);    /* 0x40891d: 0x441c40, one purchase at a time (+0x262a4) */
 }
 
 /* DoAI (0x4020f0), for an active record: the human's selection of a unit

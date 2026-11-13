@@ -1203,7 +1203,9 @@ bool production_starport_purchase(World *world, Side *side)
        refunded; otherwise the picks in template order go into a frigate
        delivery due after StarportFrigateDelay, its cell chosen on
        arrival. The order total is not cleared (original defect). The
-       order is silent: S_PORTORDER is the ORDER button's (0x42c58d). */
+       order is silent: S_PORTORDER is the ORDER button's (0x42c58d).
+       The generator's one-purchase latch +0x262a4 is cleared first (0x43eb95). */
+    side->purchase_queued = false;
     if (side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == NO_OBJECT) {
         production_starport_refund(world, side);
         return false;
