@@ -1,8 +1,11 @@
 /* The 8-bit colour tables (10-render/palettes.md). Retail loads the block
    from PALETTE.RES (0x453a87); the builders of the development path,
-   applied to PALETTE.BIN patched with the house colours of COLOURS.BIN
-   (SetupSideColours 0x44ace0), give the same block byte for byte. Runs only
-   with DUNE2000_DATA set. */
+   applied to PALETTE.BIN patched with the exact house colours of
+   COLOURS.BIN, give the same block byte for byte. (An 8-bit game's own
+   palette holds the ramps without their lowest green bit, SetupSideColours
+   0x44ace0 after the 5-6-5 conversion 0x44ae76; the shipped tables were
+   made from the exact ramps, and retail loads them as they are.) Runs
+   only with DUNE2000_DATA set. */
 #include "data/file_bytes.h"
 #include "data/game_tables.h"
 #include "data/palette.h"
@@ -12,6 +15,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* PALETTE.BIN with the exact 5-5-5 ramps in entries 128..255: the
+   palette the shipped PALETTE.RES was computed from. */
+static void apply_exact_house_colours(Palette *out, const Palette *base, const uint16_t colours[8][16])
+{
+    *out = *base;
+    for (int colour = 0; colour < 8; colour++) {
+        for (int i = 0; i < 16; i++) {
+            uint16_t value = colours[colour][i];
+            int index = 128 + colour * 16 + i;
+            out->red[index] = (uint8_t)(((value >> 10) & 31) << 3);
+            out->green[index] = (uint8_t)(((value >> 5) & 31) << 3);
+            out->blue[index] = (uint8_t)((value & 31) << 3);
+        }
+    }
+}
 
 static int count_differences(const uint8_t *expected, const uint8_t *actual, size_t size)
 {
@@ -35,7 +54,7 @@ int main(void)
     EXPECT(colours_parse(colours_file.bytes, colours_file.size, colours));
     file_bytes_free(&colours_file);
     Palette palette;
-    palette_apply_house_colours(&palette, &base, (const uint16_t (*)[16])colours);
+    apply_exact_house_colours(&palette, &base, (const uint16_t (*)[16])colours);
 
     file_path_join(path, sizeof path, directory, "PALETTE.RES");
     FileBytes res;

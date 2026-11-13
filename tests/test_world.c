@@ -479,6 +479,29 @@ static void test_order_sequence(void)
     free(data);
 }
 
+/* SetupSideColours (0x44ace0) writes the house ramps into an 8-bit
+   game's palette as GetColourTables' 5-6-5 conversion (0x44ae76) left
+   them: red and blue exact, green without its lowest bit. */
+static void test_house_palette_of_8bit_game(void)
+{
+    Palette base;
+    memset(&base, 0x44, sizeof base);
+    uint16_t ramps[8][16];
+    for (int c = 0; c < 8; c++) {
+        for (int i = 0; i < 16; i++) ramps[c][i] = (uint16_t)((c << 10) | ((i + 15) << 5) | (31 - i));
+    }
+    Palette patched;
+    palette_apply_house_colours(&patched, &base, (const uint16_t (*)[16])ramps);
+    EXPECT(patched.red[127] == 0x44 && patched.green[2] == 0x44);
+    /* ramp 3 entry 6: red 3, green 21 (odd: becomes 20), blue 25 */
+    int index = 128 + 3 * 16 + 6;
+    EXPECT(patched.red[index] == 3 << 3);
+    EXPECT(patched.green[index] == 20 << 3);
+    EXPECT(patched.blue[index] == 25 << 3);
+    /* ramp 7 entry 1: green 16 (even) stays */
+    EXPECT(patched.green[128 + 7 * 16 + 1] == 16 << 3);
+}
+
 /* BuildInterfaceColours (0x432aa0) matches the radar's 8-bit colours in
    the palette with the house ramps of an 8-bit game: those went through
    GetColourTables' 5-6-5 conversion (0x44ae76), which drops each colour's
@@ -512,6 +535,7 @@ static void test_radar_colours_with_8bit_ramps(void)
 
 int main(void)
 {
+    test_house_palette_of_8bit_game();
     test_radar_colours_with_8bit_ramps();
     test_order_sequence();
     test_mission_seed();

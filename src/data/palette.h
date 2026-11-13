@@ -22,8 +22,17 @@ bool palette_load_file(const char *path, Palette *out);
    distance over the entries first..limit-1, the first minimum wins. */
 uint8_t palette_nearest_in_range(const Palette *palette, int red, int green, int blue, int first, int limit);
 
-/* The in-game palette (0x44ace0): a copy of `base` whose entries 128..255 are the
-   eight house colour blocks of COLOURS.BIN (RGB555, dark to light). */
+/* The palette of an 8-bit game (SetupSideColours 0x44ace0): a copy of
+   `base` whose entries 128..255 are the eight house colour blocks of
+   COLOURS.BIN (RGB555, dark to light) as an 8-bit game holds them, each
+   green without its lowest bit. An 8-bit surface has no red mask 0x7c00,
+   so the display set-up stores the pixel format 0xfbce (0x4a0bbb) and
+   GetColourTables converts the ramps to 5-6-5 at start-up (0x44ae76),
+   which loses that bit (12-data-loaders/colours.md; confirmed by the
+   differential test rig at 8 bits per pixel). Only an 8-bit game writes
+   the ramps into its palette (0x44ad2d); a 16-bit frame draws house
+   colours from the ramps themselves, and these entries only reach the
+   port's own 8-bit sources in a 16-bit frame. */
 void palette_apply_house_colours(Palette *out, const Palette *base, const uint16_t colours[8][16]);
 
 /* The search used by the colour constants of 0x432aa0: entries 2..255. */

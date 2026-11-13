@@ -57,8 +57,15 @@ void palette_apply_house_colours(Palette *out, const Palette *base, const uint16
         for (int i = 0; i < 16; i++) {
             uint16_t value = colours[colour][i];
             int index = 128 + colour * 16 + i;
+            /* SetupSideColours 0x44ad60..0x44ad8f, 5-6-5 branch: red and
+               blue are the 5-bit channels doubled into 6 bits; green is
+               (green6 >> 1) doubled, and green6 came from GetColourTables'
+               conversion `((d & 0xffc0) << 1) | (d & 0x1f)` (0x44ae76),
+               which dropped the 5-bit green's lowest bit. The port's
+               palette holds the 6-bit levels shifted left by two. */
+            int green = (value >> 5) & 0x1e;
             out->red[index] = (uint8_t)(((value >> 10) & 31) << 3);
-            out->green[index] = (uint8_t)(((value >> 5) & 31) << 3);
+            out->green[index] = (uint8_t)(green << 3);
             out->blue[index] = (uint8_t)((value & 31) << 3);
         }
     }

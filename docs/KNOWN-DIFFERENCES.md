@@ -63,19 +63,6 @@ unarmed unit's chase range; both under "Opponent" below).
   blocks different" (`0x47ee3e`, `0x47efe3`). The port goes on with the
   code after each report, as its comments now say; the code the original
   has after these calls is dead. None of them was met by a rig run.
-- **open — the 8-bit game palette's house ramps (render only).** In an
-  8-bit game DirectDraw's surface has no red mask 0x7c00, so the pixel
-  format becomes 0xfbce (`0x4a0bbb`) and GetColourTables puts the house
-  ramps of COLOURS.BIN through the 5-6-5 conversion (`0x44ae76`), which
-  loses each colour's lowest green bit; SetupSideColours (`0x44ace0`)
-  then writes those ramps into palette entries 128..255. The radar's
-  8-bit colour search now uses them (`radar_setup`, `src/core/radar.c`;
-  the rig's 8-bit run `h9v2-devastator-8bit` is identical), but the
-  port's 8-bit render palette (`start_mission`, `src/main.c`) still takes
-  the exact ramps, so house colours drawn at 8 bits differ in green by
-  one step where the ramp's green is odd. (The shipped PALETTE.RES tables
-  were built from the exact ramps; the original loads them as they are.)
-
 ## Interface and input
 
 - **awaiting decision — the build and upgrade pages' blink counters
