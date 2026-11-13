@@ -88,7 +88,9 @@ int main(void)
     options.player_colour = 5;
     options.credits = 4000;
     options.difficulty = 2;
+    options.worms = 3;
     skirmish_setup(world, &options);
+    EXPECT(world->worms_option == 3);    /* gWormLimit 0x6b2378 keeps the count */
 
     /* every side stays in use; all eight take the option overrides */
     for (int s = 0; s < SIDE_COUNT; s++) EXPECT(world->sides[s].active && world->sides[s].tech_level == 3);

@@ -74,7 +74,7 @@ typedef struct World {
     uint8_t spice_pattern[64];        /* 0x789050: 8 x 8 random pattern selecting thick spice tiles */
     int8_t crater_jitter_x[16];       /* 0x4fc9e0: crater offsets of the tile pass, rand % 12 - 12 (0x44f325) */
     int8_t crater_jitter_y[16];       /* 0x4fb930 */
-    bool worms_option;                /* 0x6b2378 */
+    uint8_t worms_option;             /* 0x6b2378 gWormLimit: the skirmish page's worm count 0..3, 0 = no worms */
     bool radar_announced;             /* 0x50eff1: S_RADARONLINE played for the current outpost */
     Opponent opponents[SIDE_COUNT];
     Campaign campaign;

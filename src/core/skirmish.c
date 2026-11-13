@@ -198,7 +198,7 @@ void skirmish_setup(World *world, const SkirmishOptions *options)
         world->crate_limit = vars->crates_per_player ? (uint8_t)((int8_t)vars->number_of_crates * 1)
                                                      : vars->number_of_crates;
     }
-    world->worms_option = options->worms != 0;
+    world->worms_option = (uint8_t)options->worms;
     /* 0x452c7e..0x452d4f: one human player; every opponent record loses
        its computer flag (+1), records 1..7 become copies of record 0 with
        their own index, and the sides after the player are computer sides
