@@ -26,6 +26,7 @@ void game_view_draw(Framebuffer *buffer, Interface *interface, World *world, con
 /** The selection box of a listed record (0x4115fe .. 0x411a19) with the
     local side's extra marks; exposed for the tests. The record position
     is the screen position of the display list. */
-void game_view_draw_selection(Framebuffer *buffer, const World *world, const GameData *data, const DisplayRecordInfo *record);
+void game_view_draw_selection(Framebuffer *buffer, const World *world, const GameData *data, const Palette *palette,
+                              const ShadeTables *shade, const DisplayRecordInfo *record);
 
 #endif

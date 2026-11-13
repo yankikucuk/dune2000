@@ -349,8 +349,10 @@ static void test_primary_and_viewing(void)
     /* the box of a viewed unit draws (without the own side's marks) */
     data->sprite_index.health_bar[1] = SPRITE_NONE;
     Framebuffer *buffer = calloc(1, sizeof *buffer);
-    DisplayRecordInfo record = {OBJECT_UNIT, 1, enemy, 100, 100, SPRITE_NONE};
-    game_view_draw_selection(buffer, world, data, &record);
+    DisplayRecordInfo record = {OBJECT_UNIT, 1, enemy, 100, 100, SPRITE_NONE, true};
+    ShadeTables *shade = calloc(1, sizeof *shade);
+    game_view_draw_selection(buffer, world, data, &data->palette, shade, &record);
+    free(shade);
     free(buffer);
     free(interface);
     free(world);

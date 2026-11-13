@@ -52,11 +52,6 @@ void framebuffer_blit_opaque(Framebuffer *buffer, const ClipRect *clip, int x, i
 void framebuffer_blit_transparent(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                                   const uint8_t *pixels, int width, int height);
 
-/* BlitTImageShade (0x419220, 8-bit path): every source byte is a shade
-   level 0..31 and the destination becomes darken[level][destination]. */
-void framebuffer_blit_shade(Framebuffer *buffer, const ClipRect *clip, int x, int y,
-                            const uint8_t *levels, int width, int height, const uint8_t darken[32][256]);
-
 /* Fill a rectangle with one colour, clipped. */
 void framebuffer_fill(Framebuffer *buffer, const ClipRect *clip, int x, int y, int width, int height, uint8_t colour);
 
@@ -77,12 +72,6 @@ void framebuffer_blit_mono(Framebuffer *buffer, const ClipRect *clip, int x, int
 void framebuffer_blit_remap(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                             const uint8_t *pixels, int width, int height, const uint8_t remap[256]);
 
-/* An 8-bit sprite through a remap (house colours) with the index-1 shadow:
-   R[1] = HALF[dest] (BlitTImage 8 -> 8 with `shadow`). */
-void framebuffer_blit_remap_shadow(Framebuffer *buffer, const ClipRect *clip, int x, int y,
-                                   const uint8_t *pixels, int width, int height, const uint8_t remap[256],
-                                   const uint8_t half[256]);
-
 /* 16-bit sources (16-bit mode only): opaque, or skipping the magenta key
    (0x7c1f / 0xf81f) and pixels with bit 15 set (transparent menu pixels). */
 void framebuffer_blit_rgb15(Framebuffer *buffer, const ClipRect *clip, int x, int y,
@@ -93,7 +82,9 @@ void framebuffer_blit_rgb15(Framebuffer *buffer, const ClipRect *clip, int x, in
 void framebuffer_blit_paletted(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                                const uint8_t *pixels, int width, int height, const uint16_t palette[256], bool shadow);
 
-/* The same picture in grey: g = (R + G + B) / 3 + 3 on every channel (0x41a810). */
+/* The same picture in grey, BlitTImageGrey (0x41a810) without its flag as the
+   sidebar draws it: every pixel, index 0 included, g = (R + G + B) / 6 + 3 in
+   every channel. */
 void framebuffer_blit_paletted_grey(Framebuffer *buffer, const ClipRect *clip, int x, int y,
                                     const uint8_t *pixels, int width, int height, const uint16_t palette[256]);
 
@@ -113,42 +104,8 @@ void framebuffer_blit_image(Framebuffer *buffer, const ClipRect *clip, const str
 /* Write one pixel of the 8-bit palette in the current mode. */
 void framebuffer_put(Framebuffer *buffer, int x, int y, uint8_t colour);
 
-/* The sonic wave (bullet flag 0x800): the size x size square at (x, y)
-   shows the frame under it magnified 1.5 times inside a circle (the
-   offsets of 0x4124b0, the copy of SetLensImage 0x412570), drawn back as
-   the bullet sprite would be. */
-void framebuffer_blit_lens(Framebuffer *buffer, const ClipRect *clip, int x, int y, int size, const uint8_t half[256]);
-
 /* The final copy's screen shake (0x417920): the whole frame moves by `rows`
    (positive down), the uncovered rows turn black. */
 void framebuffer_shift_rows(Framebuffer *buffer, int rows);
-
-/* Effect blits of explosions and bullets (spec 4.7); 8-bit sources only.
-   Lighten (0x41b490): each source byte is a level, LIGHTEN[s][d] in 8-bit
-   mode, a saturating add of s to every channel in 16-bit mode. */
-void framebuffer_blit_lighten(Framebuffer *buffer, const ClipRect *clip, int x, int y,
-                              const uint8_t *levels, int width, int height, const uint8_t lighten[32][256]);
-/* Additive (0x41cb10): ADDITIVE[s][d], or the saturating channel sum with the source colour. */
-void framebuffer_blit_additive(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
-                               const uint8_t additive[256][256]);
-/* 50 % blend (0x41c250) where the source is not 0: BLEND50[remap[s]][d], or the channel average. */
-void framebuffer_blit_blend(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
-                            const uint8_t blend[256][256], const uint8_t remap[256]);
-/* Own cloaked units (0x41aee0) and foreign ones fading (0x41d530): where the
-   sprite is not 0 the destination is darkened by the shade map's level at
-   that sprite pixel minus `threshold` (0 for the own shimmer). */
-void framebuffer_blit_stealth(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
-                              const struct ResourceImage *shade_map, int threshold, const uint8_t darken[32][256]);
-/* The sprite through a dissolve mask (0x41d010): pixel `s & mask`, 0 skipped,
-   1 the half shadow, otherwise the house-remapped colour. */
-void framebuffer_blit_masked(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
-                             const struct ResourceImage *mask, const uint8_t remap[256], const uint8_t half[256],
-                             const uint16_t *house);
-/* The greyscale copy of a sprite (0x41a810): the flash of a unit or building just targeted. */
-void framebuffer_blit_grey(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
-                           const uint8_t grey[256]);
-/* Ground shadow (0x41c7a0): half brightness wherever the source is not 0. */
-void framebuffer_blit_shadow(Framebuffer *buffer, const ClipRect *clip, const struct ResourceImage *image, int x, int y,
-                             const uint8_t half[256]);
 
 #endif
