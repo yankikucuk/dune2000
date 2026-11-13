@@ -472,20 +472,6 @@ or a port-only behaviour; the owner decides whether it stays),
   past its SPEED.BIN row for a movement class of 4 or more after a
   warning (`0x48769c`). No template has either; the port counts no steps
   and uses class 0.
-- **open — weapon choice and firing details (coverage A).** ShootTarget
-  (`0x47df4f`) returns without turning or firing when the unit's pixel
-  equals the target's, and passes NewBestBullet `(int)sqrt(d²)²` with
-  16-bit masks (`0x47e0f5`); with primary `0xff` it only warns and goes
-  on. NewBestBullet with equal ranges out of range returns the primary
-  (`0x486e07`), the port the secondary. The port leaves these as they
-  were.
-- **open — AttackUnit / AttackBuilding ranges (coverage A9, A10).**
-  AttackUnit tests the ground range (`air = 0`, `0x47eef1`) and treats a
-  target whose next tile is off the map as gone; AttackBuilding and
-  CanUnitAttackBuilding (`0x47f670`, `0x47f830`) measure the nearest cell
-  by squared distance from the unit's pixel tile. The port uses the air
-  flag and Manhattan distance from `tile_x / tile_y`. GuardFire already
-  follows the binary (`combat_nearest_building_cell` is ported).
 - **open — harvester details (coverage D).** State 12 sets the radar
   pixel only for level 1 (`0x4817c0`) and finds the occupant of the
   thicker cell with UnitOnTile; state 13 pushes the one unit UnitOnTile
@@ -511,11 +497,13 @@ or a port-only behaviour; the owner decides whether it stays),
   (`0x4479ce`, `0x447a36`) over the 4 it already holds. None of them
   changes behaviour; the port keeps the double try and the entry list
   and has no counterpart for the dead tests and stores.
-- **awaiting decision — the kill table `+0x24c98` (port only).** The
-  crush (`0x487baa..0x487bb7`, index killer side + type * 8 on the
-  killer's own record) and DamageTiles (`0x485bd1`) count kills into
-  this side table, which no code reads. The port has no such field and
-  skips the write.
+- **open — UpdateShroudEdges' radar copy (`0x434bd1`).** The original
+  copies the radar pixel of every cell of the rectangle whose shroud
+  nibble is not 1, revealed cells included; `shroud_recompute_edges`
+  copies it only for cells that were hidden. The two shots set the radar
+  pixel of the shooter's newly uncovered cell themselves
+  (`reveal_shooter`, `src/core/combat.c`), which gives the same picture
+  there; other callers of the edge update were not checked.
 - **kept as original (original defect), awaiting decision — a soldier
   crushed by itself.** The crush check (`0x487c90`) scans every unit of
   the cell's occupant side, the soldier included, so a soldier standing
@@ -540,9 +528,10 @@ or a port-only behaviour; the owner decides whether it stays),
   released. Carried soldiers are neither unmarked at the pick-up nor
   given a slot at the drop (`0x480b35`, `0x480c9b`).
 - **awaiting decision — guards against out-of-table reads (original
-  defects, not reproduced).** A firer side of `0xff` makes DamageTiles and
-  the crate code bump counters of side 255 (`0x4a1250` warns and returns
-  a pointer past the side table); the port skips those writes.
+  defects, not reproduced).** A lethal DamageTiles hit with no firer
+  (side `0xff`) asks GetSide for side 255 (`0x485bb2`, `0x4858c5`),
+  whose range error ends the program (`0x4a1250`); the crate code does
+  the same; the port skips those counters.
   EnemyUnitInRange with primary `0xff` and no range reads bullet -1
   (`0x4a1509`); the port finds nothing. A warhead of 30 or more reads past
   ARMOUR.BIN's rows; the port uses warhead 0. A unit crate draw whose type
@@ -550,7 +539,41 @@ or a port-only behaviour; the owner decides whether it stays),
   again. A carrier slot byte above 127 indexes before the request table
   (`movsx`, `0x4809ae`); the port treats it as no request. A homing
   bullet with 0 facing frames divides by zero (`0x484567`); the port
-  uses 1, and masks the trig radius to the table.
+  uses 1. A sound-wave bullet type of speed 0 divides by zero
+  (`0x4842fd`); the port skips its damage. The muzzle point, the homing
+  step and KillUnit's explosion speed index the sine / cosine tables of
+  `0x432e70` linearly (`facing * 512 + column`, `0x47e086`, `0x48465b`,
+  `0x4851a4`); an index past the 32 x 512 entries reads other memory,
+  the port takes 0 there. NewBestBullet with primary `0xff` reads bullet
+  -1 unless the secondary is `0xff` too (`0x486c7b`); the port answers
+  the secondary. ShootTarget and the building shot go on with bullet -1
+  after "NewBestBullet failed to find weapon" (`0x47e157`, `0x47e4d8`);
+  the port does not fire. EnemyBuildingInRange with primary `0xff` reads
+  bullet -1 (`0x4a1bf9`); the port finds nothing. NewBestBullet reads
+  armour classes 12 and up from the warhead record's radius bytes and a
+  building template index of 100 or more past the templates; the port
+  takes 0 for both (see the building-shot entry below). The searches'
+  spiral counters are bytes (`0x4a15ca`, `0x4a1c77`), so a range of
+  about 4,000 pixels or more would never end; the port counts in `int`.
+- **kept as original (original defect), awaiting decision — the
+  building shot weighs its own stored target as a building.** The
+  building shot hands NewBestBullet the building's stored target
+  (`+0x3c` / `+0x2c`) with kind 2 whatever the call is about
+  (`0x47e4b6`): a unit target is read as a building, so its armour is
+  that of the building template named by the low byte of its x position
+  (`+0x34`; for a unit standing on a cell centre, template 0) and an
+  aircraft is never steered to an anti-air weapon. BuildingAutoTarget
+  stores a newly found target only after the shot (`0x47edb2`), so that
+  first shot is weighed against the previous target (none: armour 0).
+  The port does the same (`src/core/combat.c`, `building_shoot`,
+  `combat_building_auto_target`). A free slot answers template 0 in the
+  port, where the original reads whatever the slot last held.
+- **awaiting decision — a homing bullet only follows a unit slot (port
+  only).** BulletTick reads the homing target slot as a unit without
+  looking at its kind (`0x4843bb`), so a slot reused by a building,
+  bullet or explosion lends its bytes `+0x34`, `+0x38`, `+0x3c` and
+  `+0x10` as position, height and state. The port reads the slot only
+  while it holds a unit and otherwise keeps the last target point.
 - **awaiting decision — a distance-0 bullet (original defect, not
   reproduced).** ModelAddBullet takes a pool record and then returns
   `0xffff` without linking it when the distance is 0 and bit 8 is clear
