@@ -2498,12 +2498,17 @@ bool unit_order_attack(World *world, Side *side, GameObject *object, int target_
 
 bool unit_order_guard(World *world, Side *side, GameObject *object)
 {
+    /* order 24 (0x43f86c): once state 3 is accepted, +0x14 becomes 1, the
+       guard point (+0x50) the unit's next tile (blockTo) and the target
+       is dropped */
     Unit *unit = &object->as.unit;
     (void)side;
-    unit->saved_destination_x = unit->tile_x;
-    unit->saved_destination_y = unit->tile_y;
+    if (!unit_set_state(world, object, UNIT_STATE_HUNT)) return false;
+    unit->previous_state = 1;
+    unit->saved_destination_x = unit->next_tile_x;
+    unit->saved_destination_y = unit->next_tile_y;
     unit->target_index = NO_OBJECT;
-    return unit_set_state(world, object, UNIT_STATE_HUNT);
+    return true;
 }
 
 void units_reveal_shroud(World *world)

@@ -92,29 +92,37 @@ static void do_attack_building(World *world, Side *side, GameObject *object, con
     unit_order_attack(world, side, object, order->target_side, order->target_index, OBJECT_BUILDING);
 }
 
+/* Order 22 (0x43f78f): armed units only; once SetUnitState accepts state
+   6, +0x14 becomes 1 and the tile the destination (the pending step is
+   kept). */
 static void do_attack_tile(World *world, Side *side, GameObject *object, const Order *order)
 {
     Unit *unit = &object->as.unit;
     (void)side;
     if (world->data->templates.units[unit->template_index].primary_weapon == 0xff) return;
-    /* destination only, the pending step is kept (order 22, 0x43f78f) */
+    if (!unit_set_state(world, object, UNIT_STATE_ATTACK_TILE)) return;
+    unit->previous_state = 1;
     unit->destination_x = (uint8_t)order->tile_x;
     unit->destination_y = (uint8_t)order->tile_y;
-    unit_set_state(world, object, UNIT_STATE_ATTACK_TILE);
 }
 
+/* Order 23 (0x43f384): harvesters only; once state 13 is accepted, +0x14
+   becomes 1 and the ordered building slot the refinery (+0x58). */
 static void do_to_refinery(World *world, Side *side, GameObject *object, const Order *order)
 {
     Unit *unit = &object->as.unit;
     (void)side;
     if (world->data->templates.units[unit->template_index].special_kind != KIND_HARVESTER) return;
+    if (!unit_set_state(world, object, UNIT_STATE_RETURN_TO_REFINERY)) return;
+    unit->previous_state = 1;
     unit->refinery_index = order->target_index;
-    unit_set_state(world, object, UNIT_STATE_RETURN_TO_REFINERY);
 }
 
+/* Order 24 (0x43f86c): armed units only; see unit_order_guard. */
 static void do_guard(World *world, Side *side, GameObject *object, const Order *order)
 {
     (void)order;
+    if (world->data->templates.units[object->as.unit.template_index].primary_weapon == 0xff) return;
     unit_order_guard(world, side, object);
 }
 
@@ -201,29 +209,127 @@ static void do_retreat(World *world, Side *side, GameObject *object, const Order
     unit->destination_y = (uint8_t)order->tile_y;
 }
 
+/* Order 33 (0x43f45a): vehicles only; once state 24 is accepted, +0x14
+   becomes 1 and the ordered building slot the repair pad (+0x5a). */
 static void do_repair_unit(World *world, Side *side, GameObject *object, const Order *order)
 {
     Unit *unit = &object->as.unit;
     (void)side;
     if (world->data->templates.units[unit->template_index].infantry) return;
+    if (!unit_set_state(world, object, UNIT_STATE_GO_TO_REPAIR)) return;
+    unit->previous_state = 1;
     unit->repair_pad_index = order->target_index;
-    unit_set_state(world, object, UNIT_STATE_GO_TO_REPAIR);
 }
 
-static void do_special_action(World *world, Side *side, GameObject *object, const Order *order)
+/* The target tests of orders 20 and 21 (0x43f55d, 0x43f6a2): the record
+   the order names must be a unit without flags 0x400140, or a building;
+   otherwise no unit of the list is touched. */
+static bool order_target_is(const World *world, const Order *order, ObjectKind kind)
 {
+    if (order->target_side >= SIDE_COUNT || order->target_index >= SIDE_POOL_SIZE) return false;
+    const GameObject *target = side_object_const(&world->sides[order->target_side], order->target_index);
+    if (target->kind != kind) return false;
+    return kind != OBJECT_UNIT || !(target->as.unit.flags & (UNIT_AIR | UNIT_CARRIED | UNIT_CONSUMED));
+}
+
+/* AllyLeavesHostility (0x43ce50): with me -> other made friendly for a
+   moment, does any hostile pair of sides that still play (units or a
+   base, 0x6b0dc8 / 0x6b1320) remain? */
+static bool hostility_would_remain(World *world, int me, int other)
+{
+    uint8_t *entry = &world->diplomacy[me][other];
+    uint8_t saved = *entry;
+    bool result = false;
+    *entry = 0;
+    const bool *units = world->campaign.has_units, *base = world->campaign.has_base;
+    for (int i = 0; i < SIDE_COUNT; i++) {
+        if (!units[i] && !base[i]) continue;
+        for (int j = 0; j < SIDE_COUNT; j++) {
+            if (!units[j] && !base[j]) continue;
+            if (world->diplomacy[i][j] != 0 || world->diplomacy[j][i] != 0) result = true;
+        }
+    }
+    *entry = saved;
+    return result;
+}
+
+/* 0x457a20: the side's units and buildings forget their targets on
+   `other`. */
+static void forget_targets_on(Side *side, int other)
+{
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->target_side == other && unit->target_index != NO_OBJECT) {
+            unit->target_side = NO_SIDE;
+            unit->target_index = NO_OBJECT;
+        }
+    }
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Building *building = &side_object(side, i)->as.building;
+        if (building->target_side == other && building->target_index != NO_OBJECT) {
+            building->target_side = NO_SIDE;
+            building->target_index = NO_OBJECT;
+        }
+    }
+}
+
+/* Order 27, alliance (0x43fae8): a hostile pair (1) becomes friendly one
+   way when some hostility would remain and the other side has no active
+   computer opponent; then this side forgets its targets on the other
+   ("UnableToAlly" otherwise). Any other value (friendly 0 or neutral 2)
+   breaks the alliance both ways. The chat sound plays in both successful
+   cases; the composed "Ally" / "BreakAlly" message lines are not shown
+   (docs/KNOWN-DIFFERENCES.md). */
+static void do_alliance(World *world, Side *side, const Order *order)
+{
+    int other = order->list[0];
+    if (order->count != 1 || other < 0 || other >= SIDE_COUNT) return;    /* "Invalid esUnitAlly command" */
+    int chat = uib_find_key(&world->data->samples, "S_CHATMSG");
+    if (world->diplomacy[side->index][other] == 1) {
+        if (hostility_would_remain(world, side->index, other) && !world->opponents[other].active) {
+            if (chat >= 0) world_voice(world, world->local_side, chat, false, 0, 0);
+            world->diplomacy[side->index][other] = 0;
+            forget_targets_on(side, other);
+            return;
+        }
+        world_announce_text_key(world, "UnableToAlly");
+        return;
+    }
+    if (chat >= 0) world_voice(world, world->local_side, chat, false, 0, 0);
+    world->diplomacy[side->index][other] = 1;
+    world->diplomacy[other][side->index] = 1;
+}
+
+/* Order 47 (0x44036a): the special action of the one unit in list[0],
+   when 0x487700 lets it take an order. An accepted state sets +0x14 to 1;
+   the Devastator's countdown is loaded only then. A saboteur not yet
+   stealthed turns stealth on with S_STEALTHUP at its next tile. */
+static void do_special_action(World *world, Side *side, const Order *order)
+{
+    int index = order->list[0];
+    if (index < 0 || index >= SIDE_POOL_SIZE) return;    /* "fUnitArray index check failed" */
+    GameObject *object = side_object(side, (uint16_t)index);
+    if (!unit_accepts_orders(world, object, true)) return;
     Unit *unit = &object->as.unit;
-    const UnitTemplate *template = &world->data->templates.units[unit->template_index];
-    (void)side;
-    (void)order;
-    switch (template->special_kind) {
-    case KIND_MCV: unit_set_state(world, object, UNIT_STATE_MCV_DEPLOY); break;
-    case KIND_DEVASTATOR:
-        unit->cargo = world->data->vars.devastator_explode_delay;
-        unit_set_state(world, object, UNIT_STATE_SELF_DESTRUCT);
+    switch (world->data->templates.units[unit->template_index].special_kind) {
+    case KIND_MCV:
+        if (unit_set_state(world, object, UNIT_STATE_MCV_DEPLOY)) unit->previous_state = 1;
         break;
-    case KIND_THUMPER: unit_set_state(world, object, UNIT_STATE_THUMPER); break;
-    case KIND_SABOTEUR: unit->flags |= UNIT_CAN_CLOAK; break;
+    case KIND_DEVASTATOR:
+        if (!unit_set_state(world, object, UNIT_STATE_SELF_DESTRUCT)) break;
+        unit->previous_state = 1;
+        unit->cargo = world->data->vars.devastator_explode_delay;
+        break;
+    case KIND_THUMPER:
+        if (unit_set_state(world, object, UNIT_STATE_THUMPER)) unit->previous_state = 1;
+        break;
+    case KIND_SABOTEUR: {
+        if (unit->flags & UNIT_CAN_CLOAK) break;
+        unit->flags |= UNIT_CAN_CLOAK;
+        int sound = uib_find_key(&world->data->samples, "S_STEALTHUP");
+        if (sound >= 0) world_sound_at(world, sound, unit->next_tile_x, unit->next_tile_y);
+        break;
+    }
     default: break;
     }
 }
@@ -449,8 +555,12 @@ void order_execute(World *world, const Order *order)
     Side *side = &world->sides[order->side];
     switch (order->type) {
     case ORDER_MOVE: for_each_unit(world, order, true, do_move); break;
-    case ORDER_ATTACK_UNIT: for_each_unit(world, order, true, do_attack_unit); break;
-    case ORDER_ATTACK_BUILDING: for_each_unit(world, order, true, do_attack_building); break;
+    case ORDER_ATTACK_UNIT:
+        if (order_target_is(world, order, OBJECT_UNIT)) for_each_unit(world, order, true, do_attack_unit);
+        break;
+    case ORDER_ATTACK_BUILDING:
+        if (order_target_is(world, order, OBJECT_BUILDING)) for_each_unit(world, order, true, do_attack_building);
+        break;
     case ORDER_ATTACK_TILE: for_each_unit(world, order, true, do_attack_tile); break;
     case ORDER_HARVESTER_TO_REFINERY: for_each_unit(world, order, true, do_to_refinery); break;
     case ORDER_GUARD: for_each_unit(world, order, true, do_guard); break;
@@ -458,34 +568,31 @@ void order_execute(World *world, const Order *order)
     case ORDER_RETREAT: for_each_unit(world, order, true, do_retreat); break;
     case ORDER_STOP_UNITS: for_each_unit(world, order, true, do_stop); break;
     case ORDER_REPAIR_UNIT: for_each_unit(world, order, false, do_repair_unit); break;
-    case ORDER_SPECIAL_ACTION: for_each_unit(world, order, true, do_special_action); break;
-    case ORDER_ALLY:
-        if (order->target_side < SIDE_COUNT && order->target_side != order->side) {
-            uint8_t *mine = &world->diplomacy[order->side][order->target_side];
-            if (*mine == 0) {
-                *mine = 1;
-                world->diplomacy[order->target_side][order->side] = 1;
-            } else {
-                *mine = 0;
-            }
-        }
-        break;
+    case ORDER_SPECIAL_ACTION: do_special_action(world, side, order); break;
+    case ORDER_ALLY: do_alliance(world, side, order); break;
     case ORDER_STOP_BUILDINGS:
     case ORDER_BUILDING_ATTACK_UNIT:
     case ORDER_BUILDING_ATTACK_BUILDING:
+        /* 0x43fe89 / 0x43ff14 / 0x440021: stop sets building state 2 and
+           keeps the target; an attack needs a unit target without flags
+           0x400140 or a building target, and is taken by buildings with a
+           turret picture (template +0x18 != -1) that are not the target */
+        if (order->type == ORDER_BUILDING_ATTACK_UNIT && !order_target_is(world, order, OBJECT_UNIT)) break;
+        if (order->type == ORDER_BUILDING_ATTACK_BUILDING && !order_target_is(world, order, OBJECT_BUILDING)) break;
         for (int i = 0; i < order->count && i < ORDER_MAX_ENTRIES; i++) {
             GameObject *object = building_of(world, order->side, (uint16_t)order->list[i]);
             if (object == NULL || object->as.building.state == BUILDING_STATE_DYING) continue;
             Building *building = &object->as.building;
             if (order->type == ORDER_STOP_BUILDINGS) {
                 building->state = BUILDING_STATE_IDLE;
-                building->target_index = NO_OBJECT;
-            } else if (world->data->templates.buildings[building->template_index].is_turret) {
-                building->target_side = order->target_side;
-                building->target_index = order->target_index;
-                building->state = order->type == ORDER_BUILDING_ATTACK_UNIT ? BUILDING_STATE_ATTACK_UNIT
-                                                                            : BUILDING_STATE_ATTACK_BUILDING;
+                continue;
             }
+            if (world->data->templates.buildings[building->template_index].turret_element == -1) continue;
+            if (order->side == order->target_side && order->list[i] == order->target_index) continue;
+            building->state = order->type == ORDER_BUILDING_ATTACK_UNIT ? BUILDING_STATE_ATTACK_UNIT
+                                                                        : BUILDING_STATE_ATTACK_BUILDING;
+            building->target_side = order->target_side;
+            building->target_index = order->target_index;
         }
         break;
     case ORDER_SET_PRIMARY: {

@@ -3,6 +3,7 @@
    behaviour that the comparison changed. Synthetic templates only. */
 #include "core/building.h"
 #include "core/combat.h"
+#include "core/orders.h"
 #include "core/side.h"
 #include "core/specials.h"
 #include "core/transport.h"
@@ -314,8 +315,51 @@ static void test_type_six_crate_not_counted(void)
     free(data);
 }
 
+static Order unit_list_order(int type, int side, uint16_t unit)
+{
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = (uint8_t)type;
+    order.side = (uint8_t)side;
+    order.target_index = NO_OBJECT;
+    order.count = 1;
+    order.list[0] = (int16_t)unit;
+    return order;
+}
+
+/* Orders 23 and 24 (0x43f384, 0x43f86c): the fields are written only
+   after SetUnitState accepts, with +0x14 = 1; the guard point is the next
+   tile (blockTo). Order 27 (0x43fae8): a neutral pair (2) is made hostile
+   both ways. */
+static void test_unit_orders_after_acceptance(void)
+{
+    GameData *data = make_data();
+    data->templates.units[TRIKE].primary_weapon = 0;
+    World *world = make_world(data, 8);
+    GameObject *tank = spawn(world, 0, TRIKE, 3, 3);
+    tank->as.unit.next_tile_x = 4;
+    Order guard = unit_list_order(ORDER_GUARD, 0, tank->index);
+    order_execute(world, &guard);
+    EXPECT(tank->as.unit.state == UNIT_STATE_HUNT && tank->as.unit.previous_state == 1);
+    EXPECT(tank->as.unit.saved_destination_x == 4 && tank->as.unit.saved_destination_y == 3);
+    GameObject *harvester = spawn(world, 0, HARVESTER, 5, 5);
+    harvester->as.unit.state = UNIT_STATE_UNLOAD;    /* refuses state 13 */
+    harvester->as.unit.refinery_index = 7;
+    Order home = unit_list_order(ORDER_HARVESTER_TO_REFINERY, 0, harvester->index);
+    home.target_index = 9;
+    order_execute(world, &home);
+    EXPECT(harvester->as.unit.refinery_index == 7);
+    world->diplomacy[0][2] = world->diplomacy[2][0] = 2;
+    Order ally = unit_list_order(ORDER_ALLY, 0, 2);
+    order_execute(world, &ally);
+    EXPECT(world->diplomacy[0][2] == 1 && world->diplomacy[2][0] == 1);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_unit_orders_after_acceptance();
     test_type_six_crate_not_counted();
     test_self_destruct_explosion_at_whole_pixel();
     test_death_hand_spawn_and_burst();
