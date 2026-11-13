@@ -244,20 +244,10 @@ or a port-only behaviour; the owner decides whether it stays),
   through `0x427c70`, which calls the count until it ends; inside a
   phase pause that loop busy-waits up to two seconds per remaining phase
   (`0x427cf2`). The port finishes at once.
-- **awaiting decision — enemy bars after the last mission (original
-  defect, not reproduced).** `CreateScore` (`0x42597d`) takes the enemy
-  from the campaign record of the player's house and `gMissionNumber`,
-  which the win of mission 9 has set to 10: the next house's first
-  record, and for Ordos one record past the 30-record table. The port
-  reads the record when it exists and loads no enemy bars otherwise.
 - **unverified — the practice score's house icons.** The icon comes
   from `0x8c9198`, which the skirmish set-up (`0x43231f`) fills only for
   the player; the computer players would show `mp_at`. The port shows
   each side's house.
-- **unverified — the pressed button's text.** `CButton::Draw` moves the
-  text of a pressed picture down a pixel unless byte `+0x774` is set and
-  both picture names are equal (`0x46dc86`); the meaning of `+0x774` was
-  not traced, the port compares the pictures only.
 - **open — saved-game restart points.** `UISaveGame` outside the game
   writes a header-only save (`0x45d386`); `GetGameSaves` (`0x45db60`)
   lists them in the default colour and `UILoadGame` (`0x45d8b0`) restores
@@ -268,10 +258,13 @@ or a port-only behaviour; the owner decides whether it stays),
   active (`0x489f4b`) and presents through `0x442610`; the port keeps
   playing in the background and scales in SDL. Only Escape skips a film
   (`0x79403b`), as in the original.
-- **open — `SetLanguageTo` and the `aiBar` limit.** `0x468f50` is parsed
-  but ignored (retail never shows the `LANGUAGE` page); the list-box draw
-  limits the skirmish `aiBar` by the selected map (`0x472c33`,
-  unverified).
+- **awaiting decision — `SetLanguageTo` (original defect, not
+  reproduced: it ends the program).** `0x468f50` switches the data
+  directory and reloads the text through the text-form loader
+  (`text.uii`, `0x45ef70`), which the retail data does not have; the
+  port ignores the request. Retail never shows the `LANGUAGE` page.
+- **open — the `aiBar` limit.** The list-box draw limits the skirmish
+  `aiBar` by the selected map (`0x472c33`, unverified).
 - **awaiting decision — the frame pacing (port only).** The original's
   loops are paced by `Flip(DDFLIP_WAIT)`; the port runs a fixed 60 frames
   per second, which the tick schedule, the score count (one point per
@@ -285,6 +278,45 @@ or a port-only behaviour; the owner decides whether it stays),
   original keeps it in the working directory; the port does the same
   unless it runs from the macOS bundle, where it uses the per-user
   directory next to `GameSave`.
+
+- **awaiting decision — a stack emptied in the menus ends the program
+  (port only).** Only RemoveMenu sets `gGameState` 5 when the last page
+  closes (`0x45b63d`); a BackMenu or QuitMenu that empties the stack in
+  the menus leaves the original's menu loop drawing no page for ever
+  (`0x42a64d`). The port asks the application to quit instead.
+- **awaiting decision — fatal errors of the page commands (not
+  reproduced: they end the program).** An out-of-range multi-state value
+  (`'SetfCurrentState()'`, `0x468046`, `0x4657dd`) leaves the state; a
+  BackTo to a page that is not open (`'BackTo error'`, `0x45c254`) does
+  nothing; an eleventh command of a widget (`0x4244e4`) is dropped;
+  EnterText of an unknown string variable (`0x46929b`, a copy from
+  address 0) shows an empty text; a GoBackMenu count above 255 (an 8-bit
+  counter, `0x45baa9`, never ends) closes that many pages. No shipped page
+  reaches any of them.
+- **awaiting decision — GetMapList with no map (original defect, not
+  reproduced: it reads an unset buffer).** With no `map_<name>` text whose
+  file exists, `0x46283d` passes an uninitialised stack buffer to
+  SetNetMap; the port passes an empty name (no map, 'NoMapSelected').
+  StartGame (`0x461fc0`) with an empty `gNetMap` would hand it to
+  LoadMission; the port starts nothing.
+- **awaiting decision — the save slots (port only).** The port keeps ten
+  slots read once into a cache (`refresh_save_slots`), where the original
+  scans `GameSave\S<n>.SAV` / `P<n>.SAV` of the current game type each
+  time a list is built (`0x45db60`, `0x47aa70`) and has no limit; it makes
+  no disk-space test (`GetDiskFreeSpaceA`, `0x45d080`, `NO_FREE_SPACE`).
+- **awaiting decision — the jukebox's rows (original defect, not
+  reproduced).** GetCDTracks skips files without a `music_` text but
+  PlayCDTrack plays the n-th `.aud` of all files (`0x45e610`,
+  `0x45e8d0`), so a row can play another file than its title; the port
+  plays the row's own file. The list is sorted by name (ADR 0004).
+- **open — the menu input routing.** A press goes to every widget class
+  under the pointer and a release to every pressed button (`0x41f970`,
+  `0x41f730`); the port takes the first hit. No right-release deselect
+  (`0x41fc20`), no double-click messages, no 8-bit transparent-pixel hit
+  test (`0x46d460`), no key auto-repeat in edit boxes. Details and the
+  other open widget items (value bar dragging and auto-repeat, list
+  arrows and paging, the AddTextBox split, picture sizes, IsUncovered)
+  are listed in `docs/coverage-v2/menus-ui-engine.md`.
 
 ## Menus: map-selection screen
 

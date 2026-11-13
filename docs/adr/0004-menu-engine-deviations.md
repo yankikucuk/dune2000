@@ -79,3 +79,23 @@ Every shipped single-player page loads and runs from the original
 scripts, and a replacement VQA player can be plugged into the `MOVIE`
 widget later without touching the page flow. The menus show the
 retail art in its own 16-bit colours.
+
+## Review under decision 10 (2026-11-13)
+
+Decision 10 asks for exact behaviour; every substitution above is now
+either exact or awaiting the owner's decision. The comparison with
+engine-spec-v2 is `docs/coverage-v2/menus-ui-engine.md`.
+
+| Substitution | Verdict |
+|---|---|
+| Colour depth, menus in 16-bit colour | exact (0x42a460, 0x4303fa) |
+| Movies | exact for the page flow (CMovie 0x475c70); the extra skip keys Enter and click are port-only, **awaiting decision** (KNOWN-DIFFERENCES, "film playback details") |
+| Animations without a mode | exact; SetMode / StartMode / DoAnimation now follow 0x475570..0x475630 for every mode |
+| Code-built page parts | exact (0x427da0, 0x425dc0, 0x425380, 0x425630) |
+| Saved games | **awaiting decision**: the port's own save format (ADR 0002), the save list read from ten cached slots instead of the S<n> / P<n> files per game type (0x45db60), no header-only saves from the menus (0x45d386), no disk-space test (0x45d080) |
+| `PlaySample` | exact: code 0xd3 has no handler in any executor (case 116) |
+| Main menu without network | **awaiting decision**: the original replaces `startMultiplayer` by Practice only where DirectPlay is missing (0x47a320); with network play deferred the port always takes that branch |
+| Network and CD checks | **awaiting decision**: the CD is always found (CheckForCD 0x47af60, RetryCDInDrive queues BackMenu); network, modem and online commands do what their single-player path does, which for most is nothing |
+| Jukebox | **awaiting decision**: the list is sorted by file name, and a row plays its own file, where the original plays the n-th `.aud` of all files (0x45e610, 0x45e8d0) |
+| Tooltip colours in 16-bit mode | **awaiting decision** (in-game interface, area 9) |
+| Page music | moved to the application: `main.c` follows the top page as OpenPage / ClosePage do (0x45b88b, 0x45b2e2) |
