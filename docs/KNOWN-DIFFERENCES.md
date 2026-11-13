@@ -104,6 +104,27 @@ or a port-only behaviour; the owner decides whether it stays),
   red of the health line, and `0x50f0ae`), so from then on health lines
   below a third would be black in 16-bit mode. The port keeps the reused
   record's delay, as the original does, and leaves the stray write out.
+- **awaiting decision — area-9 draws that would end the program or copy
+  out of bounds (original defects, not reproduced).** SetPixelOnRadar8 /
+  16 (`0x44b0f0`, `0x44b190`) end the program for a cell outside the
+  radar image ('Invalid coord'); the port writes nothing. UpdateIconImage
+  (`0x40dba0`) copies `x1 - x0` pixels as an unsigned count, so a sector
+  whose start lies past its end (never passed: the progress only grows)
+  would copy a huge block; the port copies nothing for it, and its
+  'Invalid format' (a source that is not 8-bit) copies nothing either.
+  The starport page (`0x40ee80`) indexes the stock, the icons and the
+  digits with an empty offer slot's -1; the port shows the blank icon.
+- **awaiting decision — the first picture of the build clocks (port
+  only).** The eleven clock images (`g_781cd4`, `g_6de398[10]`) are read
+  from the resource stream at `0x449ba5` / `0x449bfc`; the port starts
+  them all from the construction picture of DATA.R8 / .R16. Every clock
+  is painted in full before it is first shown (a page's first frame
+  rebuilds), so the start picture shows only through a unit clock slot
+  whose entry starts mid-way in the incremental mode.
+- **awaiting decision — both depths of the radar and the build clocks
+  (port only).** The original keeps those images at the game's depth; the
+  port keeps an 8-bit and a 16-bit copy side by side, each with its own
+  mode's rules, so a frame of either depth shows what that mode would.
 - **kept as original (original defect), awaiting decision — production
   clock rows.** `UpdateIconImage` (`0x40dba0`) never reaches the top row
   of an icon nor the rows below `cy + cy - 2`; the icon of the record in
@@ -117,12 +138,11 @@ or a port-only behaviour; the owner decides whether it stays),
 - **open — unmodelled variables of the saved interface block.** A saved
   game keeps the interface block `0x50efa0..0x50eff3` (`0x42977c`, read
   back at `0x429bab`); the port saves its counterpart of every variable it
-  models (`SavedInterface`, `src/core/save_game.h`). Not modelled: the
-  sidebar page drawn last frame `0x50efa4` (copied from `0x50efa0` at
-  `0x431032`, tested at `0x430f82` / `0x430fd6` to choose a full sidebar
-  redraw, cleared by the load at `0x429bb8`); the port draws the whole
-  sidebar every frame. `0x50efcc..0x50efeb` (32 bytes) have no instruction
-  referring to them in `text.asm`; the port has nothing to keep for them.
+  models (`SavedInterface`, `src/core/save_game.h`). The sidebar page
+  drawn last frame `0x50efa4` is kept by the hud (`HudClocks.page_drawn`)
+  and cleared at a load as at `0x429bb8`, so it is not part of the saved
+  block. `0x50efcc..0x50efeb` (32 bytes) have no instruction referring to
+  them in `text.asm`; the port has nothing to keep for them.
 - **no difference — sell-mode capture.** The capture path of sell mode
   on another side's building (`0x42cf68`, `0x4565f0`) needs byte
   `0x4e6cc8` at 0, which is 1 in the file and never written; it is dead
@@ -214,15 +234,18 @@ or a port-only behaviour; the owner decides whether it stays),
   shadow key.** A 16-bit source word 0x001f writes
   `(uint8_t)((uint8_t)(d >> 1) & 0xef)`: the high byte becomes 0
   (`0x417fc8`); it matters for the 16-bit sonic lens image only.
-- **open — scratch writes into colour tables.** BlitTImage, the masked
-  and grey blitters write the frame pixel into entries 0 / 1 of the
-  current remap table, the grey map or the image's palette before each
-  pixel (`0x417dd3`, `0x418241`, `0x41adea`, `0x41d36d`). The port does
-  not keep those writes; they are visible only through blits that read
-  entry 1 (or 0) without writing it: the sidebar page icons
-  (`BlitClipToImages(..., 1, 0)`, 09 sidebar-panels.md) and the 8-bit
-  greyed icons (flag 0 of `0x41a810`, index 0 drawn as the stale
-  `gGreyMap_510300[0]`). Area 9.
+- **no difference — scratch writes into colour tables.** BlitTImage, the
+  masked and grey blitters write the frame pixel into entries 0 / 1 of
+  the current remap table, the grey map or the image's palette before
+  each pixel (`0x417dd3`, `0x418241`, `0x41adea`, `0x41d36d`). The one
+  read that shows it, an 8-bit picture blitted transparent without
+  shadow with index-1 pixels (the hidden sidebar buttons of UI_ENG.R8,
+  `0x40f4b0`), now draws the scratch entry 1 of the current remap table
+  (`image_blit_remap_entry1`, `src/render/image_blit.c`). The other reads
+  find no pixel of that index in the shipped data: no icon of DATA.R8 /
+  .R16 has an index-0 or index-1 pixel (the greyed icons, flag 0 of
+  `0x41a810`, and the opaque 8 -> 16 icon blits), and every UI_ENG.R16
+  picture has its own palette, written by no other keyed blit.
 - **open — exact 16-bit colours of shapes and text.** FillRect,
   DrawHLine / DrawVLine, DrawRectFrame, DrawBevelBox and DrawString take
   `0x00RRGGBB` and write `ColourToPixel16` words in 16-bit mode
@@ -469,14 +492,6 @@ or a port-only behaviour; the owner decides whether it stays),
   icons' (`0x4555a0`, `0x4555f0`, more than 60) and 'MyVersionOf...
   didn't find ...' (`0x455370`, `0x455490`). The port refuses the order or
   adds nothing and goes on.
-- **open — the sidebar shows the icons in group order (interface).**
-  BuildableSet now keeps the two icon lists in the original's template
-  order (`Side.building_icons` / `unit_icons`, `+0x260bc` / `+0x261b4`),
-  and QueueSpecialUnits (`0x42e550`) picks in that order; the sidebar
-  (`src/interface/interface.c`, `interface_buildable_buildings` /
-  `interface_buildable_units`) still lists the per-group maps by group
-  number. Both orders agree while every group's templates come before
-  the next group's.
 - **awaiting decision — a ninth starport group (not reproduced: writes
   past the list).** ISideList `0x4576c0` tests the count only above 8
   (`cmp 8; jbe`), so a ninth group lands in the first upgrade word and is

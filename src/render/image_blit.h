@@ -56,6 +56,17 @@ void image_blit_set_house_ramp(const ResourceImage *image, const uint16_t ramp[1
 void image_blit_keyed(Framebuffer *buffer, const ClipRect *clip, int x, int y, const ResourceImage *image,
                       const uint8_t *remap, const ShadeTables *shade);
 
+/* What entry 1 of an 8-bit remap table holds now (NULL: the identity
+   table 0x6de160): the last shadow pixel an 8 -> 8 keyed or masked blit
+   wrote through that table, else the table's own entry. */
+uint8_t image_blit_remap_entry1(const uint8_t *remap);
+
+/* BlitClipToImages (0x418720) with transparency and no shadow, 8 -> 8,
+   clipped to the screen: index 0 keeps the frame, index 1 draws the
+   table's scratch entry 1 (faithful quirk: whatever the last shadow left
+   there), any other index goes through `remap` (NULL: the identity). */
+void image_blit_transparent_remap(Framebuffer *buffer, int x, int y, const ResourceImage *image, const uint8_t *remap);
+
 /* BlitTImageCopy (0x41a420): opaque rows, 16 -> 16 and 8 -> 8 (the tiles). */
 void image_blit_copy(Framebuffer *buffer, const ClipRect *clip, int x, int y, const ResourceImage *image);
 

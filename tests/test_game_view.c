@@ -552,25 +552,55 @@ static void test_score_panel_lines(void)
     free(data);
 }
 
+/* A clock swept from 0 to `angle` over a blank image: whether pixel
+   (x, y) was copied from the icon. */
+static bool sweep_revealed(int x, int y, int angle)
+{
+    static uint8_t icon_pixels[ICON_WIDTH * ICON_HEIGHT];
+    memset(icon_pixels, 9, sizeof icon_pixels);
+    ResourceImage icon = {ICON_WIDTH, ICON_HEIGHT, 0, 0, 8, icon_pixels, NULL, 0, 0};
+    static HudClock clock;
+    memset(&clock, 0, sizeof clock);
+    clock.width = ICON_WIDTH;
+    clock.height = ICON_HEIGHT;
+    hud_update_icon_image(&clock, &icon, NULL, 0, (unsigned)angle);
+    return clock.pixels[y * ICON_WIDTH + x] == 9;
+}
+
 /* UpdateIconImage (0x40dba0): the clock's quadrants from 12 o'clock, the
-   tangent edges per row, and the rows it never reaches. */
+   tangent edges per row, the rows it never reaches, and the sweep in
+   steps (the incremental mode of BlitUIIcons) giving the same picture. */
 static void test_production_sweep(void)
 {
-    const int w = 60, h = 47, cx = 30, cy = 23;
-    EXPECT(!hud_sweep_revealed(cx, cy - 5, w, h, 0));
-    EXPECT(hud_sweep_revealed(cx, cy - 5, w, h, 1) == false);           /* tan 1 deg * 5 rows < 1 pixel */
-    EXPECT(hud_sweep_revealed(cx + 3, cy - 5, w, h, 45));                /* x < 5 * 255 >> 8 (tan 45 truncates to 255) */
-    EXPECT(!hud_sweep_revealed(cx + 4, cy - 5, w, h, 45));
-    EXPECT(hud_sweep_revealed(w - 1, cy - 1, w, h, 90));                 /* tan 89 reaches the edge */
-    EXPECT(!hud_sweep_revealed(cx + 1, cy + 1, w, h, 90));
-    EXPECT(hud_sweep_revealed(cx + 1, cy + 1, w, h, 180));
-    EXPECT(!hud_sweep_revealed(cx - 1, cy + 1, w, h, 180));
-    EXPECT(hud_sweep_revealed(cx - 1, cy + 1, w, h, 270));
-    EXPECT(!hud_sweep_revealed(cx - 1, cy - 5, w, h, 270));
-    EXPECT(hud_sweep_revealed(cx - 1, cy - 5, w, h, 360));
-    EXPECT(!hud_sweep_revealed(cx + 3, 0, w, h, 360));                   /* the top row stays grey */
-    EXPECT(!hud_sweep_revealed(cx + 3, h - 1, w, h, 360));               /* so do the last rows */
-    EXPECT(hud_sweep_revealed(cx + 3, cy + cy - 2, w, h, 360));
+    const int w = ICON_WIDTH, h = ICON_HEIGHT, cx = 30, cy = 23;
+    EXPECT(!sweep_revealed(cx, cy - 5, 0));
+    EXPECT(!sweep_revealed(cx, cy - 5, 1));                 /* tan 1 deg * 5 rows < 1 pixel */
+    EXPECT(sweep_revealed(cx + 3, cy - 5, 45));             /* x < 5 * 255 >> 8 (tan 45 truncates to 255) */
+    EXPECT(!sweep_revealed(cx + 4, cy - 5, 45));
+    EXPECT(sweep_revealed(w - 1, cy - 1, 90));              /* tan 89 reaches the edge */
+    EXPECT(!sweep_revealed(cx + 1, cy + 1, 90));
+    EXPECT(sweep_revealed(cx + 1, cy + 1, 180));
+    EXPECT(!sweep_revealed(cx - 1, cy + 1, 180));
+    EXPECT(sweep_revealed(cx - 1, cy + 1, 270));
+    EXPECT(!sweep_revealed(cx - 1, cy - 5, 270));
+    EXPECT(sweep_revealed(cx - 1, cy - 5, 360));
+    EXPECT(!sweep_revealed(cx + 3, 0, 360));                /* the top row stays grey */
+    EXPECT(!sweep_revealed(cx + 3, h - 1, 360));            /* so do the last rows */
+    EXPECT(sweep_revealed(cx + 3, cy + cy - 2, 360));
+    /* 16-bit: the icon's palette word lands in the 16-bit image */
+    static uint8_t icon_pixels[ICON_WIDTH * ICON_HEIGHT];
+    static uint16_t palette[256];
+    memset(icon_pixels, 4, sizeof icon_pixels);
+    palette[4] = 0x1234;
+    ResourceImage icon = {ICON_WIDTH, ICON_HEIGHT, 0, 0, 8, icon_pixels, palette, 0, 0};
+    static HudClock whole, steps;
+    memset(&whole, 0, sizeof whole);
+    whole.width = steps.width = ICON_WIDTH;
+    whole.height = steps.height = ICON_HEIGHT;
+    hud_update_icon_image(&whole, &icon, &icon, 0, 300);
+    EXPECT(whole.rgb[(cy + 1) * w + cx + 1] == 0x1234 && whole.pixels[(cy + 1) * w + cx + 1] == 4);
+    for (unsigned angle = 0; angle < 300; angle += 7) hud_update_icon_image(&steps, &icon, &icon, angle, angle + 7 > 300 ? 300 : angle + 7);
+    EXPECT(memcmp(whole.pixels, steps.pixels, sizeof whole.pixels) == 0 && memcmp(whole.rgb, steps.rgb, sizeof whole.rgb) == 0);
 }
 
 /* 0x455e57 .. 0x455e8f: without a primary yard the home view takes the

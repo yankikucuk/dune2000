@@ -94,6 +94,56 @@ static uint8_t remapped(const uint8_t *remap, uint8_t index)
     return remap != NULL ? remap[index] : index;
 }
 
+/* The scratch entry 1 of the 8-bit remap tables (gRemap_79416c): the
+   8 -> 8 shadow writes the halved frame pixel into entry 1 of the current
+   table before it draws it (BlitTImage 0x418241, the masked blit
+   0x41d36d), and the table keeps it. Up to REMAP_SCRATCH_TABLES tables
+   are followed (the identity, NULL here, and the eight side colours). */
+#define REMAP_SCRATCH_TABLES 16
+static struct {
+    const uint8_t *table;
+    uint8_t entry1;
+    bool used;
+} remap_scratch[REMAP_SCRATCH_TABLES];
+
+static void note_remap_entry1(const uint8_t *remap, uint8_t value)
+{
+    int free_slot = -1;
+    for (int i = 0; i < REMAP_SCRATCH_TABLES; i++) {
+        if (remap_scratch[i].used && remap_scratch[i].table == remap) {
+            remap_scratch[i].entry1 = value;
+            return;
+        }
+        if (!remap_scratch[i].used && free_slot < 0) free_slot = i;
+    }
+    if (free_slot < 0) return;
+    remap_scratch[free_slot].table = remap;
+    remap_scratch[free_slot].entry1 = value;
+    remap_scratch[free_slot].used = true;
+}
+
+uint8_t image_blit_remap_entry1(const uint8_t *remap)
+{
+    for (int i = 0; i < REMAP_SCRATCH_TABLES; i++) {
+        if (remap_scratch[i].used && remap_scratch[i].table == remap) return remap_scratch[i].entry1;
+    }
+    return remapped(remap, 1);
+}
+
+void image_blit_transparent_remap(Framebuffer *buffer, int x, int y, const ResourceImage *image, const uint8_t *remap)
+{
+    if (!drawable(image) || image->depth != 8) return;
+    for (int row = 0; row < image->height; row++) {
+        for (int column = 0; column < image->width; column++) {
+            int sx = x + column, sy = y + row;
+            if (sx < 0 || sx >= SCREEN_WIDTH || sy < 0 || sy >= SCREEN_HEIGHT) continue;
+            uint8_t s = image->pixels[row * image->width + column];
+            if (s == 0) continue;
+            buffer->pixels[sy * SCREEN_WIDTH + sx] = s == 1 ? image_blit_remap_entry1(remap) : remapped(remap, s);
+        }
+    }
+}
+
 void image_blit_keyed(Framebuffer *buffer, const ClipRect *clip, int x, int y, const ResourceImage *image,
                       const uint8_t *remap, const ShadeTables *shade)
 {
@@ -117,8 +167,12 @@ void image_blit_keyed(Framebuffer *buffer, const ClipRect *clip, int x, int y, c
             } else if (image->depth == 8) {
                 uint8_t *d = &buffer->pixels[target];
                 uint8_t s = image->pixels[source];
-                if (s == 1) *d = shade->half[*d];
-                else if (s != 0) *d = remapped(remap, s);
+                if (s == 1) {
+                    *d = shade->half[*d];
+                    note_remap_entry1(remap, *d);
+                } else if (s != 0) {
+                    *d = remapped(remap, s);
+                }
             }
         }
     }
@@ -340,6 +394,7 @@ void image_blit_masked(Framebuffer *buffer, const ClipRect *clip, int x, int y, 
                 if (m == 0 || s == 0) continue;
                 uint8_t *d = &buffer->pixels[target];
                 *d = s == 1 ? shade->half[*d] : remapped(remap, s);
+                if (s == 1) note_remap_entry1(remap, *d);
             }
         }
     }

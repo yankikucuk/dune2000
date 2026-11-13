@@ -380,25 +380,25 @@ static void test_drawing(void)
     EXPECT(assets->grey_remap[YARD_VALUE] == GREY_VALUE && assets->grey_remap[BARRACKS_VALUE] == GREY_VALUE);
     Framebuffer *buffer = calloc(1, sizeof *buffer);
     framebuffer_set_palette(buffer, &data->palette);
-    HudRadarPicture *radar_picture = calloc(1, sizeof *radar_picture);    /* the radar area carried between frames */
+    HudKept *kept = calloc(1, sizeof *kept);    /* what the frames carry over */
 
     /* both types can be upgraded: colour; the empty slots: the blank icon */
-    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
     EXPECT(slot_pixel(buffer, 0) == YARD_VALUE && slot_pixel(buffer, 1) == BARRACKS_VALUE);
     for (int slot = 2; slot < STARPORT_OFFERS; slot++) EXPECT(slot_pixel(buffer, slot) == BLANK_VALUE);
     /* the yard's next level out of the tech level: its greyscale copy */
     side->tech_level = 5;
-    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
     EXPECT(slot_pixel(buffer, 0) == GREY_VALUE && slot_pixel(buffer, 1) == BARRACKS_VALUE);
     side->tech_level = 9;
     /* while an upgrade runs every other slot is grey, upgradable or not (0x40f2e6) */
     EXPECT(production_pick_upgrade(world, side, TYPE_YARD));
-    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
     EXPECT(slot_pixel(buffer, 1) == GREY_VALUE);
     EXPECT(slot_pixel(buffer, 0) == GREY_VALUE);    /* the clock at 0: all grey */
     /* without a barracks its slot is blank (0x40f1d5) */
     side->buildings_of_type[TYPE_BARRACKS] = 0;
-    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
     EXPECT(slot_pixel(buffer, 1) == BLANK_VALUE);
     /* 0x40f4b0: a button shows the picture of its state, the held-down one
        only in state 2; Repair looks up while its mode is on */
@@ -407,12 +407,35 @@ static void test_drawing(void)
     ui->buttons[UI_BUTTON_REPAIR].down.pixels = held_picture;
     int repair_at = (ui->buttons[UI_BUTTON_REPAIR].y + 4) * SCREEN_WIDTH + ui->buttons[UI_BUTTON_REPAIR].x + 4;
     interface->cursor_mode = CURSOR_MODE_REPAIR;
-    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
     EXPECT(buffer->pixels[repair_at] == 1);
     interface->button_state[UI_BUTTON_REPAIR] = 2;
-    hud_draw_sidebar(buffer, interface, world, data, assets, radar_picture);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
     EXPECT(buffer->pixels[repair_at] == 7);
-    free(radar_picture);
+
+    /* the clock of the upgrade record (0x40f0f8, the building clock): in
+       full after a page change, then per frame only the sector previous
+       >> 6 .. progress >> 6, so a jump of the previous progress leaves a
+       gap until the next full rebuild (two frames after the menus close) */
+    int clock_x = BUILDING_COLUMN_X + ICON_WIDTH / 2, clock_y = ICON_COLUMN_Y + ICON_HEIGHT / 2;
+#define CLOCK_PIXEL(dx, dy) buffer->pixels[(clock_y + (dy)) * SCREEN_WIDTH + clock_x + (dx)]
+    interface->sidebar_page = PAGE_BUILD;
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
+    interface->sidebar_page = PAGE_UPGRADE;
+    side->upgrade_build.progress = 90 << 6;
+    side->upgrade_build.previous_progress = 0;
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
+    EXPECT(CLOCK_PIXEL(10, -10) == YARD_VALUE && CLOCK_PIXEL(10, 10) == GREY_VALUE && CLOCK_PIXEL(-10, 10) == GREY_VALUE);
+    side->upgrade_build.previous_progress = 180 << 6;
+    side->upgrade_build.progress = 270 << 6;
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);
+    EXPECT(CLOCK_PIXEL(10, 10) == GREY_VALUE && CLOCK_PIXEL(-10, 10) == YARD_VALUE && CLOCK_PIXEL(10, -10) == YARD_VALUE);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, true);     /* under the menus: kept as it is */
+    EXPECT(CLOCK_PIXEL(10, 10) == GREY_VALUE);
+    hud_draw_sidebar(buffer, interface, world, data, assets, kept, false);    /* the menus closed: rebuilt */
+    EXPECT(CLOCK_PIXEL(10, 10) == YARD_VALUE && CLOCK_PIXEL(-10, -10) == GREY_VALUE);
+#undef CLOCK_PIXEL
+    free(kept);
     free(buffer);
     free(assets);
     free(interface);

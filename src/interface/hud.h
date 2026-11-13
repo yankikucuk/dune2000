@@ -83,15 +83,65 @@ void hud_forget_radar_picture(HudRadarPicture *picture);
 void hud_draw_radar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
                     const HudAssets *assets, HudRadarPicture *picture);
 
-/* Draw the sidebar, top bar and radar (after the map); `radar_picture`
-   carries the radar area over to the next frame. */
-void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
-                      const HudAssets *assets, HudRadarPicture *radar_picture);
+/* A build clock (g_781cd4 for the building record and the upgrade page,
+   g_6de398[k] for unit queue entry k): an image the size of an icon that
+   holds the greyed icon with the produced sector copied back in colour.
+   The original keeps it between frames at the game's depth; the port
+   keeps both depths. */
+typedef struct HudClock {
+    int width, height;
+    uint8_t pixels[ICON_WIDTH * ICON_HEIGHT];    /* 8-bit mode */
+    uint16_t rgb[ICON_WIDTH * ICON_HEIGHT];      /* 16-bit mode */
+} HudClock;
 
-/* UpdateIconImage (0x40dba0): whether the production clock has turned
-   pixel (x, y) of a width x height icon back to colour at `angle` degrees
-   (progress >> 6), quadrant by quadrant with the 8.8 tangent table. */
-bool hud_sweep_revealed(int x, int y, int width, int height, int angle);
+typedef struct HudClocks {
+    bool ready;                          /* the images have their size and first picture */
+    HudClock building;
+    HudClock units[UNIT_QUEUE_SLOTS];
+    int page_drawn;                      /* 0x50efa4: the page drawn in the last frame that drew the game, 0 none */
+    int redraw_frames;                   /* 0x510414 / 0x510418: frames still drawn in full after the menus closed */
+    bool menus_were_open;
+} HudClocks;
+
+/* The sidebar buttons as the back buffer holds them (DrawSidebarButtons
+   0x40f4b0 draws a button only when its state changed): the state last
+   drawn (+0x15, 3 at game start, 0x430814) and the pixels of the button
+   rectangles in the depth they were drawn in. */
+typedef struct HudButtonPicture {
+    bool kept;
+    bool true_colour;
+    uint8_t drawn_state[UI_BUTTON_COUNT];
+    uint8_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    uint16_t rgb[SCREEN_WIDTH * SCREEN_HEIGHT];
+} HudButtonPicture;
+
+/* What the original's back buffer and interface images keep from frame to
+   frame: the radar area, the build clocks and the sidebar buttons. */
+typedef struct HudKept {
+    HudRadarPicture radar;
+    HudClocks clocks;
+    HudButtonPicture buttons;
+} HudKept;
+
+/* A new game or a loaded one: the radar area black, the clocks to be
+   rebuilt (0x50efa4 = 0), every button to be drawn again. */
+void hud_forget_kept(HudKept *kept);
+
+/* Draw the sidebar, top bar and radar (after the map). `menus_open`: the
+   frame is drawn under the in-game menus, where the original skips the
+   game's draws (0x430e0f): the clocks and the page drawn last stay as
+   they are, and the first two frames after the menus close rebuild the
+   clocks (0x510414, two frames by 0x510418). */
+void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                      const HudAssets *assets, HudKept *kept, bool menus_open);
+
+/* UpdateIconImage (0x40dba0): copy the sector `from` .. `to` (degrees
+   clockwise from 12 o'clock, progress >> 6) of the icon into the clock,
+   quadrant by quadrant with the 8.8 tangent table (0x6d1ce8), the 8-bit
+   icon's bytes into the 8-bit image and the 16-bit file's icon through its
+   palette into the 16-bit image (either icon may be NULL). Faithful
+   quirks: the top row and the rows below cy + cy - 2 are never reached. */
+void hud_update_icon_image(HudClock *clock, const ResourceImage *icon8, const ResourceImage *icon16, unsigned from, unsigned to);
 
 /* The pointer's animation, one pair for the game and the menus as in the
    original: the frame 0x50b7c0 (0..7) and the draw count 0x50b7c4. */

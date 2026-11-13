@@ -1,8 +1,10 @@
 /* The interface overlays of area 9 (engine-spec-v2
    09-interface-ingame/pointer-and-overlays.md): the pointer's animation
-   and keys, and the tool tip box's exact colours. */
+   and keys, the tool tip box's exact colours, and the sidebar buttons of
+   sidebar-panels.md (DrawSidebarButtons 0x40f4b0). */
 #include "interface/hud.h"
 #include "interface/tooltip.h"
+#include "render/image_blit.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -94,9 +96,85 @@ static void test_tip_box_colours(void)
     free(buffer);
 }
 
+/* DrawSidebarButtons (0x40f4b0): a button is drawn only when its state
+   changed, transparently over what the frame kept (not over the
+   background); in 8-bit index 1 is the scratch entry 1 of the current
+   remap table and the other indexes go through it: the side 7 colour's
+   table on the starport and upgrade pages, the identity on the build page
+   (BlitUIIcons sets it). */
+static void test_sidebar_buttons(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 1);
+    world->map.width = world->map.height = 16;
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    static UiResource ui;
+    static const uint8_t up[4] = {5, 5, 5, 5}, hidden[4] = {0, 1, 250, 9};
+    UiButtonImages *repair = &ui.buttons[UI_BUTTON_REPAIR];
+    repair->x = 500;
+    repair->y = 150;
+    repair->up = repair->down = (ResourceImage){2, 2, 0, 0, 8, up, NULL, 0, 0};
+    repair->hidden = (ResourceImage){2, 2, 0, 0, 8, hidden, NULL, 0, 0};
+    static ShadeTables shade;
+    for (int i = 0; i < 256; i++) shade.half[i] = (uint8_t)(i / 2);
+    for (int c = 0; c < 8; c++) {
+        for (int i = 0; i < 256; i++) shade.house[c][i] = (uint8_t)i;
+    }
+    int colour = world->sides[7].colour & 7;
+    shade.house[colour][250] = 77;
+    static uint8_t background[SCREEN_WIDTH * SCREEN_HEIGHT];
+    static Font font;
+    static Palette palette;
+    HudAssets assets;
+    memset(&assets, 0, sizeof assets);
+    assets.ui = &ui;
+    assets.background = background;
+    assets.font = &font;
+    assets.font_colour = &font;
+    assets.palette = &palette;
+    assets.shade = &shade;
+    HudKept *kept = calloc(1, sizeof *kept);
+    hud_forget_kept(kept);
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+#define BUTTON_PIXEL(dx, dy) buffer->pixels[(150 + (dy)) * SCREEN_WIDTH + 500 + (dx)]
+    interface->sidebar_page = PAGE_UPGRADE;
+    interface->button_state[UI_BUTTON_REPAIR] = 1;
+    hud_draw_sidebar(buffer, interface, world, data, &assets, kept, false);
+    EXPECT(BUTTON_PIXEL(0, 0) == 5);
+    /* a shadow pixel through the side 7 table leaves half of 40 in its entry 1 */
+    static const uint8_t shadow = 1;
+    ResourceImage dot = {1, 1, 0, 0, 8, &shadow, NULL, 0, 0};
+    buffer->pixels[10 * SCREEN_WIDTH + 10] = 40;
+    const ClipRect screen = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
+    image_blit_keyed(buffer, &screen, 10, 10, &dot, shade.house[colour], &shade);
+    EXPECT(image_blit_remap_entry1(shade.house[colour]) == 20);
+    interface->button_state[UI_BUTTON_REPAIR] = 0;
+    hud_draw_sidebar(buffer, interface, world, data, &assets, kept, false);
+    EXPECT(BUTTON_PIXEL(0, 0) == 5 && BUTTON_PIXEL(1, 0) == 20 && BUTTON_PIXEL(0, 1) == 77 && BUTTON_PIXEL(1, 1) == 9);
+    hud_draw_sidebar(buffer, interface, world, data, &assets, kept, false);    /* no change: not drawn, kept */
+    EXPECT(BUTTON_PIXEL(0, 0) == 5 && BUTTON_PIXEL(1, 0) == 20 && BUTTON_PIXEL(0, 1) == 77);
+    /* on the build page the identity table */
+    interface->sidebar_page = PAGE_BUILD;
+    interface->button_state[UI_BUTTON_REPAIR] = 1;
+    hud_draw_sidebar(buffer, interface, world, data, &assets, kept, false);
+    interface->button_state[UI_BUTTON_REPAIR] = 0;
+    hud_draw_sidebar(buffer, interface, world, data, &assets, kept, false);
+    EXPECT(BUTTON_PIXEL(0, 1) == 250);
+#undef BUTTON_PIXEL
+    free(buffer);
+    free(kept);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_pointer();
     test_tip_box_colours();
+    test_sidebar_buttons();
     return 0;
 }

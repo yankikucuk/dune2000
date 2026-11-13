@@ -293,7 +293,7 @@ typedef struct Session {
     HudAssets hud;
     Interface interface;
     bool clear_input;          /* ClearInputState (0x42a420) is due before the next poll */
-    HudRadarPicture radar_picture;    /* the radar area carried between frames */
+    HudKept kept;                     /* what the back buffer and the clock images carry between frames */
     Audio audio;
     int applied_music_volume;  /* GameLoop's last applied gCDVolume (lastMusic, 0x430ba1) */
     char music_page[32];       /* the top page whose music was last applied */
@@ -459,7 +459,7 @@ static bool start_mission(Session *session)
         started->opponents[side].active = side != local_side && owns;
     }
     interface_init(&session->interface, &session->world, local_side);
-    hud_forget_radar_picture(&session->radar_picture);
+    hud_forget_kept(&session->kept);
     tooltip_init(&session->tooltip);
     /* 0x43088c: the initial view is the side's home (GetSideViewOrigin
        0x455e30, nothing selected), and the four view bookmarks start on it
@@ -650,7 +650,8 @@ static void draw_frame(Framebuffer *buffer, Session *session, bool with_cursor)
     const Resource *tiles = buffer->true_colour && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset;
     framebuffer_clear(buffer, 0);
     game_view_draw(buffer, &session->interface, &session->world, &session->data, &session->shade, tiles, &session->hud);
-    hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud, &session->radar_picture);
+    hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud, &session->kept,
+                     session->menu.page_count > 0);
     tooltip_draw(buffer, &session->tooltip, &session->hud);
     if (with_cursor) {
         hud_draw_pointer(buffer, &session->pointer, session->interface.cursor_id, session->interface.hover_x,
@@ -699,6 +700,8 @@ static void dump_click(Framebuffer *frame, Session *session, int click)
     InputState input = {0};
     input.mouse_x = options->dump_click_x[click];
     input.mouse_y = options->dump_click_y[click];
+    input.left_press_x = input.left_release_x = input.mouse_x;    /* the latches the press and the release keep */
+    input.left_press_y = input.left_release_y = input.mouse_y;
     begin_frame(frame, session, &session->game_palette, true);
     draw_frame(frame, session, false);
     if (right) input.right_pressed = input.right_held = true;
@@ -966,7 +969,7 @@ static bool load_from_slot(Session *session, int slot)
     session->campaign_difficulty = session->world.difficulty;
     menu_set_int(&session->menu, "gDifficultyLevel", session->world.difficulty);
     interface_init(&session->interface, &session->world, session->world.local_side);
-    hud_forget_radar_picture(&session->radar_picture);
+    hud_forget_kept(&session->kept);
     tooltip_init(&session->tooltip);
     interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
     return true;
@@ -1480,7 +1483,7 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
             if (save_game_read(options->save_path, &session->world, &header)) {
                 session->world.data = &session->data;
                 interface_init(&session->interface, &session->world, session->world.local_side);
-                hud_forget_radar_picture(&session->radar_picture);
+                hud_forget_kept(&session->kept);
                 tooltip_init(&session->tooltip);
                 interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
             }
