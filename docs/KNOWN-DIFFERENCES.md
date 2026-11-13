@@ -71,12 +71,17 @@ unarmed unit's chase range; both under "Opponent" below).
   "HOLD") are globals that keep their phase across missions; the port
   keeps them in the interface, which each mission starts afresh.
 - **kept as original (original defect), awaiting decision — a right click
-  on a scroll button can leave one icon in the column.** The build page's
-  right click pages a column by four (`0x42e323 .. 0x42e477`); down with
-  fewer than four icons left below sets the first shown icon to the
-  column's last one (`n - 1`, `0x42e36c` / `0x42e422`) instead of `n - 4`,
-  so that icon stands alone at the top. The port does the same
-  (`src/interface/interface.c`, `page_column`).
+  on a scroll button sets the column to its last icon until the next draw.**
+  The build page's right click pages a column by four (`0x42e323 ..
+  0x42e477`); down with fewer than four icons left below sets the first
+  shown icon to the column's last one (`n - 1`, `0x42e36c` / `0x42e422`)
+  instead of `n - 4`. GameLoop's clamp before the next sidebar draw
+  (`0x430f0f .. 0x430f5d`) brings it back to `n - 4`, so the column is
+  never drawn that way and only the rest of that input pass sees `n - 1`
+  (the value is in a state dump taken after that pass's tick). The port
+  does the same (`src/interface/interface.c`, `page_column` and
+  `interface_draw_steps`; the clamp was missing until the rig's
+  `input-a9v2`, round 4).
 - **awaiting decision — a click on an empty starport slot (original
   defect, not reproduced: memory outside the side).** An empty offer slot
   holds -1 (`0x4576e1`); the left release (`0x42c99a`) and the right
