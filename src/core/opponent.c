@@ -3083,16 +3083,17 @@ static int best_building_to_build(World *world, Opponent *opponent)
     for (int type = 0; type < TYPE_COUNT; type++) {
         if (side->buildable_building[type] < 0) continue;
         int owned = side->buildings_of_type[type];
-        /* 0x4078c5: fild / fdiv at x87 precision, compared before it is
-           stored as a float; an unordered compare counts as "below" */
-        double score = (double)(owned + 1) / (double)opponent_param_f32(opponent, P_BUILD_RATIO + type * 4);
+        /* 0x4078c5: fild / fdiv, then stored as a float (0x4078d6) and
+           compared float to float (0x4078e3): equal ratios keep the earlier
+           icon; an unordered compare counts as "below" */
+        float score = (float)((double)(owned + 1) / (double)opponent_param_f32(opponent, P_BUILD_RATIO + type * 4));
         if (!(credits > stash) && !opponent->pressure) continue;
-        if (!(score < (double)best_score) && !isnan(score)) continue;
+        if (!(score < best_score) && !isnan(score)) continue;
         if ((uint32_t)owned >= (uint32_t)opponent_param_i32(opponent, P_MAX_BUILDINGS + type * 4)) continue;
         int version = building_house_version(world, side, type);
         if (version >= 0 && world->data->templates.buildings[version].kind == BUILDING_KIND_CONCRETE) continue;
         if (!practice && !needs_building(world, opponent, type)) continue;
-        best_score = (float)score;
+        best_score = score;
         best_type = type;
     }
     return best_type;

@@ -1070,6 +1070,32 @@ static void test_building_choice_with_nan_ratio(void)
     free(data);
 }
 
+/* GetBestBuildingToBuild stores each ratio as a float before it compares
+   (0x4078d6, 0x4078e3): two types with BuildRatio 2.06 tie at
+   float(1 / 2.06), so the earlier icon (the windtrap) stays the choice; the
+   unrounded quotient lies below its float and would let the later one win
+   (the rig's sk-6play1-war, tick 18414). */
+static void test_building_choice_ties_in_float(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 9000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x03] = 1;                          /* practice: no NeedBuilding */
+    opponent->params[0x1d45] = 1;                        /* RebuildBuildings */
+    float ratio = 2.06f;
+    memcpy(&opponent->params[0x16cc + TYPE_WINDTRAP * 4], &ratio, 4);
+    memcpy(&opponent->params[0x16cc + TYPE_WALL * 4], &ratio, 4);
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    world_activate_opponent(world, 1);
+    for (int t = 0; t < 64 && !opponent->placement_pending; t++) {
+        world->ticks++;
+        opponent_tick(world, opponent);
+    }
+    EXPECT(opponent->placement_pending && opponent->pending_template == WINDTRAP);
+    free(world);
+    free(data);
+}
+
 /* GetBestUnit (0x402890) takes a unit whose priority is NaN (the x87
    compare is unordered): an AttackUnit group idle for three visits gets
    that unit as its target instead of going home. */
@@ -1321,6 +1347,7 @@ int main(void)
     test_protection_airlift_needs_a_slot();
     test_patrol_box_refusal();
     test_building_choice_with_nan_ratio();
+    test_building_choice_ties_in_float();
     test_best_unit_with_nan_priority();
     test_fremen_raid_takes_busy_units();
     test_upgrade_ignores_the_price();
