@@ -75,7 +75,6 @@ typedef struct Options {
     const char *movies_directory;     /* the CD's MOVIES directory (the .vqa films) */
     char campaign_house;              /* 'A', 'H', 'O' or 0 */
     int mission_number;               /* 1..9 */
-    const char *save_path;            /* F5 writes it, F8 reads it */
     const char *dump_path;
     const char *dump_page;            /* with --dump: draw this menu page instead of the map */
     int dump_mouse_x, dump_mouse_y;   /* with --dump: the pointer rests here (tooltips), -1 none */
@@ -106,7 +105,7 @@ static void print_usage(void)
             "usage: dune2000 --data <Data directory> [--map 2PLAY1 | --map path/to/file.MAP]\n"
             "                [--tileset BLOXBASE] [--attributes TILEATR2] [--mission file.mis]\n"
             "                [--missions <MISSIONS directory> --campaign A|H|O [--mission-number 1]]\n"
-            "                [--save file.sav] [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]\n"
+            "                [--self-test] [--dump frame.ppm [--dump-page MAINMENU] [--dump-mouse X,Y] [--dump-select] [--dump-ticks N] [--dump-battle]\n"
             "                [--dump-click X,Y[,left|right|hold[,T]] ... [--dump-click-ticks N]]   (development: click there, play N more ticks, up to 16 times)\n"
             "                [--dump-campaign A|H|O,N] [--dump-ms 2000]] [--depth 8|16]\n"
             "                (--dump-page with a map or mission: that page above the game, e.g. INGAME)\n"
@@ -175,8 +174,6 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->campaign_house = (char)toupper((unsigned char)argv[++i][0]);
         } else if (strcmp(argv[i], "--mission-number") == 0 && has_value) {
             options->mission_number = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--save") == 0 && has_value) {
-            options->save_path = argv[++i];
         } else if (strcmp(argv[i], "--dump") == 0 && has_value) {
             options->dump_path = argv[++i];
         } else if (strcmp(argv[i], "--depth") == 0 && has_value) {
@@ -1809,7 +1806,6 @@ static void play_interface_speech(Session *session)
    menu pages were open (they are drawn over the frame). */
 static bool step_frame(Session *session, const InputState *input, unsigned now, bool *quit)
 {
-    const Options *options = session->options;
     MenuSystem *menu = &session->menu;
     /* 0x42a705: the LOADING page stays until its transition has ended */
     if (session->start_deferred && !menu->transition.active) {
@@ -1838,27 +1834,6 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
         const TooltipSources sources = {session->hud.ui, &session->attributes, &session->data.text, &session->font,
                                         session->data.font_map};
         tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
-        if (options->save_path != NULL && input->pressed[KEY_F5]) {
-            SaveHeader header;
-            memset(&header, 0, sizeof header);
-            interface_save_state(&session->interface, &header);
-            snprintf(header.description, sizeof header.description, "quick save");
-            snprintf(header.mission_stem, sizeof header.mission_stem, "%s", session->stem);
-            header.house = (uint8_t)session->house;
-            header.mission_number = (uint8_t)session->mission_number;
-            save_game_write(options->save_path, &session->world, &header);
-        }
-        if (options->save_path != NULL && input->pressed[KEY_F8]) {
-            SaveHeader header;
-            if (save_game_read(options->save_path, &session->world, &header)) {
-                session->world.data = &session->data;
-                interface_init(&session->interface, &session->world, session->world.local_side);
-                session->interface.player_name = session->menu.player_name;
-                hud_forget_kept(&session->kept);
-                tooltip_init(&session->tooltip);
-                interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
-            }
-        }
         if (session->interface.menu_requested) {
             /* ESC opens the in-game menu above the paused game (11.4) */
             session->interface.menu_requested = false;

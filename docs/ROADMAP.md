@@ -52,7 +52,9 @@ platforms and passing tests.
     script, side status flags, the automatic outcome, the result banner
     with the countdown, mission progression through the campaign table
     (`--campaign A|H|O`), the mission's own tileset, saved games in the
-    port's format (F5 / F8 with `--save`). Left: the briefing and score
+    port's format (F5 / F8 with `--save`; those keys were removed on
+    2026-11-13 under the owner's decision 24, saves go through the in-game
+    menu). Left: the briefing and score
     pages, the globe, menus and the widget engine (11.2, 11.3, 11.6),
     high scores.
 11. **Special units** (done): the carryall request table with lifts for

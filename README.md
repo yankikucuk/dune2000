@@ -110,8 +110,10 @@ positions, Escape leaves a mode or quits.
 
 `--campaign A|H|O --missions <MISSIONS directory>` plays the campaign of a
 house from the CD's mission files; a won mission advances to the next one,
-a lost one replays (press Enter when the banner shows). `--save file.sav`
-enables F5 / F8 quick save and load (the port's own format, see ADR 0002).
+a lost one replays (press Enter when the banner shows). Games are saved
+and loaded through the in-game menu only, as in the original; the port's
+former F5 / F8 quick save keys (`--save`) were removed on the owner's
+decision 24 and are a Classic candidate (`docs/CLASSIC.md`).
 
 `--map` takes a name under `maps/` or a path to a `.MAP` file; `--mission`
 loads the matching `.MIS` file (houses, diplomacy, cash, tech). The mouse
