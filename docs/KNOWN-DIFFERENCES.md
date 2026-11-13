@@ -1010,14 +1010,16 @@ unarmed unit's chase range; both under "Opponent" below).
   (`0x40620a`) sign-extends the primary weapon byte 0xff and reads the
   bullet table `0x77abc0` at index −1: the range dword is `0x77aba4`, the
   fourth MiscIcon image pointer, a heap address. The rig records it in
-  every original dump since round 3 (chunk `unarmed_range`): `0x027876e2`
-  in every campaign and skirmish run under the rig's Wine Staging prefix
-  (the Wine run's heap address; another Wine version, another system or
-  the 1998 Windows heap may give another value). The port takes that value
-  as the range dword (`UNARMED_RANGE_DWORD`, `src/core/opponent.c`), with
-  the original's 32-bit arithmetic: reach `0x13c3b7`, its square wrapped to
-  `0xa2ca4cd1`, so an unarmed unit (an engineer, a saboteur)
-  with an opponent attack order keeps its chase at any map distance.
+  every original dump since round 3 (chunk `unarmed_range`): its first
+  runs held `0x027876e2`, later runs `0x02b876e2`, `0x033876e2` and, at 8
+  bits, `0x0348586a` (the heap layout follows the run's set-up; another
+  Wine version, another system or the 1998 Windows heap may give other
+  values). The port takes `0x027876e2` as the range dword
+  (`UNARMED_RANGE_DWORD`, `src/core/opponent.c`), with the original's
+  32-bit arithmetic: reach `0x13c3b7`, its square wrapped to `0xa2ca4cd1`,
+  so an unarmed unit (an engineer, a saboteur) with an opponent attack
+  order keeps its chase at any map distance; the other recorded values
+  wrap to squares just as far above any map distance and behave the same.
   `sk-base` (round 2's tick 5411, the computer's engineer) is identical
   over its 9000 ticks.
 - **kept as original (original defect) — the unsigned random spread.**

@@ -1328,12 +1328,14 @@ static void most_appropriate_target(World *world, const Opponent *opponent, uint
 /* The range dword an unarmed unit reads (0x40620a): the primary weapon
    byte 0xff is sign-extended, so the bullet table 0x77abc0 is read at
    index -1, whose range dword is 0x77aba4, the fourth MiscIcon image
-   pointer - a heap address. Its value in the differential test rig's runs
-   of the original under Wine (round 3, every campaign and skirmish run:
-   chunk "unarmed_range" of the dumps) is 0x027876e2; the owner's decision
-   20 (2026-11-13) fixes the port's range to that value, so the 32-bit
-   arithmetic below gives the same reach (0x13c3b7) and the same wrapped
-   square (0xa2ca4cd1) and an unarmed unit keeps its chase as there. */
+   pointer - a heap address. The differential test rig records it in every
+   original dump (chunk "unarmed_range"); its first runs held 0x027876e2,
+   and the owner's decision 20 (2026-11-13) fixes the port's range to that
+   value, so the 32-bit arithmetic below gives the reach 0x13c3b7 and the
+   wrapped square 0xa2ca4cd1 and an unarmed unit keeps its chase as there.
+   Later runs held other addresses (0x02b876e2, 0x033876e2, 0x0348586a at
+   8 bits: the heap layout follows the run's set-up); their squares are
+   just as far above any map distance, so the chase is the same. */
 #define UNARMED_RANGE_DWORD 0x027876e2u
 
 /* The squared range of a unit's longer weapon in tiles, (bullet range >>
