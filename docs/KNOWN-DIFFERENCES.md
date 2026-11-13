@@ -983,6 +983,55 @@ Compared with engine-spec-v2 on 2026-11-13; the table is
   counterpart; the port finds the music directory itself and SDL opens
   the device.
 
+## Data loaders (area 12)
+
+Compared with engine-spec-v2 on 2026-11-13; the table is
+[coverage-v2/data-loaders.md](coverage-v2/data-loaders.md).
+
+- **awaiting decision — no resource.cfg (port only).** LoadResourcePaths
+  `0x413340` reads the data, movie, music, missions and maps prefixes from
+  `resource.cfg`; the port takes them from its options and the
+  environment and looks in candidate directories (`src/main.c`), and
+  opens files ignoring case. The CD gate of ResFopen `0x4134c0` has no
+  counterpart.
+- **awaiting decision — fatal paths of the data loaders (original
+  behaviour, not reproduced: it ends the program).** A missing table, a
+  .MAP wider or higher than 128, a bad stream flag or palette record end
+  the original (Error_412d70 / FileError_412f10). The port refuses the
+  load and reports the file.
+- **awaiting decision — size checks (port only).** The port refuses a
+  table whose size differs from the shipped one (Templates.bin 133 140,
+  VARS 80, TECHPOS 500, TILEDATA 4000, BUILEXP 3300, ARMOUR 2702, SPEED
+  384, COLOURS 256, CIRCLES 680, TILEATR 6400 bytes, a .MAP of
+  `4 + w * h * 4` bytes, a width or height of 0). The original reads its
+  blocks with no check, leaving the rest of a short table as it was.
+- **awaiting decision — one load per program run (port only).** The
+  original reads Templates.bin, the bin tables, DATA.R* and Techpos at
+  every mission start and frees them at the end; the port reads them once.
+  The values are the same (the files do not change and the port never
+  writes the tables); LoadGraphics' 96 random draws are still made at
+  every mission start (`world_init`).
+- **awaiting decision — stream details that the shipped files do not
+  reach.** The shared palette `gLastPalette_78e0ac` of SetTImageToResource
+  `0x449630` carries over from one stream to the next in the original
+  (cleared only by the DATA loader); the port starts each stream without
+  one (no shipped stream begins with a flag-2 image). `src/data/ui_resource.c`
+  gives a flag-2 image no palette (the UI files use flag 1 only). The
+  port's tables stop at their room where LoadDataImages `0x4497b0` writes
+  on (no shipped count exceeds a room). The interface resource is always
+  `UI_ENG.R*`; the original builds `ui_<language>.r*` from the text id
+  `language`.
+- **unverified — short BMP colour tables.** GetPaletteFromBMP `0x4169d0`
+  copies only `count` quads and leaves the rest of the caller's 256-quad
+  buffer as the stack held it; the port reads the bytes after the table
+  for such indexes. Whether a shipped image with a short table (15 files)
+  uses an index past its table was not checked.
+- **awaiting decision — other image files (port only).** `ui_image.c`
+  also decodes 24-bit and colour-mapped TGA files, honours the TGA
+  top-down bit and a negative BMP height; the original accepts only 16-bit
+  TGA files ('Pixel Depth %d not supported' ends the program, only
+  `Regions/O7TEST.TGA`, which no page names) and handles neither flag.
+
 ## Platform
 
 - **unverified — Windows.** The game and all tests cross-compile with
