@@ -43,7 +43,7 @@ typedef struct Order {
 typedef struct OrderQueue {
     Order orders[ORDER_QUEUE_SIZE];
     int count;
-    uint32_t next_sequence;
+    uint32_t next_sequence;      /* the last sequence number given out (0x6b1da0), 0 before the first order */
 } OrderQueue;
 
 /* Queue an order for execution at the current tick plus the latency. */

@@ -6,6 +6,7 @@
 #include "core/explosion.h"
 #include "core/shroud.h"
 #include "core/unit.h"
+#include "core/orders.h"
 #include "core/world.h"
 #include "test_support.h"
 
@@ -463,8 +464,23 @@ static void test_mission_seed(void)
     free(data);
 }
 
+/* sub_444110 stamps ++g_6b1da0 (0x444178): the first order of a mission
+   carries sequence 1 and the counter keeps the last number given. */
+static void test_order_sequence(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    Order order = {.type = ORDER_GUARD, .side = 0};
+    EXPECT(orders_queue(world, &order) && orders_queue(world, &order));
+    EXPECT(world->orders.orders[0].sequence == 1 && world->orders.orders[1].sequence == 2);
+    EXPECT(world->orders.next_sequence == 2);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_order_sequence();
     test_mission_seed();
     test_model_tick_all_sides();
     test_map_objects_in_map_order();

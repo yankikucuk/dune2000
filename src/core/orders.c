@@ -16,7 +16,7 @@ bool orders_queue(World *world, const Order *order)
     if (queue->count >= ORDER_QUEUE_SIZE) return false;
     Order copy = *order;
     copy.execute_tick = world->ticks + (uint32_t)world->order_latency;
-    copy.sequence = queue->next_sequence++;
+    copy.sequence = ++queue->next_sequence;    /* 0x444178: the first order gets 1 */
     queue->orders[queue->count++] = copy;
     return true;
 }
