@@ -139,7 +139,7 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 | Address | Name | Port | Status | Notes |
 |---------|------|------|--------|-------|
 | 0x456200 | sub_456200 (unit to side) | `src/core/unit.c:2321` `unit_transfer_side` | FIXED | The cell code `0x45625c..0x456416` is RemoveUnitTileData's (`unit_remove_tile_data`): an aircraft clears bit 3, not bit 23, as in the original (2026-11-13). |
-| 0x4565f0 | sub_4565f0 (building to side) | `src/core/building.c:1020` `building_capture` | DIFFERENT-kept | The selection clear of `0x456760` is not done (open entry). |
+| 0x4565f0 | sub_4565f0 (building to side) | `src/core/building.c:952` `building_capture` | FIXED | A copy that is selected (`+0x35 == 1`) clears every side's selection and stays selected (`0x456760`, 2026-11-13). |
 | 0x4568c0 | sub_4568c0 | `src/core/building.c:514` `building_reelect_primary` | EXACT | |
 | 0x457660 | sub_457660 | `src/core/building.c:519` | EXACT | Inlined. |
 

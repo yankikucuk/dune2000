@@ -1125,10 +1125,6 @@ Found by the 2026-11-13 comparison with engine-spec-v2
   `+0x38` from the cell as a signed byte (`0x43d494`, `0x43d4b0`), so a
   cell of 128 or more (a frigate entering beyond a 128-wide map) gets a
   negative pixel position. The port uses the cell as unsigned.
-- **open — the captured building's selection.** A capture of a selected
-  building clears every side's selection and keeps the new record
-  selected (`0x456760`, `0x4a2390`); `building_capture` leaves the
-  selection to the interface.
 - **unverified — the power speech reference.** The previous power ratio
   `+0x245b4` that `0x4328c0` compares with is written by the power-bar
   draw (`0x40d1e4`), once per frame; the port writes it in the tick. With

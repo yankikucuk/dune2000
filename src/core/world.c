@@ -147,6 +147,19 @@ uint32_t world_last_message_tick(const World *world)
     return last_message_tick;
 }
 
+void world_clear_all_selections(World *world)
+{
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
+            side_object(side, i)->as.unit.selected = 0;
+        }
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+            side_object(side, i)->as.building.selected = 0;
+        }
+    }
+}
+
 /* The campaign part of SetupMission (0x452ac9..0x452c3b): the map's
    objects in map order (rows top to bottom, cells left to right),
    buildings and units mixed, so the slots of the side pools are taken in

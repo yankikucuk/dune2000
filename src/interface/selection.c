@@ -59,7 +59,7 @@ void selection_clear_side(World *world, int side)
 
 void selection_clear_all(World *world)
 {
-    for (int side = 0; side < SIDE_COUNT; side++) selection_clear_side(world, side);
+    world_clear_all_selections(world);
 }
 
 /* The shared walk of the "any selected unit with ..." queries. */

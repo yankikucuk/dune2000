@@ -748,10 +748,19 @@ static void test_capture(void)
     run(world, 3);
     EXPECT(victim->buildings_of_type[TYPE_YARD] == 0);    /* not counted down twice */
 
+    /* 0x456760: a selected building clears every side's selection and
+       stays the one selected object */
+    uint16_t trike = unit_spawn(world, 0, TRIKE, 20, 20, 20, 20, 0, 0);
+    side_object(&world->sides[0], trike)->as.unit.selected = 1;
+    Building *selected_refinery = &side_object(victim, refinery)->as.building;
+    selected_refinery->selected = 1;
     victim->spice = 1000;
     victim->spice_drip = 0;
     world->sides[0].spice_drip = 0;
     EXPECT(building_capture(world, 1, 0, refinery));
+    const Building *taken_refinery = &side_object(&world->sides[0], world->sides[0].lists[OBJECT_BUILDING].tail)->as.building;
+    EXPECT(taken_refinery->selected == 1 && selected_refinery->selected == 0);
+    EXPECT(side_object(&world->sides[0], trike)->as.unit.selected == 0);
     /* capacity 2000 with the old record still listed: 1000 x 2000 / 2000 */
     EXPECT(world->sides[0].spice_drip == 1000 && victim->spice_drip == -1000);
     free(world);

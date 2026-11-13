@@ -973,6 +973,13 @@ bool building_capture(World *world, int victim_side, int new_side, uint16_t inde
     new_building->owner_side = (uint8_t)new_side;
     new_building->attacker_side = 0xff;
     new_building->attacker_index = NO_OBJECT;
+    /* 0x456760: a building captured while selected clears every side's
+       selection (0x4a2390, the victim's record included) and stays the
+       one selected object */
+    if (new_building->selected == 1) {
+        world_clear_all_selections(world);
+        new_building->selected = 1;
+    }
     world_update_credits(world);    /* 0x456773: a drip step and the silo capacity of every side */
     if (template->kind == BUILDING_KIND_REFINERY || template->kind == BUILDING_KIND_SILO) {
         /* the spice share of a storage building: AddSpice for the captor,

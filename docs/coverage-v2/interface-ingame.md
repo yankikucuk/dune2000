@@ -152,7 +152,7 @@ Line numbers of the draw rows are those of the second pass's commits.
 | 0x455af0 | GroupViewOrigin | `selection_group_view_origin` 363 | FIXED | the first unit of the group (was: the last), clamp map * 32 - view - 1 |
 | 0x487570 | FlashUnit | `selection_flash_unit` 381 | EXACT | |
 | 0x487580 | FlashBuilding | `selection_flash_building` 386 | EXACT | |
-| 0x4a2390 | ClearAllSelections | `selection_clear_all` 60 | FIXED | bytes only (no list) |
+| 0x4a2390 | ClearAllSelections | `selection_clear_all` 60, through `world_clear_all_selections` (core, also called by the capture 0x4565f0) | FIXED | bytes only (no list) |
 | 0x4a23c0 | AnyUnitSelected | `selection_any_unit` 122 | FIXED | reads the bytes |
 | 0x4a23f0 | AnySelectedUnitOfClass | 127 | FIXED | |
 | 0x4a2430 | AnyBuildingSelected | 132 | EXACT | |

@@ -114,6 +114,11 @@ GameMessage world_next_message(World *world);
 int world_last_message_text(const World *world);   /* the text id of the message just popped */
 uint32_t world_last_message_tick(const World *world);   /* the game tick the message just popped was raised in */
 
+/* ClearAllSelections (0x4a2390): every unit's +0x19 and every building's
+   +0x35 of every side go to 0 (sub_4a2350 per side). Shared by the
+   interface's selection code and the building capture 0x4565f0. */
+void world_clear_all_selections(World *world);
+
 /* ActivateAI for a side (spec 9.1); the mission's record marks the computer sides. */
 void world_activate_opponent(World *world, int side);
 
