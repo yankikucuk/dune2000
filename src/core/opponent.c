@@ -2263,7 +2263,8 @@ static void set_group_to_guard(World *world, Opponent *opponent, int group)
 /* The special infantry raid of DoSaboteur (0x4093e0) and DoFremen
    (0x409560): the gathered units become a group that goes for the best
    building of the side to attack (weight 0.25); with no building to go
-   for they join the base group. */
+   for they join the base group. All its units, busy ones (attack bit)
+   included, are marked for the attack. */
 static void send_raid(World *world, Opponent *opponent, int group, int purpose)
 {
     uint8_t target_side = best_side_to_attack(world, opponent);
@@ -2285,7 +2286,7 @@ static void send_raid(World *world, Opponent *opponent, int group, int purpose)
     record->active = true;
     record->strength = purpose == PURPOSE_SABOTEUR ? 100 : group_strength(world, opponent, group);
     clear_marks(world, opponent);
-    mark_group(world, opponent, group, false);
+    mark_group(world, opponent, group, true);    /* 0x40951c / 0x409683: busy units too */
     commence_operation(world, opponent, group);
     if (purpose == PURPOSE_SABOTEUR) clear_marks(world, opponent);
 }

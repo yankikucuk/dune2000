@@ -1058,6 +1058,30 @@ static void test_best_unit_with_nan_priority(void)
     free(data);
 }
 
+/* DoFremen (0x409560) selects the raid with SelectedGroup(g, 1): Fremen
+   still carrying the opponent attack bit get the attack order too. */
+static void test_fremen_raid_takes_busy_units(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 2000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 4, 4, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    for (int i = 0; i < 5; i++) {
+        uint16_t index = unit_spawn(world, 1, FREMEN, 26 + i, 36, 26 + i, 36, 0, 0);
+        side_object(side, index)->as.unit.flags |= UNIT_OPPONENT_ATTACK_ORDER;
+    }
+    world->orders.count = 0;
+    world->ticks = 33;                           /* GroupNewUnits runs when (tick & 31) == side 1 */
+    opponent_tick(world, opponent);
+    EXPECT(queued_orders_of(world, 1, ORDER_ATTACK_BUILDING) == 1);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -1086,5 +1110,6 @@ int main(void)
     test_patrol_box_refusal();
     test_building_choice_with_nan_ratio();
     test_best_unit_with_nan_priority();
+    test_fremen_raid_takes_busy_units();
     return 0;
 }
