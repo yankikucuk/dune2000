@@ -2324,11 +2324,10 @@ uint16_t unit_transfer_side(World *world, int side_index, uint16_t index, int ne
     GameObject *old = side_object(side, index);
     Unit *unit = &old->as.unit;
     if (unit->flags & UNIT_CONSUMED) return NO_OBJECT;
-    /* the cells are released first; the flags (bit 28 included) stay
-       as they were for the copy */
-    uint32_t flags = unit->flags;
-    unit_release_cells(world, old, side_index);
-    unit->flags = flags;
+    /* 0x45625c..0x456416: the cells are released first with
+       RemoveUnitTileData's rules (aircraft clear bit 3 too); the flags,
+       bit 28 included, stay as they were for the copy */
+    unit_remove_tile_data(world, old);
     if (template_of(world, unit)->infantry) {
         /* soldiers do not change sides: they vanish, uncounted (0x4562e0) */
         unit->flags |= UNIT_NOT_DRAWN | UNIT_CONSUMED;

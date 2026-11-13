@@ -1120,13 +1120,6 @@ or a port-only behaviour; the owner decides whether it stays),
 Found by the 2026-11-13 comparison with engine-spec-v2
 (`docs/coverage-v2/foundations.md`).
 
-- **open — birds at creation.** ModelAddUnit skips only the classes 2,
-  5, 8, 9 and 10 in its map check (`0x43d2fc`) and its cell marking
-  (`0x43d7b3`), so a bird (class 15) is checked against the map and marks
-  its cell; RemoveUnitTileData (`0x435dd0`) then clears bit 3 for every
-  unit. The port treats a bird like an aircraft at creation and, like
-  aircraft and sandworms, clears only bit 23 / 24 on release; both halves
-  have to change together.
 - **awaiting decision — signed cell bytes of a new unit's position
   (original defect, not reproduced).** ModelAddUnit builds `+0x34` /
   `+0x38` from the cell as a signed byte (`0x43d494`, `0x43d4b0`), so a

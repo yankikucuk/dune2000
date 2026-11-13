@@ -710,6 +710,34 @@ void unit_release_cells(World *world, GameObject *object, int side)
     }
 }
 
+static void remove_vehicle_bit(World *world, int x, int y)
+{
+    if (!map_contains(&world->map, x, y)) return;
+    MapCell *cell = cell_at(world, x, y);
+    cell->flags &= ~(uint32_t)CELL_VEHICLE_OR_BUILDING;
+    if (cell->flags & INFANTRY_SLOT_MASK) {
+        cell->flags &= ~(uint32_t)CELL_OCCUPANT_SIDE_MASK;
+        cell->flags |= (cell->flags >> CELL_INFANTRY_SIDE_SHIFT) & 7u;
+    }
+}
+
+void unit_remove_tile_data(World *world, GameObject *object)
+{
+    const Unit *unit = &object->as.unit;
+    bool next_marked = (unit->flags & UNIT_BLOCK_TO_MARKED) != 0;
+    if (template_of(world, unit)->infantry) {
+        if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
+            cell_at(world, unit->tile_x, unit->tile_y)->flags &= ~(0x20u << unit->slot_current);
+        }
+        if (next_marked && map_contains(&world->map, unit->next_tile_x, unit->next_tile_y)) {
+            cell_at(world, unit->next_tile_x, unit->next_tile_y)->flags &= ~(0x20u << unit->slot_next);
+        }
+        return;
+    }
+    remove_vehicle_bit(world, unit->tile_x, unit->tile_y);
+    if (next_marked) remove_vehicle_bit(world, unit->next_tile_x, unit->next_tile_y);
+}
+
 /* ---- MoveUnit (0x47c580) ---- */
 
 /* The infantry slot of the next cell (0x47c88f): the current slot when

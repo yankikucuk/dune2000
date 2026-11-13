@@ -4,6 +4,7 @@
 #include "core/building.h"
 #include "core/combat.h"
 #include "core/credits.h"
+#include "core/movement.h"
 #include "core/orders.h"
 #include "core/production.h"
 #include "core/shroud.h"
@@ -286,6 +287,37 @@ static void test_devastator_deviator_repair(void)
     EXPECT(tank->hit_points == 300 && credits_total(&world->sides[1]) < before && ticks < 1500);
     run(world, 100);
     EXPECT(tank->state != UNIT_STATE_REPAIRING);
+    free(world);
+    free(data);
+}
+
+/* RemoveUnitTileData 0x435dd0: an airborne unit clears bit 3 like a
+   vehicle and leaves bit 23; soldiers left on the cell give it their
+   side back (bits 25..27); an infantry unit clears its slot bits in both
+   cells while bit 28 holds, and keeps bit 28. */
+static void test_remove_unit_tile_data(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    Side *side = &world->sides[0];
+    uint16_t flyer = unit_spawn(world, 0, TANK, 3, 3, 3, 3, 0, 0);
+    GameObject *flyer_object = side_object(side, flyer);
+    flyer_object->as.unit.flags |= UNIT_AIR;
+    MapCell *cell = map_cell(&world->map, 3, 3);
+    cell->flags |= 0x800000u | 0x40u | (5u << CELL_INFANTRY_SIDE_SHIFT);    /* bit 23, a soldier of side 5 */
+    unit_remove_tile_data(world, flyer_object);
+    EXPECT(!(cell->flags & CELL_VEHICLE_OR_BUILDING) && (cell->flags & 0x800000u) && (cell->flags & 7u) == 5);
+    uint16_t soldier = unit_spawn(world, 0, ENGINEER, 8, 8, 8, 8, 0, 0);
+    GameObject *soldier_object = side_object(side, soldier);
+    Unit *unit = &soldier_object->as.unit;
+    unit->next_tile_x = 9;
+    unit->next_tile_y = 8;
+    unit->slot_next = 2;
+    unit->flags |= UNIT_BLOCK_TO_MARKED;
+    map_cell(&world->map, 9, 8)->flags |= 0x20u << 2;
+    unit_remove_tile_data(world, soldier_object);
+    EXPECT(!(map_cell(&world->map, 8, 8)->flags & 0x3e0u) && !(map_cell(&world->map, 9, 8)->flags & 0x3e0u));
+    EXPECT(unit->flags & UNIT_BLOCK_TO_MARKED);
     free(world);
     free(data);
 }
@@ -720,6 +752,7 @@ int main(void)
     test_devastator_deviator_repair();
     test_death_hand();
     test_engineer_and_saboteur();
+    test_remove_unit_tile_data();
     test_fremen_call(2);
     test_fremen_call(5);
     test_fremen_call(0);

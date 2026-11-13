@@ -931,10 +931,10 @@ bool combat_unit_attack_unit(World *world, Side *side, GameObject *object)
    the building goes in, unless the building is being entered, sold or
    removed (0x100000c), or is not one this class may enter (engineers
    need 0x400, saboteurs 0x200); then it only idles (state 2). Going in
-   releases its cells (0x435dd0), heads for the cell, takes state 0x17,
+   clears its cell bits (RemoveUnitTileData 0x435dd0, which leaves the
+   unit's bit 28 set), heads for the cell, takes state 0x17,
    is used up, marks the building and drops its cloak (0x487800). */
-static void enter_building(World *world, Side *side, GameObject *object, Building *building, int kind, int cell_x,
-                           int cell_y)
+static void enter_building(World *world, GameObject *object, Building *building, int kind, int cell_x, int cell_y)
 {
     Unit *unit = &object->as.unit;
     uint32_t flags = building->flags;
@@ -943,7 +943,7 @@ static void enter_building(World *world, Side *side, GameObject *object, Buildin
         unit_set_state(world, object, UNIT_STATE_IDLE);
         return;
     }
-    unit_release_cells(world, object, side->index);
+    unit_remove_tile_data(world, object);
     unit->destination_x = (uint8_t)cell_x;
     unit->destination_y = (uint8_t)cell_y;
     unit_set_state(world, object, UNIT_STATE_ENTER_BUILDING);
@@ -976,7 +976,7 @@ bool combat_unit_attack_building(World *world, Side *side, GameObject *object)
             return true;
         }
     } else if (combat_building_cell_near(world, building, px, py, &cell_x, &cell_y) && unit->steps_left == 0) {
-        enter_building(world, side, object, building, kind, cell_x, cell_y);
+        enter_building(world, object, building, kind, cell_x, cell_y);
         return true;
     }
     /* 0x47f256: walk toward the footprint cell nearest the unit's pixel cell */

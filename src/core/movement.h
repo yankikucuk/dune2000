@@ -83,4 +83,14 @@ void unit_claim_cells(struct World *world, GameObject *object, int side);
 /* Release the cell occupancy bits of a unit (death, side transfer). */
 void unit_release_cells(struct World *world, GameObject *object, int side);
 
+/* RemoveUnitTileData (0x435dd0), and the same cell code of the side
+   transfer 0x456200 (0x45625c..0x456416): infantry clear their slot bit
+   in the current cell (+0x53) and, while bit 28 holds, in the next one
+   (+0x52); every other unit, aircraft, birds and sandworms included,
+   clears bit 3 in those cells and, where soldiers remain, takes the side
+   bits back from bits 25..27. Nothing else changes: the unit keeps bit 28
+   and bits 23 / 24 stay. The original's fatal 'blockFrom empty' /
+   'blockTo empty' errors are not reproduced (docs/KNOWN-DIFFERENCES.md). */
+void unit_remove_tile_data(struct World *world, GameObject *object);
+
 #endif

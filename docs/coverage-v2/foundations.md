@@ -77,7 +77,7 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 
 | Address | Name | Port | Status | Notes |
 |---------|------|------|--------|-------|
-| 0x43d2e0 | ModelAddUnit | `src/core/unit.c:382` `unit_spawn` | FIXED | A unit of a side other than the local one starts hunting outside network games (`0x43d708`; the port did it only in the campaign, so skirmish computer units stood idle); the Death Hand enters state 7 through SetUnitState (`0x43d5b4`, fresh-state flag). Kept (KNOWN-DIFFERENCES): birds at creation (`0x43d2fc`, `0x43d7b3`, open), signed cell bytes of the position (`0x43d494`), the request count clamp is equivalent. |
+| 0x43d2e0 | ModelAddUnit | `src/core/unit.c:382` `unit_spawn` | FIXED | A unit of a side other than the local one starts hunting outside network games (`0x43d708`; the port did it only in the campaign, so skirmish computer units stood idle); the Death Hand enters state 7 through SetUnitState (`0x43d5b4`, fresh-state flag). Birds (class 15) are checked against the map and the building cells and mark their cell like vehicles (`0x43d2fc`, `0x43d7b3`). Kept (KNOWN-DIFFERENCES): signed cell bytes of the position (`0x43d494`), the request count clamp is equivalent. |
 | 0x43dc40 | sub_43dc40 (lay concrete) | `src/core/building.c:202` `building_lay_concrete` | EXACT | Also called for the map's values 60..62 since 2026-11-13 (unreachable with the shipped TILEDATA.BIN). |
 | 0x43dde0 | building allocator | `src/core/building.c:400` `building_spawn` | EXACT | Field by field fill of the delivery vs the port's memset gives the same record; harvester id 0xff skipped (shipped id is valid). |
 | 0x43e460 | ModelAddBullet | `src/core/bullet.c:19` `bullet_spawn` | FIXED | Homing steps doubled after the ballistic fall speed (`0x43e6c8`); the velocity is the 32-bit product `speed * dx` (`0x43e63d`). Kept: the facing bytes `+0x44..+0x46` (open, tied to BulletTick), the lost slot at distance 0 (`0x43e62f`, existing entry), the dropped bomb's altitude from a non-unit firer. |
@@ -119,7 +119,7 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 | 0x435880 | MarkBuildingCells | `src/core/building.c:345` `claim_cells` | FIXED | The take-over gate is UnitAtPoint at the cell's top-left pixel with its kind filter and its side (2026-11-13; the port's own `movement_unit_on_tile`, which had no kind filter, is removed). |
 | 0x435b90 | RemoveBuildingCells | `src/core/building.c:676`, `:1029`, `:365` | EXACT | |
 | 0x435c10 | UnmarkBuildingCells | `src/core/building.c:365` `release_cells` | EXACT | |
-| 0x435dd0 | RemoveUnitTileData | `src/core/movement.c:704` | DIFFERENT-kept | Aircraft and sandworms clear only bit 23 / 24 (open entry "birds at creation", to change together). |
+| 0x435dd0 | RemoveUnitTileData | `src/core/movement.c` `unit_remove_tile_data` | FIXED | Infantry clear their slot bits in both cells, every other unit (aircraft, birds, sandworms included) bit 3 with the side reloaded from bits 25..27; bit 28 of the unit stays. Its only caller is the entry into a building (`0x47f20a`); the fatal empty-cell errors are not reproduced (KNOWN-DIFFERENCES, allocators). 2026-11-13. |
 
 ## Order queue
 
@@ -138,7 +138,7 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 
 | Address | Name | Port | Status | Notes |
 |---------|------|------|--------|-------|
-| 0x456200 | sub_456200 (unit to side) | `src/core/unit.c:2388` `unit_transfer_side` | EXACT | Through `unit_release_cells` (see 0x435dd0). |
+| 0x456200 | sub_456200 (unit to side) | `src/core/unit.c:2321` `unit_transfer_side` | FIXED | The cell code `0x45625c..0x456416` is RemoveUnitTileData's (`unit_remove_tile_data`): an aircraft clears bit 3, not bit 23, as in the original (2026-11-13). |
 | 0x4565f0 | sub_4565f0 (building to side) | `src/core/building.c:1020` `building_capture` | DIFFERENT-kept | The selection clear of `0x456760` is not done (open entry). |
 | 0x4568c0 | sub_4568c0 | `src/core/building.c:514` `building_reelect_primary` | EXACT | |
 | 0x457660 | sub_457660 | `src/core/building.c:519` | EXACT | Inlined. |
