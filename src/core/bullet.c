@@ -24,9 +24,21 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     }
     Side *side = &world->sides[side_index];
     const BulletTemplate *template = &world->data->templates.bullets[type];
-    int dx = target_x - x;
-    int dy = target_y - y;
-    int distance = (int)sqrt((double)dx * dx + (double)dy * dy);
+    /* 0x43e4b7..0x43e5bd: the start and the target are 16-bit words (the
+       target kept at +0x1c / +0x1e), so a coordinate off the map's left or
+       top edge counts as 65536 less a few pixels; the start becomes the
+       16.16 position, and the offset is the target word less that
+       position's pixel (divided toward zero). The squares add up in 32
+       bits; a sum that wraps negative has no square root, and __ftol
+       (0x4acdb0) turns the NaN into 0, a distance of 0. */
+    uint16_t from_x = (uint16_t)x, from_y = (uint16_t)y;
+    uint16_t to_x = (uint16_t)target_x, to_y = (uint16_t)target_y;
+    int32_t position_x = (int32_t)((uint32_t)from_x << 16);
+    int32_t position_y = (int32_t)((uint32_t)from_y << 16);
+    int32_t dx = (int32_t)to_x - position_x / 65536;
+    int32_t dy = (int32_t)to_y - position_y / 65536;
+    int32_t square_sum = (int32_t)((uint32_t)dx * (uint32_t)dx + (uint32_t)dy * (uint32_t)dy);
+    int32_t distance = square_sum < 0 ? 0 : (int32_t)sqrt((double)square_sum);
     if (distance == 0 && !(template->flags & BULLET_DROPPED)) {
         return NO_OBJECT;
     }
@@ -41,9 +53,17 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     if (bullet->flags & (BULLET_BALLISTIC | BULLET_DROPPED)) {
         bullet->flags |= BULLET_ARC;
     }
-    int32_t range_for_steps = (bullet->flags & BULLET_SOUND) ? template->range : distance;
-    bullet->steps = speed > 0 ? (int32_t)(((int64_t)range_for_steps << 16) / speed) : 0;
-    if (distance > 0) {
+    /* 0x43e5d5..0x43e608: steps = (distance << 16) / speed, a 32-bit shift
+       and a signed division; a sonic bullet takes (range << 16) / speed,
+       unsigned. A speed of 0 would divide by zero in the original. */
+    if (speed != 0 && (bullet->flags & BULLET_SOUND)) {
+        bullet->steps = (int32_t)(((uint32_t)template->range << 16) / (uint32_t)speed);
+    } else if (speed != 0) {
+        bullet->steps = (int32_t)((uint32_t)distance << 16) / speed;
+    } else {
+        bullet->steps = 0;
+    }
+    if (distance != 0) {
         /* 0x43e63d: speed * dx is a 32-bit product, then a signed division */
         bullet->velocity_x = (int32_t)((uint32_t)speed * (uint32_t)dx) / distance;
         bullet->velocity_y = (int32_t)((uint32_t)speed * (uint32_t)dy) / distance;
@@ -54,11 +74,11 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     bullet->target_side = (uint8_t)target_side;
     bullet->owner_side = (uint8_t)side_index;
     bullet->class_byte = template->class_byte;
-    bullet->target_x = (uint16_t)target_x;
-    bullet->target_y = (uint16_t)target_y;
+    bullet->target_x = to_x;
+    bullet->target_y = to_y;
     bullet->start_delay = start_delay;
-    bullet->x = x << 16;
-    bullet->y = y << 16;
+    bullet->x = position_x;
+    bullet->y = position_y;
     bullet->height = DEFAULT_HEIGHT;
     if (bullet->flags & BULLET_DROPPED) {
         /* released from the firer's altitude (ornithopter bombs) */
@@ -80,7 +100,7 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
        bullet of one frame or a spinning one keeps 0 in all three */
     int32_t frames = world->data->templates.bullet_facing_frames[type];
     if (frames > 1 && !(bullet->flags & BULLET_SPINS)) {
-        int32_t direction_frame = (int32_t)facing_towards(x, y, target_x, target_y) / (32 / frames);
+        int32_t direction_frame = (int32_t)facing_towards(from_x, from_y, to_x, to_y) / (32 / frames);   /* the words (0x43e6ea) */
         bullet->frame = (uint8_t)direction_frame;
         bullet->facing = (uint8_t)direction_frame;
         bullet->previous_facing = bullet->facing;

@@ -518,6 +518,37 @@ static void test_worm_pass(void)
     free(data);
 }
 
+/* ModelAddBullet (0x43e4b7..0x43e650) keeps the target as 16-bit words and
+   measures from them: a target 5 pixels left of the map's edge is x 65531,
+   the squares wrap in 32 bits, the wrapped negative sum has no root and
+   __ftol makes the distance 0, so a gun bullet is refused and a dropped
+   bomb (flag 1) is made standing (no steps, no velocity: the Death Hand's
+   bombs at the top edge); a target 39994 pixels away fits the square but
+   not distance << 16, so the steps come out negative. */
+static void test_bullet_target_words(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    Side *side = &world->sides[0];
+    EXPECT(bullet_spawn(world, 0, GUN, 0, NO_OBJECT, 64, 6, -5, 6, NO_OBJECT, NO_SIDE) == NO_OBJECT);
+    uint32_t gun_flags = data->templates.bullets[GUN].flags;
+    data->templates.bullets[GUN].flags = BULLET_DROPPED;
+    uint16_t bomb = bullet_spawn(world, 0, GUN, 0, NO_OBJECT, 64, 6, 64, -2, NO_OBJECT, NO_SIDE);
+    EXPECT(bomb != NO_OBJECT);
+    const Bullet *dropped = &side_object(side, bomb)->as.bullet;
+    EXPECT(dropped->target_y == 65534 && dropped->steps == 0 && dropped->velocity_x == 0 && dropped->velocity_y == 0);
+    data->templates.bullets[GUN].flags = gun_flags;
+    uint16_t far = bullet_spawn(world, 0, GUN, 0, NO_OBJECT, 64, 6, 64, 40000, NO_OBJECT, NO_SIDE);
+    EXPECT(far != NO_OBJECT);
+    const Bullet *bullet = &side_object(side, far)->as.bullet;
+    int32_t distance = 40000 - 6;
+    /* speed * dy is a 32-bit product too (0x43e64a) */
+    EXPECT(bullet->velocity_x == 0 && bullet->velocity_y == (int32_t)((uint32_t)(8 << 16) * (uint32_t)distance) / distance);
+    EXPECT(bullet->steps == (int32_t)((uint32_t)distance << 16) / (8 << 16) && bullet->steps < 0);
+    free(world);
+    free(data);
+}
+
 /* The bullet tick (0x4840f0): a straight bullet with N steps lands on tick
    N + 1 without moving that tick, its hit explosion at about height 0
    (the height in pixels passed as 16.16); a homing missile against a
@@ -874,6 +905,7 @@ static void test_unit_at_point_side(void)
 
 int main(void)
 {
+    test_bullet_target_words();
     test_unit_at_point_side();
     test_death_hand_start_state();
     test_weapon_choice_and_range();
