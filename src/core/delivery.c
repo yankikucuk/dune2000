@@ -114,26 +114,26 @@ bool delivery_starport_dock(const World *world, const Side *side, int *x, int *y
     return true;
 }
 
-static int remaining_units(const Delivery *delivery)
+/* 0x457297: the listed units, counted over the first 0x28 entries up to
+   the first 0xff (delivered ones included). */
+static int listed_units(const Delivery *delivery)
 {
     int count = 0;
-    for (int i = 0; i < DELIVERY_UNITS && delivery->units[i] != DELIVERY_END; i++) {
-        if (delivery->units[i] != DELIVERY_UNIT_DELIVERED) count++;
-    }
+    for (int i = 0; i < DELIVERY_UNITS && delivery->units[i] != DELIVERY_END; i++) count++;
     return count;
 }
 
-/* Create the transport at the map edge and send it to the drop tile. */
-static void launch(World *world, Side *side, Delivery *delivery, int slot, int template_index, int target_x, int target_y)
+/* Create the transport at the map edge and send it to the drop tile
+   (0x457001..0x4572c4). Returns false when ModelAddUnit refuses; the
+   caller decides what that means for the entry. */
+static bool launch(World *world, Side *side, Delivery *delivery, int slot, int template_index, int target_x, int target_y)
 {
     int entry_x = target_x, entry_y = target_y;
     int facing = delivery_map_edge(world, &entry_x, &entry_y, 0);
     uint16_t index = unit_spawn(world, side->index, template_index, entry_x, entry_y, entry_x, entry_y, 0, 0);
-    if (index == NO_OBJECT) {
-        delivery->launched = 0;
-        return;
-    }
-    /* transports do not count as built (0x457057..) */
+    if (index == NO_OBJECT) return false;
+    /* transports do not count as built (0x457057..); the carryall leaves
+       the class-2 count too, the frigate does not (0x457192) */
     side->units_created--;
     side->units_created_per_template[template_index]--;
     if (delivery->kind == DELIVERY_CARRYALL) side->live_carryalls--;
@@ -143,15 +143,15 @@ static void launch(World *world, Side *side, Delivery *delivery, int slot, int t
     unit->x = entry_x << 21;
     unit->y = entry_y << 21;
     unit->facing = unit->turret_facing = (uint8_t)facing;
-    unit->ticks_stationary = (uint8_t)slot;         /* +0x2c: delivery slot */
-    unit->flags |= UNIT_CARRIED | UNIT_HEADING_TO_PICKUP | UNIT_DELIVERY_FLIGHT | UNIT_DELIVERY_CARRIER;
-    if (delivery->kind == DELIVERY_CARRYALL && remaining_units(delivery) == 1) {
-        unit->flags |= UNIT_SINGLE_DELIVERY;
-    }
-    unit_set_state(world, side_object(side, index), UNIT_STATE_TRAVEL);
     if (side->index == world->local_side && delivery->kind == DELIVERY_CARRYALL && delivery->action != 4) {
         world_announce(world, side->index, MESSAGE_REINFORCE);
     }
+    if (delivery->kind == DELIVERY_FRIGATE) side->starport_order_pending = true;    /* +0x262a5, 0x45726d */
+    unit->ticks_stationary = (uint8_t)slot;         /* +0x2c: delivery slot */
+    unit->flags |= UNIT_CARRIED | UNIT_HEADING_TO_PICKUP | UNIT_DELIVERY_FLIGHT | UNIT_DELIVERY_CARRIER;    /* 0x8000b00 */
+    if (listed_units(delivery) == 1 && delivery->kind == DELIVERY_CARRYALL) unit->flags |= UNIT_SINGLE_DELIVERY;
+    unit_set_state(world, side_object(side, index), UNIT_STATE_TRAVEL);
+    return true;
 }
 
 /* 0x456e61: every tick while a frigate is due, the voice for the quarter of
@@ -176,6 +176,14 @@ static void frigate_countdown(World *world, Side *side, const Delivery *delivery
     world_voice(world, side->index, uib_find_key(&world->data->samples, key), true, interval, 0);
 }
 
+/* DeliveryTick (0x456e10) for one side, every eighth tick: the countdown
+   speech of a waiting frigate, then every due entry is dispatched (f_2 = 1)
+   and its carrier created. A carryall that cannot be created ends the
+   whole tick and its entry is never tried again; a frigate waits while one
+   is still alive (the entry goes back to waiting), refunds the open order
+   total and ends the tick without a primary starport (the entry stays
+   dispatched), and is lost when it cannot be created. A carrier kind other
+   than 1 or 2 ends the tick. */
 void delivery_tick(World *world, Side *side)
 {
     const Templates *templates = &world->data->templates;
@@ -183,33 +191,29 @@ void delivery_tick(World *world, Side *side)
         Delivery *delivery = &side->deliveries[slot];
         if (!delivery->active || delivery->launched) continue;
         if (side->index == world->local_side && delivery->kind == DELIVERY_FRIGATE) frigate_countdown(world, side, delivery);
-        if (delivery->due_tick > (int32_t)world->ticks) continue;
+        if ((uint32_t)delivery->due_tick > world->ticks) continue;
         delivery->launched = 1;
         if (delivery->kind == DELIVERY_CARRYALL) {
             int carryall = templates->special_ids[SPECIAL_ID_CARRYALL_TEMPLATE];
-            if (carryall == 0xff) continue;
-            launch(world, side, delivery, slot, carryall, delivery->x, delivery->y);
-        } else {
-            int frigate = templates->special_ids[SPECIAL_ID_FRIGATE_TEMPLATE];
-            if (frigate == 0xff) continue;
-            if (side->live_units_per_template[frigate] != 0) {
-                delivery->launched = 0;    /* wait while one is alive */
-                continue;
-            }
-            int target_x, target_y;
-            if (!delivery_starport_dock(world, side, &target_x, &target_y)) {
-                /* 0x4572eb: no primary starport; 0x4579e0 pays the paid
-                   order total back and the pass ends here, the delivery
-                   staying launched and later slots waiting */
-                if (side->starport_order_total != 0) {
-                    credits_add_cash(side, side->starport_order_total);
-                    side->starport_order_total = 0;
-                }
-                return;
-            }
-            launch(world, side, delivery, slot, frigate, target_x, target_y);
-            side->starport_order_pending = true;
+            if (carryall == 0xff) continue;    /* the shipped data names it */
+            if (!launch(world, side, delivery, slot, carryall, delivery->x, delivery->y)) return;    /* 0x457051 */
+            continue;
         }
+        if (delivery->kind != DELIVERY_FRIGATE) return;    /* 0x45711e */
+        int frigate = templates->special_ids[SPECIAL_ID_FRIGATE_TEMPLATE];
+        if (frigate == 0xff) continue;
+        if (side->live_units_per_template[frigate] != 0) {
+            delivery->launched = 0;    /* 0x4572fa: wait while one is alive */
+            continue;
+        }
+        int target_x, target_y;
+        if (!delivery_starport_dock(world, side, &target_x, &target_y)) {
+            /* 0x4572eb: RefundStarportOrder 0x4579e0 pays the open order
+               total back and the pass ends here */
+            production_starport_refund(world, side);
+            return;
+        }
+        launch(world, side, delivery, slot, frigate, target_x, target_y);    /* refused: the order is lost */
     }
 }
 

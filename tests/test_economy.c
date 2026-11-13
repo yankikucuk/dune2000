@@ -375,6 +375,41 @@ static void test_starport_list_by_group(void)
     release(world, data);
 }
 
+/* ---- the starport market and DeliveryTick ---- */
+
+/* ModelStarportPick 0x43ea20 counts only the eight offered types. */
+static void test_starport_pick_counts_offers(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[1];
+    side->cash = 5000;
+    side->starport_ordered[INFANTRY] = 6;    /* not offered */
+    side->starport_stock[TRIKE] = 2;
+    side->starport_price[TRIKE] = 250;
+    EXPECT(production_starport_pick(world, side, TRIKE));
+    EXPECT(side->starport_ordered[TRIKE] == 1 && side->starport_stock[TRIKE] == 1 && side->starport_order_total == 250);
+    release(world, data);
+}
+
+/* 0x457051: a carryall that cannot be created ends the whole tick; its
+   entry stays dispatched and the later entries wait. */
+static void test_delivery_carryall_refused(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[1];
+    while (side_allocate(side, OBJECT_EXPLOSION) != NO_OBJECT) {
+    }
+    uint8_t units[2] = {TRIKE, DELIVERY_END};
+    EXPECT(delivery_add(world, side, 5, 5, DELIVERY_CARRYALL, 0, units, 0));
+    EXPECT(delivery_add(world, side, 6, 6, DELIVERY_CARRYALL, 0, units, 0));
+    delivery_tick(world, side);
+    EXPECT(side->deliveries[0].active && side->deliveries[0].launched);
+    EXPECT(side->deliveries[1].active && !side->deliveries[1].launched);
+    release(world, data);
+}
+
 int main(void)
 {
     test_smoke_uses_full_height();
@@ -388,5 +423,7 @@ int main(void)
     test_upgrade_record();
     test_icon_lists_in_template_order();
     test_starport_list_by_group();
+    test_starport_pick_counts_offers();
+    test_delivery_carryall_refused();
     return 0;
 }

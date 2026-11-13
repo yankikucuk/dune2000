@@ -1131,33 +1131,43 @@ void production_starport_tick(World *world, Side *side)
     side->stock_timer = vars->starport_stock_increase_delay / 8;
 }
 
-static int starport_ordered_total(const Side *side)
+/* 0x43ea20: the units ordered of the eight offered types (unsigned); an
+   empty offer slot (-1) reads the dword before the counts in the
+   original, which the shipped data never has. */
+static uint32_t starport_ordered_total(const Side *side)
 {
-    int total = 0;
-    for (int i = 0; i < MAX_UNIT_TEMPLATES; i++) total += side->starport_ordered[i];
+    uint32_t total = 0;
+    for (int i = 0; i < STARPORT_OFFERS; i++) {
+        if (side->starport_offers[i] != 0xff) total += (uint32_t)side->starport_ordered[side->starport_offers[i]];
+    }
     return total;
 }
 
+/* ModelStarportPick (0x43ea00): at most 6 units of the offered types
+   together, the type in stock (not 0) and below 5 ordered (unsigned);
+   paid at once at the current price, else LOWMONEY (urgent). */
 bool production_starport_pick(World *world, Side *side, int template_index)
 {
     if (starport_ordered_total(side) >= STARPORT_MAX_TOTAL) return false;
-    if (side->starport_ordered[template_index] >= STARPORT_MAX_PER_TYPE) return false;
-    if (side->starport_stock[template_index] <= 0) return false;
+    if (side->starport_stock[template_index] == 0) return false;
+    if ((uint32_t)side->starport_ordered[template_index] >= STARPORT_MAX_PER_TYPE) return false;
     int32_t price = side->starport_price[template_index];
     if (!credits_take(side, price)) {
         world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);    /* 0x43eab1..0x43eab9: no interval */
         return false;
     }
-    side->starport_stock[template_index]--;
-    side->starport_ordered[template_index]++;
     side->starport_order_total += price;
+    side->starport_ordered[template_index]++;
+    side->starport_stock[template_index]--;
     return true;
 }
 
+/* ModelStarportUnpick (0x43eb00): the reverse, refunded at the current
+   price (which does not change while an order is open). */
 void production_starport_unpick(World *world, Side *side, int template_index)
 {
     (void)world;
-    if (side->starport_ordered[template_index] <= 0) return;
+    if (side->starport_ordered[template_index] == 0) return;
     side->starport_ordered[template_index]--;
     side->starport_stock[template_index]++;
     credits_add_cash(side, side->starport_price[template_index]);

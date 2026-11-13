@@ -326,6 +326,18 @@ or a port-only behaviour; the owner decides whether it stays),
   (`cmp 8; jbe`), so a ninth group lands in the first upgrade word and is
   overwritten by the upgrade list. The port stops at eight; the shipped
   templates have eight groups.
+- **awaiting decision — empty starport offer slots and an eleventh
+  delivery (not reproduced: out-of-bounds reads and writes).** With fewer
+  than eight offered groups the original reads and writes the dword before
+  each starport array for the empty slots (`-1` as an index:
+  ModelStarportPick `0x43ea20` adds the spice drip to the order count,
+  UpdateStarportMarket `0x456d21` / `0x456db2` draws random numbers and
+  writes the price into stock[59] and the stock into the order count of
+  type 59). ModelStarportPurchase `0x43ebad` uses an eleventh delivery
+  entry inside the next field group when all ten are in use, before the
+  fatal 'Too many deliveries'. The port skips empty slots (no draws) and
+  loses the order when no delivery entry is free. The shipped data fills
+  all eight slots.
 - **open — MCV deploy (`0x48346a..0x483587`, `0x42b130`).** The deployed
   yard's hit points are `(float)(hp / max) x template hp`; the port
   multiplies the concrete-adjusted value and writes `0x600000` into the
