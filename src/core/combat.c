@@ -126,7 +126,8 @@ bool unit_can_attack_tile(World *world, const GameObject *object, int tile_x, in
 {
     /* 0x47f550: from the centre of the unit's blockFrom cell (+0x4a) to
        the centre of the target cell, which arrives as a byte; the
-       'unit->pos.steps not zero' check only warns */
+       'unit->pos.steps not zero' check (0x47f569) ends the original through
+       0x412d70; the port goes on (docs/KNOWN-DIFFERENCES.md) */
     const Unit *unit = &object->as.unit;
     const UnitTemplate *template = unit_template(world, unit);
     uint32_t range;
@@ -171,9 +172,10 @@ int combat_best_bullet(World *world, int primary, int secondary, uint32_t distan
                        uint16_t target_index, ObjectKind target_kind)
 {
     const Templates *templates = templates_of(world);
-    /* 0x486c50. "no primary weapon" only warns; the original then reads
-       the bullet record before the table (-1) unless the secondary is
-       also 0xff. The port answers the secondary (awaiting decision). */
+    /* 0x486c50. "no primary weapon" ends the original through 0x412d70
+       (0x486c73); the code after it would read the bullet record before
+       the table (-1). The port answers the secondary (awaiting decision,
+       docs/KNOWN-DIFFERENCES.md). */
     if (primary == NO_WEAPON) return secondary;
     int armour = 0;
     bool air = false;
@@ -428,8 +430,8 @@ bool combat_find_enemy_unit(World *world, int side, int x, int y, int range, int
                             bool include_air, TargetSearch *out)
 {
     out->index = NO_OBJECT;
-    /* "Primary bullet invalid" only warns in the original, which then
-       reads the range of bullet -1 before its table; the port stops */
+    /* "Primary bullet invalid" ends the original through 0x412d70
+       (0x4a1513); the port stops (docs/KNOWN-DIFFERENCES.md) */
     if (primary == NO_WEAPON && range == 0) return false;
     uint32_t r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
     uint32_t ground_range = range != 0 ? (uint32_t)range : (r1 > r2 ? r1 : r2);
@@ -631,7 +633,8 @@ void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int 
                 int target_side, ObjectKind target_kind)
 {
     /* ShootTarget (0x47deb0). 'Unit %s told to shoot' (no primary) and
-       'enemyIndex > kMaxUnitsPerSide' only warn. */
+       'enemyIndex > kMaxUnitsPerSide' end the original through 0x412d70
+       (0x47df0f, 0x47df2a); the port goes on (docs/KNOWN-DIFFERENCES.md). */
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = unit_template(world, unit);
     int x = pixels_of(unit->x), y = pixels_of(unit->y);
@@ -669,9 +672,9 @@ void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int 
     uint32_t distance = shot_distance(x, y, target_x, target_y);
     int bullet = combat_best_bullet(world, template->primary_weapon, template->secondary_weapon,
                                     (distance & 0xffff) * (distance & 0xffff), target_side, target_index, target_kind);
-    /* "NewBestBullet failed to find weapon" only warns; the original then
-       reads bullet -1 before its table. The port does not fire (awaiting
-       decision). */
+    /* "NewBestBullet failed to find weapon" ends the original through
+       0x412d70 (0x47e14f). The port does not fire (awaiting decision,
+       docs/KNOWN-DIFFERENCES.md). */
     if ((int8_t)bullet < 0) return;
     unit->ticks_since_shot = 0;
     int aim_x = target_x, aim_y = target_y;
@@ -890,7 +893,8 @@ static bool attack_target_gone(World *world, Side *side, GameObject *object)
 bool combat_unit_attack_unit(World *world, Side *side, GameObject *object)
 {
     /* AttackUnit (0x47ede0). Its 'is waiting with To and From blocks
-       different' and slot range messages only warn. */
+       different' and slot range messages are reports of 0x412d70, which
+       ends the original; the port goes on (docs/KNOWN-DIFFERENCES.md). */
     Unit *unit = &object->as.unit;
     if (unit->target_index == NO_OBJECT) return attack_target_gone(world, side, object);
     GameObject *record = object_of(world, unit->target_side, unit->target_index);
@@ -997,8 +1001,10 @@ bool combat_building_attack_unit(World *world, Side *side, GameObject *object)
 
 bool combat_building_attack_building(World *world, Side *side, GameObject *object)
 {
-    /* BuildingAttackBuildingTarget (0x47f980). Out of range only warns
-       ('Building out of range - should never happen') and holds fire. */
+    /* BuildingAttackBuildingTarget (0x47f980). Out of range the original
+       reports 'Building out of range - should never happen' through
+       0x412d70, which ends the program (0x47fa53); the port holds fire
+       and goes on (docs/KNOWN-DIFFERENCES.md, awaiting decision). */
     Building *building = &object->as.building;
     if (building->target_index == NO_OBJECT) return false;
     GameObject *record = object_of(world, building->target_side, building->target_index);

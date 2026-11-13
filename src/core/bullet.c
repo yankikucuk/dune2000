@@ -120,7 +120,8 @@ static bool cell_has_spice(const Map *map, int x, int y)
    becomes tile 0x31a with its wear cleared, thick spice when it and its
    eight neighbours all hold spice, else thin spice with its radar pixel
    repainted; then the spice tiles of the 3 x 3 block are fitted anew
-   (0x4368e0). "Spice falling onto non-sandy surface" is a warning only. */
+   (0x4368e0). "Spice falling onto non-sandy surface" (0x484a04) ends the
+   original through 0x412d70; the port goes on (docs/KNOWN-DIFFERENCES.md). */
 static void seed_spice(World *world, int tile_x, int tile_y)
 {
     Map *map = &world->map;

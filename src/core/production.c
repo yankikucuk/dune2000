@@ -717,7 +717,8 @@ static uint16_t primary_of_kind(const Side *side, int kind)
 
 /* The primary factory 0x42ab00 starts from: the first route whose special
    id equals the type id, its first primary that exists. Any other type id
-   only warns ("Unit expects to arrive from unknown building type") and has
+   is reported ("Unit expects to arrive from unknown building type",
+   0x42ac4e) through 0x412d70, which ends the original; the port finds
    no factory at all, not even through the list search; FR NON STEALTH
    (factory type 5, the Fremen barracks) is such a unit (recorded in
    docs/KNOWN-DIFFERENCES.md as kept as original). */

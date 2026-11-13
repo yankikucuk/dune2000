@@ -27,10 +27,42 @@ or a port-only behaviour; the owner decides whether it stays),
 
 Runs of `~/Developer/experiments/dune/difftest` (owner decision 18): the
 original under Wine and the port on the same scenario, state dumps
-compared field by field. Reports: `difftest/reports/FIRST-RUNS.md` and
-`difftest/reports/ROUND-2.md`. The first three (the power bar's store,
-template indexes in the production records, the campaign's second seed)
-are fixed.
+compared field by field. Reports: `difftest/reports/FIRST-RUNS.md`,
+`difftest/reports/ROUND-2.md` and `difftest/reports/ROUND-3.md`. The first
+three (the power bar's store, template indexes in the production records,
+the campaign's second seed) are fixed; round 3 implemented the owner's
+decisions 19 and 20 (FreePercentage's write past the group table, an
+unarmed unit's chase range; both under "Opponent" below).
+
+- **awaiting decision — "Building out of range - should never happen"
+  ends the original (original fatal error, not reproduced).** A turret
+  in state 5 (attack a building, order 0x1f) whose target building lies
+  out of its reach (BuildingAttackBuilding `0x47f770` false) is reported
+  by BuildingAttackBuildingTarget (`0x47fa53`) through `0x412d70`, which
+  frees every allocation (`0x437310`), shows the message box and calls
+  `exit(1)` (`0x412e2f`; `0x4e6cc8` is the constant 1). The order handler
+  (`0x440021`) and UpdateBuilding test no range first. The port holds
+  fire and goes on (`combat_building_attack_building`,
+  `src/core/combat.c`). The rig met it in round 3 (`sk-won-destroy`: a
+  turret 5 cells from a windtrap, ordered to attack it); the scenario now
+  orders only turrets in reach.
+- **awaiting decision — reports the port's comments called warnings end
+  the original (original fatal errors, not reproduced; found while
+  reading round 3's stall).** Every one of these goes through `0x412d70`,
+  which never returns (the 'WARNING!' reporter is `0x412e50`, a different
+  function): "Spice falling onto non-sandy surface" (`0x484a04`),
+  'unit->pos.steps not zero' (`0x47f569`, `0x47f847`), "no primary
+  weapon" (`0x486c73`), "Primary bullet invalid" (`0x4a1513`), 'Unit /
+  Building %s told to shoot' (`0x47df0f`, `0x47e36f`), 'enemyIndex >
+  kMaxUnitsPerSide' (`0x47df2a`), "NewBestBullet failed to find weapon"
+  (`0x47e14f`, `0x47e4d0`), "Unit expects to arrive from unknown building
+  type" (`0x42ac4e`; the FR NON STEALTH entry under "Production" calls it
+  a warning), 'GetSpeed: Vehicle type is %d' (`0x4876b0`), "Couldn't
+  find free slot for bloke" (`0x43d87b`), "Tile already occupied by
+  unit" (`0x43d80b`), AttackUnit's "is waiting with 'To' and 'From'
+  blocks different" (`0x47ee3e`, `0x47efe3`). The port goes on with the
+  code after each report, as its comments now say; the code the original
+  has after these calls is dead. None of them was met by a rig run.
 
 ## Interface and input
 

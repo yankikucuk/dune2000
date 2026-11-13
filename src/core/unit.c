@@ -383,8 +383,10 @@ static bool spawn_refused_on_building(const World *world, int kind, int side_ind
    sub-slot from bit 0x200 (slot 4) down to 0x20 (slot 0) is taken; the
    cell's occupant side bits 0..2 and infantry side bits 25..27 are
    replaced by the new soldier's side, and the soldier moves from the tile
-   centre to its slot's position. On a full tile the original only warns
-   ("Couldn't find free slot for bloke"): no cell write, no offset, slot 0. */
+   centre to its slot's position. On a full tile the original reports
+   "Couldn't find free slot for bloke" through 0x412d70 (0x43d87b), which
+   ends the program; the port goes on with no cell write, no offset, slot 0
+   (docs/KNOWN-DIFFERENCES.md). */
 static void occupy_infantry_slot(World *world, Unit *unit, int side_index, int x, int y)
 {
     MapCell *cell = map_cell(&world->map, x, y);
@@ -536,7 +538,8 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
         if (template->infantry) {
             occupy_infantry_slot(world, unit, side_index, x, y);
         } else {
-            /* "Tile already occupied by unit" is a warning only */
+            /* "Tile already occupied by unit" (0x43d80b) ends the original
+               through 0x412d70; the port goes on (docs/KNOWN-DIFFERENCES.md) */
             cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (uint32_t)side_index
                         | CELL_VEHICLE_OR_BUILDING;
         }

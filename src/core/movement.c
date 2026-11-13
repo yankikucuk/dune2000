@@ -613,8 +613,8 @@ static int32_t terrain_speed(const World *world, const Unit *unit)
         return (int32_t)((double)template->speed * 1.1);
     }
     unsigned terrain = cell->flags >> CELL_SPEED_TYPE_SHIFT;
-    /* the original only warns about a class of 4 or more and reads past
-       the row; the port uses class 0 then (no template has one) */
+    /* the original reports a class of 4 or more through 0x412d70, which
+       ends the program; the port uses class 0 then (no template has one) */
     unsigned class = template->movement_class < 4 ? template->movement_class : 0;
     return (int32_t)((double)template->speed * (double)world->data->speed.factor[terrain][class]);
 }
