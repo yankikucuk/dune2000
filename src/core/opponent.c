@@ -3067,20 +3067,17 @@ static void rebuild_buildings(World *world, Opponent *opponent)
     start_pending_building(world, opponent, template_index, x, y, concrete_template);
 }
 
-/* UpgradeBuildings (0x408720, every 64 ticks). */
+/* UpgradeBuildings (0x408720, every 64 ticks while the upgrade queue is
+   empty): the first of the eight upgrade icons whose building type
+   CanUpgrade (0x42b0b0) allows is picked (order 45). No money test. */
 static void upgrade_buildings(World *world, Opponent *opponent)
 {
-    if ((world->ticks & 63) != 0 || !opponent_param_u8(opponent, P_UPGRADE_BUILDINGS)) return;
+    if ((world->ticks & 63) != 0) return;
     Side *side = own_side(world, opponent);
     if (side->upgrade_build.type != -1) return;
     for (int slot = 0; slot < STARPORT_OFFERS; slot++) {
         int type = side->starport_upgrades[slot];
-        if (type == 0xff || side->buildings_of_type[type] == 0 || side->upgrade_level[type] >= 3) continue;
-        int template_index = building_house_version(world, side, type);
-        if (template_index < 0) continue;
-        const BuildingTemplate *template = &world->data->templates.buildings[template_index];
-        int level = side->upgrade_level[type] + 1;
-        if (template->tech_level[level] > side->tech_level || template->cost[level] <= 0) continue;
+        if (type == 0xff || !production_can_upgrade(world, side, type)) continue;
         parameter_order(world, opponent, ORDER_UPGRADE_PICK, type, 0, 0);
         return;
     }

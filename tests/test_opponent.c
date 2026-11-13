@@ -1082,6 +1082,31 @@ static void test_fremen_raid_takes_busy_units(void)
     free(data);
 }
 
+/* UpgradeBuildings (0x408720) asks CanUpgrade (0x42b0b0) only: a building
+   type whose next level costs nothing is picked like any other. */
+static void test_upgrade_ignores_the_price(void)
+{
+    GameData *data = make_data();
+    data->templates.buildings[FACTORY].cost[1] = 0;
+    data->templates.buildings[YARD].tech_level[1] = 0xff;     /* the yard has no upgrade */
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 1, FACTORY, 26, 30, true, false, true);
+    world_activate_opponent(world, 1);
+    world_tick(world);                           /* the icon lists, upgrade icons included */
+    world->orders.count = 0;
+    world->ticks = 63;
+    world_tick(world);                           /* tick 64: UpgradeBuildings */
+    EXPECT(queued_orders_of(world, 1, ORDER_UPGRADE_PICK) == 1);
+    for (int i = 0; i < world->orders.count; i++) {
+        if (world->orders.orders[i].type == ORDER_UPGRADE_PICK) EXPECT(world->orders.orders[i].list[0] == TYPE_FACTORY);
+    }
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -1111,5 +1136,6 @@ int main(void)
     test_building_choice_with_nan_ratio();
     test_best_unit_with_nan_priority();
     test_fremen_raid_takes_busy_units();
+    test_upgrade_ignores_the_price();
     return 0;
 }
