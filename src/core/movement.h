@@ -68,8 +68,14 @@ void get_next_square(struct World *world, struct Side *side, GameObject *object)
    state handlers then decide what follows. */
 bool move_unit(struct World *world, struct Side *side, GameObject *object);
 
-/* MoveUnitSimple (0x47d880): straight stepping without a route. */
-bool move_unit_simple(struct World *world, struct Side *side, GameObject *object, bool unblock_from, bool block_to);
+/* MoveUnitSimple (0x47d880): one tick of straight stepping towards the
+   destination, without a route. A new step starts only on a usable
+   destination (any destination in state 0x17); the unit turns until it
+   faces the step exactly, then moves by the template speed. mark_to
+   reserves the next cell when the step starts, unmark_from frees the old
+   cell when the unit enters the next one. False only when no step is in
+   progress and the unit stands on its destination. */
+bool move_unit_simple(struct World *world, struct Side *side, GameObject *object, bool unmark_from, bool mark_to);
 
 /* GetSpeed (0x487610); with scale_for_damage also the scaling MoveUnit
    applies (crawling infantry, damaged vehicles, spec 10.3). */

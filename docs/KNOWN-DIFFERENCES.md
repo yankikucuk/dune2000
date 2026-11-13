@@ -397,29 +397,17 @@ or a port-only behaviour; the owner decides whether it stays),
 - **awaiting decision — no free infantry slot (original defect, not
   reproduced).** When a soldier reserves a cell with all five slots
   taken (possible only through a state rule of `CanUnitUseSquare`),
-  `MoveUnit` keeps shifting its mask into the vehicle and building bits
-  and indexes its slot offset table with a negative slot
-  (`0x47c8d4..0x47c900`, "Can't find a free slot for a soldier"); the
-  port takes slot 0.
+  `MoveUnit` and `MoveUnitSimple` keep shifting their mask into the
+  vehicle and building bits and index the slot offset table with a
+  negative slot (`0x47c8d4..0x47c900`, `0x47d9b5..0x47d9e0`, "Can't find
+  a free slot for a soldier"); the port takes slot 0.
 - **awaiting decision — zero speed and class 4 (original defect, not
-  reproduced).** `MoveUnit` divides by the speed without a check
-  (`0x47ca6b`; GetSpeed only warns "theSpeed == 0"), and GetSpeed reads
+  reproduced).** `MoveUnit` and `MoveUnitSimple` divide by the speed
+  without a check (`0x47ca6b`, `0x47da4d`, `0x47db46`; GetSpeed only
+  warns "theSpeed == 0"), and GetSpeed reads
   past its SPEED.BIN row for a movement class of 4 or more after a
   warning (`0x48769c`). No template has either; the port counts no steps
   and uses class 0.
-- **open — the MoveUnitSimple step (`0x47dc91..0x47de66`).** Its axis
-  test compares the pixel with `(dest -+ step / 2) >> 16` (arithmetic
-  shift, template speed), the port compares 16.16 values, and the port
-  still snaps the position onto the destination when the count runs
-  out. Not re-verified with this round's MoveUnit work. The coverage
-  audit adds (D9): the infantry branch is chosen by the infantry flag
-  (`0x47d95c` reads the overwritten argument slot), so soldiers use the
-  slot offsets of `0x4d4090` and divide by their current step `+0x00`
-  even without a reservation (state 23 walks onto a slot, the port to
-  the centre); vehicles divide by the template speed with no clamp (0
-  steps underflow to 255 at `0x47dd68`, the port clamps 1..100 / 1..255);
-  the tile is handed over only when `--steps < half` (never for a
-  one-step move), the port also at 0 steps.
 - **open — weapon choice and firing details (coverage A).** ShootTarget
   (`0x47df4f`) returns without turning or firing when the unit's pixel
   equals the target's, and passes NewBestBullet `(int)sqrt(d²)²` with

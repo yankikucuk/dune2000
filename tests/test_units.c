@@ -14,6 +14,7 @@
 #define INFANTRY 1
 #define HARVESTER 2
 #define REFINERY_TEMPLATE 0
+#define INFANTRY_SLOTS_FOR_TEST 0x3e0u
 
 static GameData *make_data(void)
 {
@@ -330,6 +331,68 @@ static void test_infantry_walk_animates(void)
     free(data);
 }
 
+/* MoveUnitSimple (0x47d880), vehicle: the step counts with the template
+   speed, the axis test compares whole pixels with (dest -+ speed / 2) /
+   65536, the count runs out without snapping onto the destination, and
+   the cell is marked and unmarked only when asked. */
+static void test_move_unit_simple_vehicle(void)
+{
+    GameData *data = make_data();
+    data->templates.units[TRIKE].speed = 0x18000;          /* 1.5 pixels per tick */
+    World *world = make_world(data, 16);
+    GameObject *object = side_object(&world->sides[0], unit_spawn(world, 0, TRIKE, 4, 2, 4, 2, 0, 0));
+    Unit *unit = &object->as.unit;
+    unit->facing = 8;                                       /* already facing east */
+    unit->destination_x = 6;
+    unit->destination_y = 2;
+    EXPECT(move_unit_simple(world, &world->sides[0], object, true, true));
+    EXPECT(unit->next_tile_x == 5 && unit->steps_left == 20 && unit->half_step == 10);   /* 21 counted, one taken */
+    EXPECT((map_cell(&world->map, 5, 2)->flags & CELL_VEHICLE_OR_BUILDING) && (unit->flags & UNIT_BLOCK_TO_MARKED));
+    for (int tick = 0; tick < 20; tick++) move_unit_simple(world, &world->sides[0], object, true, true);
+    /* 0x47dcb6: it stops below 175 + 1 pixels, 175.5, not on the centre */
+    EXPECT(unit->steps_left == 0 && unit->x == (351 << 15) && unit->tile_x == 5);
+    EXPECT(!(map_cell(&world->map, 4, 2)->flags & CELL_VEHICLE_OR_BUILDING));
+    /* without marks the next cell stays clear and the old one occupied */
+    GameObject *other = side_object(&world->sides[0], unit_spawn(world, 0, TRIKE, 4, 8, 4, 8, 0, 0));
+    Unit *quiet = &other->as.unit;
+    quiet->facing = 8;
+    quiet->destination_x = 5;
+    quiet->destination_y = 8;
+    while (move_unit_simple(world, &world->sides[0], other, false, false)) {}
+    EXPECT(quiet->tile_x == 5 && !(map_cell(&world->map, 5, 8)->flags & CELL_VEHICLE_OR_BUILDING));
+    EXPECT(map_cell(&world->map, 4, 8)->flags & CELL_VEHICLE_OR_BUILDING);
+    free(world);
+    free(data);
+}
+
+/* MoveUnitSimple, infantry: the soldier heads for its slot spot in the
+   next cell even without a reservation and divides by the speed stored
+   in +0x00, not by the template speed; without unmark_from it keeps its
+   old slot index and slot bit. */
+static void test_move_unit_simple_infantry(void)
+{
+    static const int SLOT_X[5] = {16, 23, 23, 7, 7};
+    static const int SLOT_Y[5] = {21, 14, 26, 26, 14};
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    GameObject *object = side_object(&world->sides[0], unit_spawn(world, 0, INFANTRY, 4, 4, 4, 4, 0, 0));
+    Unit *unit = &object->as.unit;
+    int slot = unit->slot_current;
+    unit->facing = 8;
+    unit->step = 2 << 16;                                   /* left by an earlier MoveUnit */
+    unit->destination_x = 5;
+    unit->destination_y = 4;
+    unit->state = UNIT_STATE_ENTER_BUILDING;
+    EXPECT(move_unit_simple(world, &world->sides[0], object, false, false));
+    EXPECT(unit->step_x == (5 * 32 + SLOT_X[slot]) << 16 && unit->step_y == (4 * 32 + SLOT_Y[slot]) << 16);
+    EXPECT(unit->slot_next == slot && unit->steps_left == 15);   /* 32 pixels / 2, one taken */
+    EXPECT(!(map_cell(&world->map, 5, 4)->flags & INFANTRY_SLOTS_FOR_TEST));
+    while (move_unit_simple(world, &world->sides[0], object, false, false)) {}
+    EXPECT(unit->tile_x == 5 && (map_cell(&world->map, 4, 4)->flags & (0x20u << slot)));
+    free(world);
+    free(data);
+}
+
 static void test_harvesting(void)
 {
     GameData *data = make_data();
@@ -403,6 +466,8 @@ int main(void)
     test_infantry_leaves_cells_clean();
     test_infantry_walk_animates();
     test_reorder_mid_step_leaves_no_reservation();
+    test_move_unit_simple_vehicle();
+    test_move_unit_simple_infantry();
     test_harvesting();
     test_death();
     return 0;

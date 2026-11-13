@@ -724,74 +724,6 @@ void unit_release_cells(World *world, GameObject *object, int side)
     }
 }
 
-/* Reserve the next tile for MoveUnitSimple with blockTo (0x47d96b..0x47dc24). */
-static void reserve_next_tile(World *world, Side *side, Unit *unit, const UnitTemplate *template, int32_t step)
-{
-    MapCell *cell = cell_at(world, unit->next_tile_x, unit->next_tile_y);
-    int dest_x, dest_y;
-    if (template->infantry) {
-        unsigned keep = 0x20u << unit->slot_current;
-        unsigned mask = (cell->flags & keep) ? free_infantry_slot_mask(cell->flags) : keep;
-        if (mask == 0) {
-            mask = 0x20;   /* "Can't find a free slot for a soldier" */
-        }
-        unit->slot_next = (uint8_t)slot_of_mask(mask);
-        dest_x = unit->next_tile_x * TILE_PIXELS + SLOT_OFFSET_X[unit->slot_next];
-        dest_y = unit->next_tile_y * TILE_PIXELS + SLOT_OFFSET_Y[unit->slot_next];
-    } else {
-        dest_x = unit->next_tile_x * TILE_PIXELS + 16;
-        dest_y = unit->next_tile_y * TILE_PIXELS + 16;
-    }
-    unit->step_x = dest_x << 16;
-    unit->step_y = dest_y << 16;
-    unit->step = step;
-    int32_t dx = abs((dest_x << 16) - unit->x);
-    int32_t dy = abs((dest_y << 16) - unit->y);
-    int32_t longest = dx > dy ? dx : dy;
-    int steps = step > 0 ? (int)(longest / step) : 0;
-    if (steps > 255) steps = 255;
-    if (steps < 1) steps = 1;
-    unit->steps_left = (uint8_t)steps;
-    unit->half_step = (uint8_t)(steps / 2);
-    claim_cell(world, unit, template, side->index, unit->next_tile_x, unit->next_tile_y, unit->slot_next);
-    unit->flags |= UNIT_BLOCK_TO_MARKED;
-}
-
-/* One tick of a MoveUnitSimple step (0x47dc91..0x47de66): the unit hands
-   the tile over unconditionally mid-step and clears the half-way mark,
-   so a unit walking into a building (state 23, no blockTo) still arrives
-   on the building cell. MoveUnit has its own tick (movement_tick). */
-static void advance_step(World *world, GameObject *object, int32_t step, bool unblock_from)
-{
-    Unit *unit = &object->as.unit;
-    const UnitTemplate *template = template_of(world, unit);
-    int32_t half = step / 2;
-    if (unit->x < unit->step_x - half) unit->x += step;
-    else if (unit->x > unit->step_x + half) unit->x -= step;
-    if (unit->y < unit->step_y - half) unit->y += step;
-    else if (unit->y > unit->step_y + half) unit->y -= step;
-    if (unit->steps_left > 0) {
-        unit->steps_left--;
-    }
-    bool handed_over = unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y;
-    if (unit->steps_left < unit->half_step || unit->steps_left == 0) {
-        unit->half_step = 0;
-        if (!handed_over) {
-            if (unblock_from) {
-                release_cell(world, unit, template, unit->tile_x, unit->tile_y, unit->slot_current);
-            }
-            unit->slot_current = unit->slot_next;
-            unit->tile_x = unit->next_tile_x;
-            unit->tile_y = unit->next_tile_y;
-            unit->flags &= ~(uint32_t)UNIT_BLOCK_TO_MARKED;
-        }
-        if (unit->steps_left == 0) {
-            unit->x = unit->step_x;
-            unit->y = unit->step_y;
-        }
-    }
-}
-
 /* ---- MoveUnit (0x47c580, spec 10.3 / 10.5) ---- */
 
 /* The infantry slot of the next cell (0x47c88f): the current slot when
@@ -999,58 +931,132 @@ bool move_unit(World *world, Side *side, GameObject *object)
     return true;
 }
 
-bool move_unit_simple(World *world, Side *side, GameObject *object, bool unblock_from, bool block_to)
+/* ---- MoveUnitSimple (0x47d880) ---- */
+
+/* 0x47d971..0x47da63: an infantry step towards the slot spot of the next
+   cell (its own slot when free there, else the highest free one). The
+   count divides by the speed stored in +0x00, which MoveUnitSimple never
+   writes: it is what the last MoveUnit left there. */
+static void simple_infantry_step(World *world, Unit *unit, int side, bool mark_to)
+{
+    MapCell *cell = cell_at(world, unit->next_tile_x, unit->next_tile_y);
+    int slot = slot_in_next_cell(cell->flags, unit->slot_current);
+    unit->step_x = (unit->next_tile_x * TILE_PIXELS + SLOT_OFFSET_X[slot]) << 16;
+    unit->step_y = (unit->next_tile_y * TILE_PIXELS + SLOT_OFFSET_Y[slot]) << 16;
+    unit->slot_next = (uint8_t)slot;
+    uint32_t dx = (uint32_t)abs(unit->x - unit->step_x);
+    uint32_t dy = (uint32_t)abs(unit->y - unit->step_y);
+    uint32_t longest = dx > dy ? dx : dy;
+    /* a zero divisor would end the original with a division fault */
+    uint32_t steps = unit->step != 0 ? longest / (uint32_t)unit->step : 0;
+    unit->steps_left = (uint8_t)steps;
+    unit->half_step = (uint8_t)(unit->steps_left >> 1);
+    if (!mark_to) return;
+    cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (0x20u << slot) | (uint32_t)side;
+    cell->flags = (cell->flags & 0xf1ffffffu) | ((uint32_t)side << CELL_INFANTRY_SIDE_SHIFT);
+    unit->flags |= UNIT_BLOCK_TO_MARKED;
+}
+
+/* 0x47db07..0x47dc24: a vehicle step towards the centre of the next cell,
+   counted with the template speed. Every non-infantry unit takes this
+   path, a sandworm too (bit 3, not bit 24). The count is truncated to a
+   byte; the original reports "unit->pos.steps > 100" above 100, a fatal
+   error the port does not reproduce. */
+static void simple_vehicle_step(World *world, Unit *unit, const UnitTemplate *template, int side, bool mark_to)
+{
+    unit->step_x = (unit->next_tile_x * TILE_PIXELS + 16) << 16;
+    unit->step_y = (unit->next_tile_y * TILE_PIXELS + 16) << 16;
+    uint32_t dx = (uint32_t)abs(unit->x - unit->step_x);
+    uint32_t dy = (uint32_t)abs(unit->y - unit->step_y);
+    uint32_t longest = dx > dy ? dx : dy;
+    uint32_t steps = template->speed != 0 ? longest / (uint32_t)template->speed : 0;
+    unit->steps_left = (uint8_t)steps;
+    unit->half_step = (uint8_t)(unit->steps_left >> 1);
+    if (!mark_to) return;
+    MapCell *cell = cell_at(world, unit->next_tile_x, unit->next_tile_y);
+    cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (uint32_t)side | CELL_VEHICLE_OR_BUILDING;
+    unit->flags |= UNIT_BLOCK_TO_MARKED;
+}
+
+/* 0x47dc91..0x47dd2e (one axis): the pixel, rounded towards zero, moves
+   by the template speed while it lies outside (dest -+ speed / 2) / 65536,
+   both divisions signed and rounded towards zero. */
+static int32_t simple_step_axis(int32_t position, int32_t destination, int32_t speed)
+{
+    int32_t half = speed / 2;
+    int32_t pixel = position / 65536;
+    if (pixel < (destination - half) / 65536) return position + speed;
+    if (pixel > (destination + half) / 65536) return position - speed;
+    return position;
+}
+
+/* 0x47dd77..0x47de66: below the half-way count the unit enters the next
+   cell. Only with unmark_from does it leave the old one: the infantry
+   slot bit (and the slot index moves on), or bit 3 with the occupant
+   side reloaded from bits 25..27 while infantry remain. */
+static void simple_cross(World *world, Unit *unit, bool infantry, bool unmark_from)
+{
+    unit->half_step = 0;
+    if (unmark_from) {
+        MapCell *cell = cell_at(world, unit->tile_x, unit->tile_y);
+        if (infantry) {
+            cell->flags &= ~(0x20u << unit->slot_current);
+            unit->slot_current = unit->slot_next;
+        } else {
+            cell->flags &= ~(uint32_t)CELL_VEHICLE_OR_BUILDING;
+            if (cell->flags & INFANTRY_SLOT_MASK) {
+                cell->flags &= ~(uint32_t)CELL_OCCUPANT_SIDE_MASK;
+                cell->flags |= (cell->flags >> CELL_INFANTRY_SIDE_SHIFT) & 7;
+            }
+        }
+    }
+    unit->tile_x = unit->next_tile_x;
+    unit->tile_y = unit->next_tile_y;
+    unit->flags &= ~(uint32_t)UNIT_BLOCK_TO_MARKED;
+}
+
+bool move_unit_simple(World *world, Side *side, GameObject *object, bool unmark_from, bool mark_to)
 {
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
+    bool infantry = template->infantry != 0;
     if (unit->steps_left == 0) {
-        if (unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) {
-            return false;
-        }
-        if (unit->state != 23 && !can_unit_use_square(world, unit->destination_x, unit->destination_y, object,
-                                                      side->index, ROUTE_STRICT)) {
+        if (unit->tile_x == unit->destination_x && unit->tile_y == unit->destination_y) return false;
+        /* 0x47d917: the destination must be usable, except when entering
+           a building (state 0x17); otherwise the unit waits */
+        if (unit->state != UNIT_STATE_ENTER_BUILDING
+            && !can_unit_use_square(world, unit->destination_x, unit->destination_y, object, side->index,
+                                    ROUTE_STRICT)) {
             return true;
         }
-        int nx, ny;
-        next_square_on_line(unit->tile_x, unit->tile_y, unit->destination_x, unit->destination_y, &nx, &ny);
-        unit->next_tile_x = (uint8_t)nx;
-        unit->next_tile_y = (uint8_t)ny;
-        int32_t step = template->speed;
-        if (block_to) {
-            reserve_next_tile(world, side, unit, template, step);
+        int next_x, next_y;
+        next_square_on_line(unit->tile_x, unit->tile_y, unit->destination_x, unit->destination_y, &next_x, &next_y);
+        unit->next_tile_x = (uint8_t)next_x;
+        unit->next_tile_y = (uint8_t)next_y;
+        if (infantry) {
+            simple_infantry_step(world, unit, side->index, mark_to);
         } else {
-            unit->step = step;
-            unit->step_x = (nx * TILE_PIXELS + 16) << 16;
-            unit->step_y = (ny * TILE_PIXELS + 16) << 16;
-            int32_t dx = abs(unit->step_x - unit->x);
-            int32_t dy = abs(unit->step_y - unit->y);
-            int steps = (int)((dx > dy ? dx : dy) / step);
-            if (steps > 100) steps = 100;
-            if (steps < 1) steps = 1;
-            unit->steps_left = (uint8_t)steps;
-            unit->half_step = (uint8_t)(steps / 2);
+            simple_vehicle_step(world, unit, template, side->index, mark_to);
         }
     }
-    int wanted = facing_between_tiles(unit->tile_x, unit->tile_y, unit->next_tile_x, unit->next_tile_y);
-    /* 0x47dc2b: once the tile has been handed over (tile == next tile, the
-       second half of the step) the unit keeps its facing; without this it
-       turned north before finishing every step */
-    if (unit->tile_x == unit->next_tile_x && unit->tile_y == unit->next_tile_y) {
-        wanted = unit->facing;
+    /* 0x47dc2b: the direction of the step; the current facing once the
+       cell has been entered */
+    int direction = unit->facing;
+    if (unit->tile_x != unit->next_tile_x || unit->tile_y != unit->next_tile_y) {
+        direction = facing_between_tiles(unit->tile_x, unit->tile_y, unit->next_tile_x, unit->next_tile_y);
     }
-    if (unit->facing != wanted) {
-        unit_turn_body(world, unit, wanted);
-        if (template->has_turret) {
-            unit_turn_turret(world, unit, wanted);
-        }
+    if (unit->facing != direction) {
+        /* 0x47de73: turn only, the turret along with the step direction */
+        unit_turn_body(world, unit, direction);
+        if (template->has_turret) unit_turn_turret(world, unit, direction);
         return true;
     }
-    if (template->has_turret) {
-        unit_turn_turret(world, unit, wanted);
-    }
-    if (template->infantry) {
-        unit_set_animation(world, unit, 1);
-    }
-    advance_step(world, object, unit->step, unblock_from);
+    if (infantry) unit_set_animation(world, unit, 1);
+    unit->x = simple_step_axis(unit->x, unit->step_x, template->speed);
+    unit->y = simple_step_axis(unit->y, unit->step_y, template->speed);
+    if (template->has_turret) unit_turn_turret(world, unit, direction);
+    unit->steps_left--;
+    if (unit->steps_left >= unit->half_step) return true;
+    simple_cross(world, unit, infantry, unmark_from);
     return true;
 }
