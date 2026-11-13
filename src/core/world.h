@@ -130,6 +130,13 @@ void world_place_map_objects(World *world);
    be loaded into world->map by the caller before world_start. */
 void world_init(World *world, const GameData *data, uint32_t random_seed);
 
+/* SetModelLatency (0x42ef10, called by GameLoop at 0x430512 after
+   LoadGraphics' draws): a campaign mission seeds the C runtime generator a
+   second time with srand(clock in milliseconds) (0x42ff5d .. 0x42ff65), so
+   every mission draw of a campaign comes from that seed; a skirmish jumps
+   past it (0x42ef85) and keeps the stream it had. */
+void world_seed_mission(World *world, GameType type, uint32_t clock_ms);
+
 /* Mission prologue steps 4..11 of spec 3.1 that concern the simulation:
    houses, diplomacy, tech and cash from the mission, cell specials
    (spec 3.2), radar, starting cash. mission may be NULL for a bare map. */

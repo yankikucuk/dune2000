@@ -446,8 +446,26 @@ static void test_map_concrete_slabs(void)
     free(data);
 }
 
+/* SetModelLatency 0x42ff65: a campaign mission is seeded again with the
+   clock; a skirmish keeps the stream LoadGraphics and the colours left
+   (0x42ef85). */
+static void test_mission_seed(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    rng_next(&world->rng);
+    uint32_t stream = world->rng.seed;
+    world_seed_mission(world, GAME_SKIRMISH, 777);
+    EXPECT(world->rng.seed == stream);
+    world_seed_mission(world, GAME_CAMPAIGN, 777);
+    EXPECT(world->rng.seed == 777);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_mission_seed();
     test_model_tick_all_sides();
     test_map_objects_in_map_order();
     test_map_concrete_slabs();

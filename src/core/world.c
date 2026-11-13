@@ -263,6 +263,11 @@ void world_resolve_specials(World *world)
     spice_redraw_tiles(world, 0, 0, map->width - 1, map->height - 1);
 }
 
+void world_seed_mission(World *world, GameType type, uint32_t clock_ms)
+{
+    if (type == GAME_CAMPAIGN) rng_seed(&world->rng, clock_ms);
+}
+
 void world_start(World *world, const MissionFile *mission, uint8_t local_side, GameType type, int difficulty)
 {
     world->local_side = local_side;

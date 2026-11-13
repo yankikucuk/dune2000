@@ -474,10 +474,11 @@ static bool start_mission(Session *session)
     uint32_t seed = difftest != NULL ? difftest->seed : (uint32_t)platform_ticks_ms() + 1;
     world_init(&session->world, &session->data, seed);
     /* SetModelLatency (GameLoop 0x430512) seeds a campaign mission again
-       with srand(clock) at 0x42ff65 (a skirmish skips it, 0x42ef85); the
-       port seeds only once (world_init). The rig's hook hands the original
-       the scenario seed there, so the harness does the same here. */
-    if (difftest != NULL && !skirmish) rng_seed(&session->world.rng, difftest->seed);
+       with srand(clock in ms) at 0x42ff65 (a skirmish skips it, 0x42ef85).
+       The rig's hook hands the original the scenario seed there instead of
+       the clock, so the difftest harness does the same. */
+    uint32_t mission_clock = difftest != NULL ? difftest->seed : (uint32_t)platform_ticks_ms();
+    world_seed_mission(&session->world, skirmish ? GAME_SKIRMISH : GAME_CAMPAIGN, mission_clock);
     /* GameLoop 0x432328: a skirmish draws its slot colours after
        LoadGraphics' draws (world_init) and before the mission and map */
     if (skirmish) skirmish_choose_colours(&session->world, &session->skirmish);

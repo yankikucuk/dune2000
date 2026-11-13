@@ -27,14 +27,10 @@ or a port-only behaviour; the owner decides whether it stays),
 
 Runs of `~/Developer/experiments/dune/difftest` (owner decision 18): the
 original under Wine and the port on the same scenario, state dumps
-compared field by field. Reports: `difftest/reports/FIRST-RUNS.md`.
-
-- **open — a campaign mission is not seeded again after LoadGraphics.**
-  SetModelLatency (0x42ef10, GameLoop 0x430512) calls
-  `srand(clock in ms)` at 0x42ff65 for a campaign mission (a skirmish
-  jumps past it, 0x42ef85); the port seeds once in `start_mission`
-  (`world_init`). The `--difftest` harness reseeds at that point so the
-  rig can compare; normal play does not.
+compared field by field. Reports: `difftest/reports/FIRST-RUNS.md` and
+`difftest/reports/ROUND-2.md`. The first three (the power bar's store,
+template indexes in the production records, the campaign's second seed)
+are fixed.
 
 ## Interface and input
 
