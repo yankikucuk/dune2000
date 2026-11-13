@@ -20,10 +20,12 @@ typedef struct ArmourTable {
 
 bool armour_parse(const uint8_t *bytes, size_t size, ArmourTable *out);
 
-/* SPEED.BIN (384 bytes, spec 2.3): factor[speed_type][movement_class]. */
+/* SPEED.BIN (384 bytes, ReadSpeed 0x4545b0): factor[speed row][movement
+   class] (float[8][4], 0x80 bytes), then the eight 0x20-byte class names
+   of gSpeedClassNames_4ddef0 (0x100 bytes; four are empty). */
 typedef struct SpeedTable {
     float factor[8][4];
-    char class_name[4][64];
+    char class_name[8][32];
 } SpeedTable;
 
 bool speed_parse(const uint8_t *bytes, size_t size, SpeedTable *out);

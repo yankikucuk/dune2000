@@ -40,15 +40,25 @@ static bool walk(const uint8_t *bytes, size_t size, ResourceImage *images, size_
                 image.pixels = bytes + cursor;
                 cursor += pixel_bytes;
             }
+            /* SetTImageToResource 0x449630: only an image whose palette flag is
+               set has a palette: flag 1 reads the 8-byte palette record and,
+               when its +0x4 is non-zero, 256 colours (0x4496e4..0x4496ff);
+               flag 2 takes the last flag-1 palette (0x449786); any other
+               flag with a palette is 'Invalid flag' (it ends the program) */
             if (has_palette != 0 && flag == 1) {
-                if (cursor + 8 + 512 > size) {
+                if (cursor + 8 > size) {
                     return false;
+                }
+                bool has_colours = read_i32(bytes + cursor + 4) != 0;
+                if (!has_colours || cursor + 8 + 512 > size) {
+                    return false;    /* 'Invalid palette' ends the program */
                 }
                 last_palette = (const uint16_t *)(const void *)(bytes + cursor + 8);
                 cursor += 8 + 512;
+            } else if (has_palette != 0 && flag != 2) {
+                return false;
             }
-            /* Flag 2 reuses the palette of the previous flag-1 image (spec 4.2). */
-            image.palette = (flag == 2 || has_palette != 0) ? last_palette : NULL;
+            image.palette = has_palette != 0 ? last_palette : NULL;
         }
         if (images != NULL) {
             images[count] = image;

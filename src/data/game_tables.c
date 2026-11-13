@@ -34,8 +34,8 @@ bool speed_parse(const uint8_t *bytes, size_t size, SpeedTable *out)
             out->factor[type][cls] = read_f32le(bytes + (type * 4 + cls) * 4);
         }
     }
-    for (int cls = 0; cls < 4; cls++) {
-        read_fixed_string(bytes + 128 + cls * 64, 64, out->class_name[cls], 64);
+    for (int cls = 0; cls < 8; cls++) {
+        read_fixed_string(bytes + 128 + cls * 32, 32, out->class_name[cls], 32);
     }
     return true;
 }

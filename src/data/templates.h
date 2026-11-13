@@ -1,5 +1,8 @@
-/* Templates.bin (spec 2.1): unit, building, bullet and explosion templates,
-   graphics counters and name tables, decoded into typed records. */
+/* bin\Templates.bin (LoadGraphics 0x44f060, 0x4523d3..0x45263a): 29 raw
+   memory blocks read in a fixed order, decoded here into typed records.
+   Field offsets, widths and meanings: engine-spec-v2
+   12-data-loaders/template-fields.md. Unit +0x2e / +0x34, building +0x5e
+   and explosion +0x0 (no live reader) are not kept. */
 #ifndef DUNE2000_DATA_TEMPLATES_H
 #define DUNE2000_DATA_TEMPLATES_H
 
@@ -30,7 +33,7 @@ typedef struct UnitTemplate {
     uint8_t armour_class;        /* +0x02 */
     uint8_t body_turn_delay;     /* +0x03 */
     int32_t hit_points;          /* +0x04 */
-    int32_t speed;               /* +0x08, 22.10 fixed point */
+    int32_t speed;               /* +0x08, UnitAtrb column 5 << 10 (pixels per tick, fraction in the low bits) */
     uint8_t primary_weapon;      /* +0x0c, 0xff none */
     uint8_t secondary_weapon;    /* +0x0d */
     uint8_t rate_of_fire;        /* +0x0e */
