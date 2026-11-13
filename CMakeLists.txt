@@ -58,6 +58,7 @@ add_library(dune2000_core STATIC
   src/core/sound.c
   src/audio/audio.c
   src/render/framebuffer.c
+  src/render/image_blit.c
   src/render/map_view.c
   src/render/shade.c
   src/interface/interface.c
