@@ -111,14 +111,16 @@ void credits_update_capacity(Side *side, const Templates *templates)
     }
 }
 
+/* CostHandicap (0x42a890): 75 for byte 0, 100 for 1, 125 for anything else. */
 int credits_cost_percent(int level)
 {
-    static const int percent[3] = {75, 100, 125};
-    return percent[level < 0 ? 0 : level > 2 ? 2 : level];
+    if (level == 0) return 75;
+    return level == 1 ? 100 : 125;
 }
 
+/* SpeedHandicap (0x42a840): 125 for byte 0, 100 for 1, 75 for anything else. */
 int credits_speed_percent(int level)
 {
-    static const int percent[3] = {125, 100, 75};
-    return percent[level < 0 ? 0 : level > 2 ? 2 : level];
+    if (level == 0) return 125;
+    return level == 1 ? 100 : 75;
 }

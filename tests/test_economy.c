@@ -207,10 +207,49 @@ static void test_ground_free_around_row_quirk(void)
     release(world, data);
 }
 
+/* ---- costs and build speeds 0x42a840 .. 0x42aac0 ---- */
+
+/* UnitBuildSpeed 0x42a8e0: an AT_HIGH_TECH unit also counts HIGH_TECH
+   factories, a HIGH_TECH unit does not count AT_HIGH_TECH ones. */
+static void test_unit_speed_high_tech_one_way(void)
+{
+    GameData *data = make_data();
+    data->templates.units[TRIKE].factory_type = TYPE_HIGH_TECH;
+    data->templates.units[INFANTRY].factory_type = TYPE_AT_HIGH_TECH;
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[1];
+    building_spawn(world, 1, WINDTRAP, 2, 2, true, false, true);
+    building_spawn(world, 1, AT_HIGH_TECH, 6, 2, true, false, true);
+    production_update_power(world, side);
+    EXPECT(production_unit_factor(world, side, TRIKE) == 0);
+    EXPECT(production_unit_factor(world, side, INFANTRY) == 100);
+    building_spawn(world, 1, HIGH_TECH, 10, 2, true, false, true);
+    production_update_power(world, side);
+    EXPECT(production_unit_factor(world, side, TRIKE) == 100);
+    EXPECT(production_unit_factor(world, side, INFANTRY) == 150);
+    release(world, data);
+}
+
+/* BuildingCost 0x42aac0 reads the dword +0x1c + index * 4 unchecked: index
+   4 is the first build step. The handicap byte 0 / 1 / other gives 75 /
+   100 / 125 % (0x42a890). */
+static void test_building_cost_dword(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[1];
+    EXPECT(production_building_cost(world, side, YARD, 3) == 2003);
+    EXPECT(production_building_cost(world, side, YARD, 4) == 100);
+    EXPECT(credits_cost_percent(5) == 125 && credits_speed_percent(5) == 75);
+    release(world, data);
+}
+
 int main(void)
 {
     test_smoke_uses_full_height();
     test_walls_and_sale_counter();
     test_ground_free_around_row_quirk();
+    test_unit_speed_high_tech_one_way();
+    test_building_cost_dword();
     return 0;
 }

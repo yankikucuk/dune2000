@@ -30,89 +30,100 @@ int production_level(const World *world, const Side *side)
     return side->index == world->local_side ? world->difficulty : 1;
 }
 
+/* UnitCost (0x42aa90): template +0x1c x CostHandicap / 100, unsigned. */
 int32_t production_unit_cost(const World *world, const Side *side, int template_index)
 {
-    return templates_of(world)->units[template_index].cost * credits_cost_percent(production_level(world, side)) / 100;
+    uint32_t percent = (uint32_t)credits_cost_percent(production_level(world, side));
+    return (int32_t)(percent * (uint32_t)templates_of(world)->units[template_index].cost / 100u);
 }
 
-int32_t production_building_cost(const World *world, const Side *side, int template_index, int level)
+/* The dword +0x1c + index * 4 of a building template (0x6d509c): the four
+   prices, then the four build steps, then the power value. BuildingCost
+   reads the index unchecked; the callers pass at most 4 (an upgrade at
+   level 3), which lands on the first build step. */
+static int32_t building_price_dword(const BuildingTemplate *template, int index)
 {
-    if (level < 0) level = 0;
-    if (level > 3) level = 3;
-    return templates_of(world)->buildings[template_index].cost[level] * credits_cost_percent(production_level(world, side)) / 100;
+    if (index >= 0 && index < 4) return template->cost[index];
+    if (index >= 4 && index < 8) return template->build_step[index - 4];
+    if (index == 8) return template->power;
+    return 0;    /* past +0x3c: not reached by any caller */
 }
 
-static int power_scaled(const Side *side, int factor)
+/* BuildingCost (0x42aac0): the dword +0x1c + index * 4 x CostHandicap / 100,
+   unsigned. Index 0 is the price, index level + 1 the next upgrade's. */
+int32_t production_building_cost(const World *world, const Side *side, int template_index, int index)
 {
-    if (side->power_ratio < 10) return factor / 8;
-    if (side->power_ratio < 50) return factor / 4;
-    if (side->power_ratio < 100) return factor / 2;
-    return factor;
+    uint32_t percent = (uint32_t)credits_cost_percent(production_level(world, side));
+    uint32_t raw = (uint32_t)building_price_dword(&templates_of(world)->buildings[template_index], index);
+    return (int32_t)(percent * raw / 100u);
 }
 
-static int factor_for_count(int count)
+/* The power scaling of both build speeds (0x42a9b4, 0x42aa4f): below 10 %
+   power the percentage is shifted right by 3, below 50 % by 2, below
+   100 % by 1 (unsigned compares, logical shifts). */
+static uint32_t power_scaled(const Side *side, uint32_t percent)
 {
-    if (count <= 0) return 0;
-    if (count == 1) return 100;
-    if (count == 2) return 150;
-    return 200;
+    uint32_t power = (uint32_t)side->power_ratio;
+    if (power < 10) return percent >> 3;
+    if (power < 50) return percent >> 2;
+    if (power < 100) return percent >> 1;
+    return percent;
 }
 
-static int construction_yard_type(const World *world)
+/* One more counted building: 0 -> 100 -> 150 -> 200, then it stays. */
+static uint32_t next_count_percent(uint32_t percent)
 {
-    const Templates *templates = templates_of(world);
-    for (int i = 0; i < templates->building_count; i++) {
-        if (templates->buildings[i].kind == BUILDING_KIND_CONSTRUCTION_YARD) return templates->buildings[i].type_id;
-    }
-    return -1;
+    if (percent == 0) return 100;
+    if (percent == 100) return 150;
+    if (percent == 150) return 200;
+    return percent;
 }
 
+/* BuildingBuildSpeed (0x42a9f0): the side's buildings of class 2 in its
+   list (dying ones too), power, then SpeedHandicap / 100. */
 int production_building_factor(const World *world, const Side *side)
 {
-    int yard_type = construction_yard_type(world);
-    int yards = yard_type >= 0 ? side->buildings_of_type[yard_type] : 0;
-    int factor = power_scaled(side, factor_for_count(yards));
-    return factor * credits_speed_percent(production_level(world, side)) / 100;
-}
-
-static int factory_count(const World *world, const Side *side, const UnitTemplate *template)
-{
     const Templates *templates = templates_of(world);
-    if (template->factory_type < 0) return 0;
-    int count = side->buildings_of_type[template->factory_type];
-    /* an Atreides high-tech factory also counts the other high-tech kind */
-    for (int i = 0; i < templates->building_count; i++) {
-        const BuildingTemplate *building = &templates->buildings[i];
-        if (building->type_id != template->factory_type) continue;
-        if (building->kind == BUILDING_KIND_HIGH_TECH || building->kind == BUILDING_KIND_ATREIDES_HIGH_TECH) {
-            for (int j = 0; j < templates->building_count; j++) {
-                const BuildingTemplate *other = &templates->buildings[j];
-                if (other->type_id != template->factory_type
-                    && (other->kind == BUILDING_KIND_HIGH_TECH || other->kind == BUILDING_KIND_ATREIDES_HIGH_TECH)) {
-                    count += side->buildings_of_type[other->type_id];
-                    break;
-                }
-            }
-        }
-        break;
+    uint32_t percent = 0;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const BuildingTemplate *template = &templates->buildings[side_object_const(side, i)->as.building.template_index];
+        if (template->kind == BUILDING_KIND_CONSTRUCTION_YARD) percent = next_count_percent(percent);
     }
-    return count;
+    percent = power_scaled(side, percent);
+    return (int)((uint32_t)credits_speed_percent(production_level(world, side)) * percent / 100u);
 }
 
+/* Special id 6 (0x6cec1e, AT_HIGH_TECH) and 5 (0x6cec1d, HIGH_TECH). */
+#define SPECIAL_ID_AT_HIGH_TECH 6
+#define SPECIAL_ID_HIGH_TECH 5
+
+/* UnitBuildSpeed (0x42a8e0): classes 9, 4 and 0xc build at 100 %, class
+   0xa at 100 % only with full power, both without the power scaling;
+   every other unit counts the side's buildings of its factory group
+   (template +0x28 read as a byte, 0x42a950), and of the HIGH_TECH group
+   too when that group is AT_HIGH_TECH (one way only), then the power
+   scaling. Finally SpeedHandicap / 100. */
 int production_unit_factor(const World *world, const Side *side, int template_index)
 {
-    const UnitTemplate *template = &templates_of(world)->units[template_index];
+    const Templates *templates = templates_of(world);
+    const UnitTemplate *template = &templates->units[template_index];
     int kind = template->special_kind;
-    int factor;
+    uint32_t percent = 0;
     if (kind == KIND_ORNITHOPTER || kind == KIND_SABOTEUR || kind == KIND_FREMEN) {
-        factor = 100;    /* palace items ignore factories and power (0x42a928) ... */
+        percent = 100;    /* 0x42a928 */
     } else if (kind == KIND_DEATH_HAND) {
-        factor = side->power_ratio < 100 ? 0 : 100;    /* ... except the Death Hand, which stops below 100 % */
+        percent = (uint32_t)side->power_ratio < 100 ? 0 : 100;
     } else {
-        factor = power_scaled(side, factor_for_count(factory_count(world, side, template)));
+        uint8_t group = (uint8_t)template->factory_type;
+        uint8_t other = group == templates->special_ids[SPECIAL_ID_AT_HIGH_TECH] ? templates->special_ids[SPECIAL_ID_HIGH_TECH]
+                                                                                 : group;
+        for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+            uint8_t building_group = templates->buildings[side_object_const(side, i)->as.building.template_index].type_id;
+            if (building_group == group || building_group == other) percent = next_count_percent(percent);
+        }
+        percent = power_scaled(side, percent);
     }
-    /* all of them still follow the difficulty speed (0x42a92d -> 0x42a840) */
-    return factor * credits_speed_percent(production_level(world, side)) / 100;
+    return (int)((uint32_t)credits_speed_percent(production_level(world, side)) * percent / 100u);
 }
 
 /* A building template whose tech byte +0x10 is 9 (the construction yards
@@ -582,16 +593,6 @@ bool production_pick_upgrade(World *world, Side *side, int type_id)
     return true;
 }
 
-/* The dword 0x42aac0 reads as the price of `level`: cost[level] (+0x1c),
-   and past level 3 the next dwords of the template, build_step[0] (+0x2c)
-   for level 4; scaled like every price (0x42a890). */
-static int32_t upgrade_refund_price(const World *world, const Side *side, int template_index, int level)
-{
-    const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
-    int32_t raw = level <= 3 ? template->cost[level] : template->build_step[level - 4];
-    return raw * credits_cost_percent(production_level(world, side)) / 100;
-}
-
 void production_cancel_upgrade(World *world, Side *side, int type_id)
 {
     /* order 46 (0x43eeb0): a running upgrade goes on hold (S_ONHOLD), a
@@ -613,7 +614,7 @@ void production_cancel_upgrade(World *world, Side *side, int type_id)
            upgrade_level[template index] (original defect, kept as original,
            docs/KNOWN-DIFFERENCES.md) */
         int level = side->upgrade_level[template_index] + 1;
-        refund_record(world, side, record, upgrade_refund_price(world, side, template_index, level));
+        refund_record(world, side, record, production_building_cost(world, side, template_index, level));
     }
     clear_record(record);
     world_announce(world, side->index, MESSAGE_CANCELLED);

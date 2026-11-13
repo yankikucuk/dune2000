@@ -35,7 +35,9 @@ typedef enum GameMessage {
    for everyone else (0x42a890 / 0x42a840). */
 int production_level(const struct World *world, const Side *side);
 int32_t production_unit_cost(const struct World *world, const Side *side, int template_index);
-int32_t production_building_cost(const struct World *world, const Side *side, int template_index, int level);
+/* BuildingCost (0x42aac0): the dword +0x1c + index * 4 of the template
+   (index 0 the price, level + 1 the next upgrade), scaled like UnitCost. */
+int32_t production_building_cost(const struct World *world, const Side *side, int template_index, int index);
 
 /* Build factors in percent (0x42a9f0 buildings, 0x42a8e0 units). */
 int production_building_factor(const struct World *world, const Side *side);
