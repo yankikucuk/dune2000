@@ -25,17 +25,31 @@ static void blit_image(Framebuffer *buffer, const ClipRect *clip, const Resource
 
 /* ---- text ---- */
 
+/* The only clipping of BlitFontChar (0x419f90) and BlitFontCharRamp
+   (0x41a0a0): the whole glyph is skipped when it would end at or past the
+   right edge (`>=`) or past the bottom. They test neither the left nor the
+   top edge; the port clips those per pixel instead of writing outside. */
+static bool glyph_fits(int x, int y, const Glyph *glyph)
+{
+    return x + glyph->width < SCREEN_WIDTH && y + glyph->height <= SCREEN_HEIGHT;
+}
+
 void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, uint8_t colour)
 {
     const Font *font = assets->font;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        if (*p == ' ') {
+        if (assets->font_map[*p] == ' ') {     /* the mapped character decides (0x415dd5) */
             x += font->space_advance;
             continue;
         }
         const Glyph *glyph = font_glyph(font, assets->font_map, *p);
-        if (glyph == NULL) continue;
-        framebuffer_blit_mono(buffer, &SCREEN_CLIP, x, y, glyph->pixels, glyph->width, glyph->height, colour);
+        if (glyph == NULL) {
+            x += font->spacing;
+            continue;
+        }
+        if (glyph_fits(x, y, glyph)) {
+            framebuffer_blit_mono(buffer, &SCREEN_CLIP, x, y, glyph->pixels, glyph->width, glyph->height, colour);
+        }
         x += glyph->width + font->spacing;
     }
 }
@@ -43,16 +57,27 @@ void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, c
 void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text)
 {
     const Font *font = assets->font_colour;
-    uint8_t remap[256] = {0};
-    memcpy(remap, assets->font_colour_remap, 16);
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        if (*p == ' ') {
+        if (assets->font_map[*p] == ' ') {
             x += font->space_advance;
             continue;
         }
         const Glyph *glyph = font_glyph(font, assets->font_map, *p);
-        if (glyph == NULL) continue;
-        framebuffer_blit_remap(buffer, &SCREEN_CLIP, x, y, glyph->pixels, glyph->width, glyph->height, remap);
+        if (glyph == NULL) {
+            x += font->spacing;
+            continue;
+        }
+        if (glyph_fits(x, y, glyph)) {
+            for (int row = 0; row < glyph->height; row++) {
+                for (int column = 0; column < glyph->width; column++) {
+                    uint8_t value = glyph->pixels[row * glyph->width + column] & 15;
+                    int sx = x + column, sy = y + row;
+                    if (value == 0 || sx < 0 || sy < 0) continue;
+                    if (buffer->true_colour) buffer->rgb[sy * SCREEN_WIDTH + sx] = assets->font_colour_ramp16[value];
+                    else buffer->pixels[sy * SCREEN_WIDTH + sx] = assets->font_colour_remap[value];
+                }
+            }
+        }
         x += glyph->width + font->spacing;
     }
 }

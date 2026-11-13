@@ -20,22 +20,27 @@ typedef struct HudAssets {
     const Font *font;                /* FONT.FNT, monochrome */
     const Font *font_colour;         /* FONTCOL.FNT with its palette */
     uint8_t font_map[256];           /* FONT.BIN */
-    uint8_t font_colour_remap[16];   /* shade -> palette index for the white row of FONTCOL.FPL */
+    uint8_t font_colour_remap[16];   /* the 'FontCol' ramp (LoadFontPalette 0x4162e0): FONTCOL.FPL entries 0..15 as palette indexes */
+    uint16_t font_colour_ramp16[16]; /* the same ramp as 5:5:5 words (ColourToPixel16 0x4174f0) for the 16-bit frame */
     const ShadeTables *shade;
     const Palette *palette;          /* the palette the frame is shown with */
     const char *player_name;         /* gNetPlayerName, shown on the score panel */
     uint8_t grey_remap[256];         /* 0x510300, the table of BlitClipTImageColoured (0x41a810): palette index -> its grey */
 } HudAssets;
 
-/* Fill grey_remap as the 8-bit palette set-up does (0x4a0748): per entry
-   g = (R + G + B) / 3 of the 8-bit channels, then the nearest of entries
+/* Fill grey_remap as the 8-bit palette set-up does (0x4a074f): per entry
+   g = (R + G + B) / 6 of the 8-bit channels, then the nearest of entries
    2..255 to the 6-bit grey (g >> 2) + 3. */
 void hud_build_grey_remap(HudAssets *assets, const Palette *palette);
 
-/* Draw a string with the monochrome font (BlitFontChar 0x41a0a0). */
+/* Draw a string with the monochrome font (DrawString 0x415d20 through
+   BlitFontChar 0x419f90): a glyph that would end at or past the right
+   edge, or past the bottom, is skipped whole. */
 void hud_draw_text(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text, uint8_t colour);
 
-/* Draw a string with the shaded colour font. */
+/* Draw a string with the colour font through the 'FontCol' ramp
+   (DrawStringRamp 0x415eb0, BlitFontCharRamp 0x41a0a0): glyph pixel 0
+   keeps the frame, pixel v takes ramp entry v. */
 void hud_draw_text_colour(Framebuffer *buffer, const HudAssets *assets, int x, int y, const char *text);
 
 

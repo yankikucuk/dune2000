@@ -35,7 +35,9 @@ bool font_map_parse_file(const char *path, uint8_t out[256]);
 /* The glyph of a character through the map; NULL for an empty glyph. */
 const Glyph *font_glyph(const Font *font, const uint8_t map[256], unsigned char character);
 
-/* GL_StringWidth (0x4160d0): advances summed with the spacing. */
+/* TextWidth (0x4160d0): every character goes through the map; a mapped
+   space advances by the space width, any other glyph by its width plus
+   the spacing (an empty glyph, a fault in the original, by the spacing). */
 int font_string_width(const Font *font, const uint8_t map[256], const char *text);
 
 #endif

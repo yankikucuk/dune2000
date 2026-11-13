@@ -522,11 +522,13 @@ static void use_palette(Session *session, const Palette *palette)
     shade_tables_load_cache(&session->shade, cache);
     session->hud.palette = palette;
     hud_build_grey_remap(&session->hud, palette);
-    for (int shade = 0; shade < 16; shade++) {
-        int entry = 15 * 16 + shade;
-        session->hud.font_colour_remap[shade] = palette_nearest_in_range(palette,
-            session->font_colour.palette_red[entry] >> 2, session->font_colour.palette_green[entry] >> 2,
-            session->font_colour.palette_blue[entry] >> 2, 0, 240);
+    /* LoadFontPalette (0x4162e0): the first 16 colours of FONTCOL.FPL, in
+       8-bit the nearest of entries 2..255, in 16-bit ColourToPixel16 */
+    for (int entry = 0; entry < 16; entry++) {
+        int red = session->font_colour.palette_red[entry], green = session->font_colour.palette_green[entry];
+        int blue = session->font_colour.palette_blue[entry];
+        session->hud.font_colour_remap[entry] = palette_nearest_index(palette, red >> 2, green >> 2, blue >> 2);
+        session->hud.font_colour_ramp16[entry] = rgb15(red, green, blue);
     }
 }
 

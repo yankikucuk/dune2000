@@ -100,7 +100,7 @@ int font_string_width(const Font *font, const uint8_t map[256], const char *text
 {
     int width = 0;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        if (*p == ' ') {
+        if (map[*p] == ' ') {    /* the mapped character decides (0x416102): many codes map to the space */
             width += font->space_advance;
             continue;
         }
