@@ -20,6 +20,7 @@ plain C.
 | `src/interface/` | the in-game interface (selection, orders, sidebar, HUD, `tooltip.c` tooltips) and the menu engine (`menu.c` pages and widgets, `menu_commands.c` script commands, `score.c`, `globe.c`) |
 | `src/platform/` | SDL3 layer (window, input, audio, presenting the frame buffer) |
 | `src/main.c` | entry point and the frame loop |
+| `src/difftest/` | the port side of the differential test rig: scenario reader (a copy of the rig's) and the state dump in the original's layout |
 | `tests/` | self-contained C tests (CTest) with synthetic fixtures |
 | `docs/adr/` | architecture decision records |
 | `docs/ROADMAP.md` | milestones |
@@ -142,6 +143,25 @@ sides asked for (the `skirmish_start_*` tests run it when `DUNE2000_DATA`
 is set).
 Campaign maps live in the CD's `MISSIONS` directory; the `maps/` directory of
 an installed copy holds the skirmish maps (`2PLAY1` … `6PLAY1`).
+
+## Differential test against the original
+
+`~/Developer/experiments/dune/difftest` (owner decision 18) runs the
+original under Wine and this port on the same scenario and compares their
+state dumps field by field. The port side is a headless mode:
+
+```
+dune2000 --data /path/to/Data --missions /path/to/CD/MISSIONS \
+         --difftest scenario.txt --difftest-out <directory>
+```
+
+It starts the scenario's campaign mission or skirmish with the scenario's
+seed and options, queues the scenario's orders at their ticks through the
+order queue (where the input handler would), runs the model ticks, and
+writes `tick_NNNNNN.d2k` dumps in the original's memory layout
+(`src/difftest/state_dump.c`, format `src/difftest/dump_format.h`). The
+scenario format, the comparator and the reports are described in the
+rig's README.
 
 ## Testing
 

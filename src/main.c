@@ -18,6 +18,8 @@
 #include "data/mission_file.h"
 #include "data/ui_resource.h"
 #include "data/vqa.h"
+#include "difftest/scenario.h"
+#include "difftest/state_dump.h"
 #include "interface/config.h"
 #include "interface/game_view.h"
 #include "interface/hud.h"
@@ -90,6 +92,9 @@ typedef struct Options {
     const char *skirmish_test;        /* --self-test-skirmish: "defaults" or the computer opponents 0..5 */
     const char *ingame_menu_test;     /* --self-test-ingame-menu: "skirmish" or "campaign" */
     bool menu_mode;                   /* no map, mission or campaign given: start at the main menu */
+    const char *difftest_path;        /* --difftest: a scenario of the differential test rig */
+    const char *difftest_out;         /* --difftest-out: directory for the state dumps */
+    Scenario *difftest;               /* the scenario read from difftest_path */
 } Options;
 
 static void print_usage(void)
@@ -104,7 +109,30 @@ static void print_usage(void)
             "                (--dump-page with a map or mission: that page above the game, e.g. INGAME)\n"
             "                [--self-test-skirmish defaults|0..5]   (start a skirmish from its page, headless)\n"
             "                [--self-test-ingame-menu skirmish|campaign]   (walk the in-game menu pages, headless)\n"
+            "                [--difftest scenario.txt --difftest-out <directory>]   (differential test rig, headless)\n"
             "       dune2000 --data <Data directory> [--missions <MISSIONS directory>] [--music <MUSIC>] [--movies <MOVIES>]   (the menus)\n");
+}
+
+/* --difftest: read the scenario and turn it into the options a campaign
+   mission or a skirmish map would be started with. The rest of the
+   scenario (seed, skirmish options, orders, dumps) is applied in
+   load_session, start_mission and run_difftest. */
+static bool apply_difftest_scenario(Options *options)
+{
+    static Scenario scenario;
+    char error[512];
+    if (!scenario_load(options->difftest_path, &scenario, error, sizeof error)) {
+        fprintf(stderr, "%s\n", error);
+        return false;
+    }
+    options->difftest = &scenario;
+    if (scenario.mode == SCENARIO_CAMPAIGN) {
+        options->campaign_house = (char)toupper((unsigned char)scenario.mission[0]);
+        options->mission_number = atoi(scenario.mission + 1);
+    } else {
+        options->map_name = scenario.map;
+    }
+    return true;
 }
 
 static bool parse_options(int argc, char **argv, Options *options)
@@ -180,6 +208,10 @@ static bool parse_options(int argc, char **argv, Options *options)
             options->dump_ms = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dump-page") == 0 && has_value) {
             options->dump_page = argv[++i];
+        } else if (strcmp(argv[i], "--difftest") == 0 && has_value) {
+            options->difftest_path = argv[++i];
+        } else if (strcmp(argv[i], "--difftest-out") == 0 && has_value) {
+            options->difftest_out = argv[++i];
         } else if (strcmp(argv[i], "--self-test") == 0) {
             options->self_test = true;
         } else if (strcmp(argv[i], "--self-test-skirmish") == 0 && has_value) {
@@ -197,8 +229,11 @@ static bool parse_options(int argc, char **argv, Options *options)
             return false;
         }
     }
+    if ((options->difftest_path == NULL) != (options->difftest_out == NULL)) return false;
+    if (options->difftest_path != NULL && !apply_difftest_scenario(options)) return false;
     if (options->campaign_house != 0 && strchr("AHO", options->campaign_house) == NULL) return false;
     options->menu_mode = !map_given && !mission_given && options->campaign_house == 0 && !options->self_test &&
+                         options->difftest == NULL &&
                          (options->dump_path == NULL || options->dump_page != NULL);
     return true;
 }
@@ -432,7 +467,16 @@ static bool start_mission(Session *session)
         fprintf(stderr, "cannot load %s\n", path);
         return false;
     }
-    world_init(&session->world, &session->data, (uint32_t)platform_ticks_ms() + 1);
+    /* the differential test rig gives the seed the original's GameLoop
+       starts from (its hook sets 0x4e9640 at GameLoop entry) */
+    const Scenario *difftest = options->difftest;
+    uint32_t seed = difftest != NULL ? difftest->seed : (uint32_t)platform_ticks_ms() + 1;
+    world_init(&session->world, &session->data, seed);
+    /* SetModelLatency (GameLoop 0x430512) seeds a campaign mission again
+       with srand(clock) at 0x42ff65 (a skirmish skips it, 0x42ef85); the
+       port seeds only once (world_init). The rig's hook hands the original
+       the scenario seed there, so the harness does the same here. */
+    if (difftest != NULL && !skirmish) rng_seed(&session->world.rng, difftest->seed);
     /* GameLoop 0x432328: a skirmish draws its slot colours after
        LoadGraphics' draws (world_init) and before the mission and map */
     if (skirmish) skirmish_choose_colours(&session->world, &session->skirmish);
@@ -534,6 +578,22 @@ static void use_palette(Session *session, const Palette *palette)
     }
 }
 
+/* The difficulty and the skirmish page's options of a differential test
+   scenario (the globals its original-side hook sets, game_addresses.h). */
+static void apply_difftest_options(const Scenario *scenario, Session *session)
+{
+    session->campaign_difficulty = scenario->difficulty;
+    session->skirmish.difficulty = scenario->difficulty;
+    session->skirmish.player_house = scenario->player_house;
+    session->skirmish.player_colour = scenario->player_colour;
+    session->skirmish.opponents = scenario->opponents;
+    session->skirmish.credits = scenario->credits;
+    session->skirmish.starting_units = scenario->start_units;
+    session->skirmish.tech_level = scenario->tech_level;
+    session->skirmish.crates = scenario->crates != 0;
+    session->skirmish.worms = scenario->worms;
+}
+
 static bool load_session(Session *session)
 {
     const Options *options = session->options;
@@ -545,7 +605,13 @@ static bool load_session(Session *session)
     session->house = options->campaign_house;
     session->mission_number = options->mission_number;
     skirmish_options_default(&session->skirmish);
-    if (session->house && !campaign_paths(options, session->house, session->mission_number, session)) {
+    if (options->difftest != NULL) {
+        apply_difftest_options(options->difftest, session);
+        if (session->house && !campaign_paths_for_stem(options, options->difftest->mission, session)) {
+            fprintf(stderr, "no mission %s in %s\n", options->difftest->mission, options->missions_directory);
+            return false;
+        }
+    } else if (session->house && !campaign_paths(options, session->house, session->mission_number, session)) {
         fprintf(stderr, "no mission %c%d in %s\n", session->house, session->mission_number, options->missions_directory);
         return false;
     }
@@ -872,6 +938,56 @@ static int count_stale_cells(const World *world)
         }
     }
     return stale;
+}
+
+/* A scenario order as the port's order record (core/orders.h); the
+   fields are those of the original's 0xa8-byte record the hook builds. */
+static Order difftest_order(const ScenarioOrder *source)
+{
+    Order order;
+    memset(&order, 0, sizeof order);
+    order.type = source->kind;
+    order.side = source->side;
+    order.target_side = source->target_side;
+    order.building_x = source->building_x;
+    order.building_y = source->building_y;
+    order.tile_x = source->x;
+    order.tile_y = source->y;
+    order.target_index = source->target_slot;
+    order.count = source->count;
+    for (int i = 0; i < source->count && i < ORDER_MAX_ENTRIES; i++) order.list[i] = (int16_t)source->list[i];
+    return order;
+}
+
+/* --difftest: run the scenario headless. Each pass is one frame of the
+   original's GameLoop with the rig's hook: the orders due after the
+   current tick are queued (where HandleGameLoopEvents would queue a
+   click), then one model tick runs, then the state is dumped when the
+   scenario asks for this tick. */
+static int run_difftest(Session *session)
+{
+    const Scenario *scenario = session->options->difftest;
+    World *world = &session->world;
+    int next_order = 0;
+    /* `dump 0`: the state after the mission set-up, before the first tick */
+    if (scenario_dumps_at(scenario, 0) && !state_dump_write(world, session->options->difftest_out)) {
+        fprintf(stderr, "difftest: cannot write a dump into %s\n", session->options->difftest_out);
+        return 1;
+    }
+    while (world->ticks < scenario->last_tick) {
+        while (next_order < scenario->order_count && scenario->orders[next_order].tick <= world->ticks) {
+            Order order = difftest_order(&scenario->orders[next_order++]);
+            if (!orders_queue(world, &order)) fprintf(stderr, "difftest: order queue full at tick %u\n", (unsigned)world->ticks);
+        }
+        world_tick(world);
+        if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, session->options->difftest_out)) {
+            fprintf(stderr, "difftest: cannot write a dump into %s\n", session->options->difftest_out);
+            return 1;
+        }
+    }
+    printf("difftest %s: %u ticks, %d orders, %d dumps\n", scenario->name, (unsigned)world->ticks, next_order,
+           scenario->dump_count);
+    return 0;
 }
 
 static int run_self_test(Session *session)
@@ -2054,7 +2170,9 @@ int main(int argc, char **argv)
                world->map.width, world->map.height, session->tileset.count, session->house ? " (campaign)" : "");
     }
     int result;
-    if (options.dump_path != NULL) {
+    if (options.difftest != NULL) {
+        result = run_difftest(session);
+    } else if (options.dump_path != NULL) {
         result = run_dump(session, options.dump_path);
     } else if (options.self_test) {
         result = run_self_test(session);

@@ -1,0 +1,570 @@
+/* World -> dump in the original's layout. The offsets below are the ones the
+   port's own structures cite (core/objects.h, core/side.h, core/opponent.h,
+   core/world.h), checked against engine-spec-v2 01-foundations/records.md. */
+#include "difftest/state_dump.h"
+
+#include "core/building.h"
+#include "difftest/dump_format.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NO_INDEX 0xffffffffu
+#define SLOT_BASE 0x30u
+#define SLOT_SIZE 0x94u
+
+/* A chunk under construction: the bytes and which of them hold a value. */
+typedef struct Region {
+    const char *name;
+    uint32_t address;
+    uint32_t size;
+    uint8_t *data;
+    uint8_t *mask;
+} Region;
+
+static bool region_open(Region *region, const char *name, uint32_t address, uint32_t size)
+{
+    region->name = name;
+    region->address = address;
+    region->size = size;
+    region->data = calloc(size, 1);
+    region->mask = calloc(size, 1);
+    return region->data != NULL && region->mask != NULL;
+}
+
+static void region_close(Region *region)
+{
+    free(region->data);
+    free(region->mask);
+    region->data = region->mask = NULL;
+}
+
+/* Store `size` (1, 2 or 4) little-endian bytes of `value` at `offset` and
+   mark them. Out-of-range offsets are a bug in the tables below. */
+static void put(Region *region, uint32_t offset, uint32_t size, uint32_t value)
+{
+    if (offset + size > region->size) {
+        fprintf(stderr, "state_dump: %s offset 0x%x out of range\n", region->name, offset);
+        abort();
+    }
+    for (uint32_t i = 0; i < size; i++) {
+        region->data[offset + i] = (uint8_t)(value >> (8 * i));
+        region->mask[offset + i] = 0xff;
+    }
+}
+
+static void put_bytes(Region *region, uint32_t offset, const uint8_t *bytes, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i++) put(region, offset + i, 1, bytes[i]);
+}
+
+static void put_float(Region *region, uint32_t offset, float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, 4);
+    put(region, offset, 4, bits);
+}
+
+static uint32_t index_or_none(uint16_t index)
+{
+    return index == NO_OBJECT ? NO_INDEX : index;
+}
+
+/* ---- objects (records.md "Object slots") -------------------------------- */
+
+static void put_unit(Region *r, uint32_t at, const Unit *u)
+{
+    put(r, at + 0x00, 4, (uint32_t)u->step);
+    put(r, at + 0x04, 4, (uint32_t)u->hit_points);
+    put(r, at + 0x08, 4, u->flags);
+    put(r, at + 0x0c, 2, u->target_index);
+    put(r, at + 0x10, 4, (uint32_t)u->state);
+    put(r, at + 0x14, 4, (uint32_t)u->previous_state);
+    put(r, at + 0x18, 1, u->template_index);
+    put(r, at + 0x19, 1, u->selected);
+    put(r, at + 0x1a, 1, u->body_turn_countdown);
+    put(r, at + 0x1b, 1, u->turret_turn_countdown);
+    put(r, at + 0x1c, 1, u->reload_countdown);
+    put(r, at + 0x1d, 1, u->flash_countdown);
+    put(r, at + 0x1e, 1, u->animation_frame);
+    put(r, at + 0x20, 4, (uint32_t)u->animation_id);
+    put(r, at + 0x24, 1, u->prone);
+    put(r, at + 0x25, 1, u->countdown);
+    put(r, at + 0x26, 1, u->target_side);
+    put(r, at + 0x27, 1, u->smoke_timer);
+    put(r, at + 0x28, 1, u->group);
+    put(r, at + 0x29, 1, u->cargo);
+    put(r, at + 0x2a, 1, u->ticks_since_hit);
+    put(r, at + 0x2b, 1, u->ticks_since_shot);
+    put(r, at + 0x2c, 1, u->ticks_stationary);
+    put(r, at + 0x2d, 1, u->original_side);
+    put(r, at + 0x2e, 1, u->deviation_timer);
+    put(r, at + 0x2f, 1, u->death_delay);
+    put(r, at + 0x30, 1, u->attacker_side);
+    put(r, at + 0x31, 1, u->cloak_timer);
+    put(r, at + 0x32, 2, u->attacker_index);
+    put(r, at + 0x34, 4, (uint32_t)u->x);
+    put(r, at + 0x38, 4, (uint32_t)u->y);
+    put(r, at + 0x3c, 4, (uint32_t)u->altitude);
+    put(r, at + 0x40, 4, (uint32_t)u->step_x);
+    put(r, at + 0x44, 4, (uint32_t)u->step_y);
+    put(r, at + 0x48, 1, u->destination_x);
+    put(r, at + 0x49, 1, u->destination_y);
+    put(r, at + 0x4a, 1, u->tile_x);
+    put(r, at + 0x4b, 1, u->tile_y);
+    put(r, at + 0x4c, 1, u->next_tile_x);
+    put(r, at + 0x4d, 1, u->next_tile_y);
+    put(r, at + 0x4e, 1, u->half_step);
+    put(r, at + 0x4f, 1, u->steps_left);
+    put(r, at + 0x50, 1, u->saved_destination_x);
+    put(r, at + 0x51, 1, u->saved_destination_y);
+    put(r, at + 0x52, 1, u->slot_next);
+    put(r, at + 0x53, 1, u->slot_current);
+    put(r, at + 0x54, 1, u->facing);
+    put(r, at + 0x55, 1, u->turret_facing);
+    put(r, at + 0x56, 1, u->wanted_turret_facing);
+    put(r, at + 0x58, 2, u->refinery_index);
+    put(r, at + 0x5a, 2, u->repair_pad_index);
+    put_bytes(r, at + 0x5c, u->waypoint_x, WAYPOINT_COUNT);
+    put_bytes(r, at + 0x68, u->waypoint_y, WAYPOINT_COUNT);
+    put(r, at + 0x74, 1, u->waypoint_count);
+    put(r, at + 0x75, 1, u->route_mode);
+    put(r, at + 0x76, 2, u->route_budget);
+    put(r, at + 0x78, 2, u->route_wait);
+    put(r, at + 0x7a, 1, u->route_blocked);
+}
+
+static void put_building(Region *r, uint32_t at, const Building *b)
+{
+    put(r, at + 0x00, 4, (uint32_t)b->x);
+    put(r, at + 0x04, 4, (uint32_t)b->y);
+    put(r, at + 0x14, 1, b->target_tile_x);
+    put(r, at + 0x15, 1, b->target_tile_y);
+    put(r, at + 0x16, 1, b->origin_x);
+    put(r, at + 0x17, 1, b->origin_y);
+    put(r, at + 0x18, 1, b->far_x);
+    put(r, at + 0x19, 1, b->far_y);
+    put(r, at + 0x20, 1, b->frame);
+    put(r, at + 0x21, 1, b->turret_facing);
+    put(r, at + 0x24, 4, (uint32_t)b->hit_points);
+    put(r, at + 0x28, 4, b->flags);
+    put(r, at + 0x2c, 2, b->target_index);
+    put(r, at + 0x30, 4, (uint32_t)b->state);
+    put(r, at + 0x34, 1, b->template_index);
+    put(r, at + 0x35, 1, b->selected);
+    put(r, at + 0x36, 1, b->turret_turn_countdown);
+    put(r, at + 0x37, 1, b->reload_countdown);
+    put(r, at + 0x38, 1, b->flash_countdown);
+    put(r, at + 0x3b, 1, b->death_countdown);
+    put(r, at + 0x3c, 1, b->target_side);
+    put(r, at + 0x3d, 1, b->smoke_timer);
+    put(r, at + 0x3e, 1, b->build_up_counter);
+    put(r, at + 0x3f, 1, b->activity_counter);
+    put(r, at + 0x40, 1, b->owner_side);
+    put(r, at + 0x41, 1, b->age);
+    put(r, at + 0x42, 2, b->own_index);
+    put(r, at + 0x44, 4, (uint32_t)b->animation_start_tick);
+    put(r, at + 0x48, 4, (uint32_t)b->creation_tick);
+    put(r, at + 0x4c, 4, b->smoke_emitters);
+    put(r, at + 0x50, 1, b->attacker_side);
+    put(r, at + 0x52, 2, b->attacker_index);
+}
+
+static void put_bullet(Region *r, uint32_t at, const Bullet *b)
+{
+    put(r, at + 0x00, 4, (uint32_t)b->steps);
+    put(r, at + 0x04, 4, b->flags);
+    put(r, at + 0x08, 4, (uint32_t)b->velocity_x);
+    put(r, at + 0x0c, 4, (uint32_t)b->velocity_y);
+    put(r, at + 0x10, 4, (uint32_t)b->speed);
+    put(r, at + 0x14, 2, b->firer_index);
+    put(r, at + 0x16, 2, b->target_index);
+    put(r, at + 0x18, 1, b->type);
+    put(r, at + 0x19, 1, b->target_side);
+    put(r, at + 0x1a, 1, b->owner_side);
+    put(r, at + 0x1b, 1, b->class_byte);
+    put(r, at + 0x1c, 2, b->target_x);
+    put(r, at + 0x1e, 2, b->target_y);
+    put(r, at + 0x20, 4, (uint32_t)b->start_delay);
+    put(r, at + 0x24, 4, (uint32_t)b->x);
+    put(r, at + 0x28, 4, (uint32_t)b->y);
+    put(r, at + 0x2c, 4, (uint32_t)b->height);
+    put(r, at + 0x34, 4, (uint32_t)b->vertical_velocity);
+    put(r, at + 0x44, 1, b->frame);
+    put(r, at + 0x45, 1, b->facing);
+    put(r, at + 0x46, 1, b->previous_facing);
+}
+
+static void put_explosion(Region *r, uint32_t at, const Explosion *e)
+{
+    put(r, at + 0x00, 1, e->type);
+    put(r, at + 0x01, 1, e->frame);
+    put(r, at + 0x02, 1, e->delay);
+    put(r, at + 0x04, 4, e->flags);
+    put(r, at + 0x08, 2, e->attached_unit);
+    put(r, at + 0x0c, 4, (uint32_t)e->x);
+    put(r, at + 0x10, 4, (uint32_t)e->y);
+    put(r, at + 0x14, 4, (uint32_t)e->height);
+    put(r, at + 0x30, 4, (uint32_t)e->velocity_x);
+    put(r, at + 0x34, 4, (uint32_t)e->velocity_y);
+}
+
+/* One slot: the kind tag and links always, the body only when in use (the
+   original's release clears +0x00..+0x7b, so a free body is all zero). */
+static void put_slot(Region *r, uint32_t at, const GameObject *object)
+{
+    put(r, at + 0x90, 4, (uint32_t)object->kind);
+    if (object->kind == OBJECT_FREE) return;
+    put(r, at + 0x7c, 4, index_or_none(object->next));
+    put(r, at + 0x80, 4, index_or_none(object->previous));
+    put(r, at + 0x8c, 2, object->index);
+    switch (object->kind) {
+    case OBJECT_UNIT: put_unit(r, at, &object->as.unit); break;
+    case OBJECT_BUILDING: put_building(r, at, &object->as.building); break;
+    case OBJECT_BULLET: put_bullet(r, at, &object->as.bullet); break;
+    case OBJECT_EXPLOSION: put_explosion(r, at, &object->as.explosion); break;
+    default: break;
+    }
+}
+
+/* ---- side record (records.md "Side record") --------------------------- */
+
+static void put_production(Region *r, uint32_t at, const ProductionRecord *record, int16_t original_type,
+                           uint32_t last_byte_offset, uint8_t last_byte)
+{
+    put(r, at + 0x00, 2, (uint16_t)original_type);
+    put(r, at + 0x02, 2, (uint16_t)record->progress);
+    put(r, at + 0x04, 2, (uint16_t)record->previous_progress);
+    put_float(r, at + 0x08, record->paid_running_total);
+    put(r, at + 0x0c, 4, (uint32_t)record->paid);
+    put(r, at + 0x10, 1, record->on_hold);
+    if (last_byte_offset != 0) put(r, at + last_byte_offset, 1, last_byte);
+}
+
+/* The side's template of a building type id, -1 for an empty record. */
+static int16_t building_template_of(const World *world, const Side *side, int type_id)
+{
+    if (type_id < 0) return -1;
+    return (int16_t)building_house_version(world, side, type_id);
+}
+
+static void put_side(Region *r, uint32_t at, const World *world, const Side *side)
+{
+    /* list anchors as slot indexes: free list top (+0x4), then the four kinds */
+    put(r, at + 0x04, 4, side->free_count > 0 ? side->free_stack[side->free_count - 1] : NO_INDEX);
+    static const ObjectKind kinds[4] = {OBJECT_UNIT, OBJECT_BUILDING, OBJECT_BULLET, OBJECT_EXPLOSION};
+    for (int k = 0; k < 4; k++) {
+        put(r, at + 0x08 + 8u * (uint32_t)k, 4, index_or_none(side->lists[kinds[k]].head));
+        put(r, at + 0x0c + 8u * (uint32_t)k, 4, index_or_none(side->lists[kinds[k]].tail));
+    }
+    for (uint32_t i = 0; i < SIDE_POOL_SIZE; i++) put_slot(r, at + SLOT_BASE + i * SLOT_SIZE, &side->pool[i]);
+
+    put(r, at + 0x24250, 1, side->active);
+    put(r, at + 0x24252, 1, side->index);
+    put(r, at + 0x24253, 1, side->house);
+    put(r, at + 0x24254, 4, (uint32_t)side->spice);
+    put(r, at + 0x24258, 4, (uint32_t)side->spice_capacity);
+    put(r, at + 0x2425c, 4, (uint32_t)side->cash);
+    put(r, at + 0x24260, 4, (uint32_t)side->cash_drip);
+    put(r, at + 0x24264, 4, (uint32_t)side->spice_drip);
+    for (uint32_t t = 0; t < MAX_UNIT_TEMPLATES; t++) {
+        put(r, at + 0x24268 + 4 * t, 4, (uint32_t)side->starport_ordered[t]);
+        put(r, at + 0x24358 + 4 * t, 4, (uint32_t)side->starport_stock[t]);
+        put(r, at + 0x24448 + 4 * t, 4, (uint32_t)side->starport_price[t]);
+        put(r, at + 0x24628 + 4 * t, 4, (uint32_t)side->live_units_per_template[t]);
+        put(r, at + 0x24788 + 4 * t, 4, (uint32_t)side->units_created_per_template[t]);
+        put(r, at + 0x24a10 + 4 * t, 4, (uint32_t)side->units_lost_per_template[t]);
+    }
+    put(r, at + 0x24538, 4, (uint32_t)side->starport_timer);
+    put(r, at + 0x2453c, 4, (uint32_t)side->stock_timer);
+    put(r, at + 0x24540, 4, (uint32_t)side->starport_order_total);
+    put_bytes(r, at + 0x24544, side->upgrade_level, TYPE_COUNT);
+    put(r, at + 0x245a8, 4, (uint32_t)side->power_supply);
+    put(r, at + 0x245ac, 4, (uint32_t)side->power_demand);
+    put(r, at + 0x245b0, 4, (uint32_t)side->power_ratio);
+    put(r, at + 0x245b4, 4, (uint32_t)side->shown_power_ratio);
+    put(r, at + 0x245b8, 1, (uint32_t)side->live_harvesters);
+    put(r, at + 0x245c0, 1, (uint32_t)side->live_carryalls);
+    put_bytes(r, at + 0x245c1, side->buildings_of_type, TYPE_COUNT);
+    put_bytes(r, at + 0x24718, side->building_available, MAX_BUILDING_TEMPLATES);
+    put(r, at + 0x2477c, 4, (uint32_t)side->spice_harvested);
+    put(r, at + 0x24780, 4, (uint32_t)side->units_created);
+    put(r, at + 0x24784, 4, (uint32_t)side->buildings_created);
+    for (uint32_t t = 0; t < MAX_BUILDING_TEMPLATES; t++) {
+        put(r, at + 0x24878 + 4 * t, 4, (uint32_t)side->buildings_created_per_template[t]);
+    }
+    put(r, at + 0x24a08, 4, (uint32_t)side->units_lost);
+    put(r, at + 0x24a0c, 4, (uint32_t)side->buildings_lost);
+    put(r, at + 0x24c90, 4, (uint32_t)side->enemy_units_destroyed);
+    put(r, at + 0x24c94, 4, (uint32_t)side->enemy_buildings_destroyed);
+    for (uint32_t i = 0; i < MAX_UNIT_TEMPLATES * SIDE_COUNT; i++) {
+        put(r, at + 0x24c98 + 4 * i, 4, (uint32_t)side->units_killed_per_victim[i]);
+    }
+    for (uint32_t i = 0; i < MAX_BUILDING_TEMPLATES * SIDE_COUNT; i++) {
+        put(r, at + 0x25418 + 4 * i, 4, (uint32_t)side->buildings_killed_per_victim[i]);
+    }
+    /* the 11 primary slots +0x26098..+0x260ac (building.c PRIMARY_KINDS) */
+    for (uint32_t i = 0; i < 11; i++) put(r, at + 0x26098 + 2 * i, 2, side->primary[i]);
+    put(r, at + 0x260b0, 4, index_or_none(side->last_unit_added));    /* a slot pointer in the original */
+    put(r, at + 0x260b4, 4, (uint32_t)side->building_icon_count);
+    put(r, at + 0x260b8, 4, (uint32_t)side->announced_building_icons);
+    put(r, at + 0x261ac, 4, (uint32_t)side->unit_icon_count);
+    put(r, at + 0x261b0, 4, (uint32_t)side->announced_unit_icons);
+    /* the icon lists are dword[60] in the original (0x260bc..0x261ac, 0x261b4..0x262a4); -1 is empty */
+    for (uint32_t i = 0; i < ICON_LIST_SIZE; i++) {
+        put(r, at + 0x260bc + 4 * i, 4, (uint32_t)(int32_t)(int8_t)side->building_icons[i]);
+        put(r, at + 0x261b4 + 4 * i, 4, (uint32_t)(int32_t)(int8_t)side->unit_icons[i]);
+    }
+    put(r, at + 0x262a4, 1, side->purchase_queued);
+    put(r, at + 0x262a5, 1, side->starport_order_pending);
+    /* starport and upgrade page slots, dword[8] each (0x262a8, 0x262c8) */
+    for (uint32_t i = 0; i < STARPORT_OFFERS; i++) {
+        put(r, at + 0x262a8 + 4 * i, 4, (uint32_t)(int32_t)(int8_t)side->starport_offers[i]);
+        /* the port keeps the building type id, the original the side's
+           template of that type (0x457862, MyVersionOfBuilding) */
+        uint8_t type = side->starport_upgrades[i];
+        int template_index = type == 0xff ? -1 : building_house_version(world, side, type);
+        put(r, at + 0x262c8 + 4 * i, 4, (uint32_t)(int32_t)template_index);
+    }
+    put(r, at + 0x262e8, 1, side->base_top);
+    put(r, at + 0x262e9, 1, side->base_bottom);
+    put(r, at + 0x262ea, 1, side->base_left);
+    put(r, at + 0x262eb, 1, side->base_right);
+    /* delivery entries, 10 x 0x38 (05-buildings-production-economy/starport-and-delivery.md) */
+    for (uint32_t i = 0; i < DELIVERY_SLOTS; i++) {
+        const Delivery *d = &side->deliveries[i];
+        uint32_t e = at + 0x262ec + i * 0x38;
+        put(r, e + 0x3, 1, d->active);
+        /* a free entry carries no state: the original leaves old or initial
+           bytes in it that nothing reads before the entry is filled again */
+        if (!d->active) continue;
+        put(r, e + 0x0, 1, d->x);
+        put(r, e + 0x1, 1, d->y);
+        put(r, e + 0x2, 1, d->launched);
+        put(r, e + 0x4, 4, (uint32_t)d->due_tick);
+        /* the list up to its 0xff end: bytes behind the end are never read
+           (the original fills them with 0xff, the port with 0) */
+        for (uint32_t u = 0; u < DELIVERY_UNITS; u++) {
+            put(r, e + 0x8 + u, 1, d->units[u]);
+            if (d->units[u] == 0xff) break;
+        }
+        put(r, e + 0x35, 1, d->kind);
+        put(r, e + 0x36, 1, d->action);
+    }
+    /* production records (05-buildings-production-economy/production.md) */
+    /* The building and upgrade records hold a building TEMPLATE index in the
+       original (DoIconBuild 0x42e650 indexes the templates with it); the
+       port keeps the building type id there and maps it with
+       MyVersionOfBuilding. The dump writes the template the port builds. */
+    put_production(r, at + 0x2651c, &side->building_build, building_template_of(world, side, side->building_build.type),
+                   0x11, side->building_build.placement_pending);
+    for (uint32_t i = 0; i < UNIT_QUEUE_SLOTS; i++) {
+        put_production(r, at + 0x26530 + i * 0x14, &side->unit_queue[i], side->unit_queue[i].type, 0x11,
+                       side->unit_queue[i].launched);
+    }
+    put_production(r, at + 0x265f8, &side->upgrade_build, building_template_of(world, side, side->upgrade_build.type), 0, 0);
+    /* carryall requests, 32 x 0x14 (03-units/pickup-queue.md) */
+    for (uint32_t i = 0; i < CARRYALL_REQUEST_SLOTS; i++) {
+        const CarryallRequest *q = &side->requests[i];
+        uint32_t e = at + 0x2660c + i * 0x14;
+        put(r, e + 0x0, 1, q->pickup_x);
+        put(r, e + 0x1, 1, q->pickup_y);
+        put(r, e + 0x2, 1, q->drop_x);
+        put(r, e + 0x3, 1, q->drop_y);
+        put(r, e + 0x4, 1, q->kind);
+        put(r, e + 0x5, 1, q->status);
+        put(r, e + 0x6, 2, q->unit);
+        put(r, e + 0x8, 2, q->carrier);
+        put(r, e + 0xc, 4, (uint32_t)q->age);
+        put(r, e + 0x10, 4, (uint32_t)q->saved_state);
+    }
+    put(r, at + 0x2688c, 1, side->request_count);
+    put(r, at + 0x2688d, 1, side->carryalls_in_requests);
+}
+
+/* ---- opponent record (07-opponent/record.md) ---------------------------- */
+
+static void put_opponent(Region *r, uint32_t at, const Opponent *o)
+{
+    /* the record as the mission file gave it, working fields overlaid below */
+    put_bytes(r, at, o->params, OPPONENT_RECORD_SIZE);
+    put(r, at + 0x00, 1, o->side);
+    put(r, at + 0x01, 1, o->active);
+    put(r, at + 0x02, 1, o->cached_target_side);
+    put(r, at + 0x06, 1, o->broke);
+    put(r, at + 0x08, 1, o->ignore_stash);
+    put(r, at + 0x09, 1, o->pressure);
+    put(r, at + 0x0c, 4, (uint32_t)o->empty_slot_passes);
+    put(r, at + 0x10, 4, (uint32_t)o->repair_pass_counter);
+    put(r, at + 0x18, 4, (uint32_t)o->cached_target_age);
+    put(r, at + 0x1f, 1, o->pick_next);
+    put(r, at + 0x24, 4, (uint32_t)o->remembered_x);
+    put(r, at + 0x28, 4, (uint32_t)o->remembered_y);
+    for (uint32_t g = 0; g < OPPONENT_GROUPS; g++) {
+        const OpponentGroup *group = &o->groups[g];
+        uint32_t e = at + 0x2c + g * 0x2c;
+        put(r, e + 0x00, 1, group->target_side);
+        put(r, e + 0x02, 2, group->target_index);
+        put(r, e + 0x08, 4, (uint32_t)group->budget);
+        put(r, e + 0x0c, 4, (uint32_t)group->strength);
+        put(r, e + 0x10, 4, (uint32_t)group->initial_strength);
+        put(r, e + 0x14, 4, (uint32_t)group->idle_passes);
+        put(r, e + 0x18, 4, (uint32_t)group->passes);
+        put(r, e + 0x1c, 1, group->purpose);
+        put(r, e + 0x1d, 1, group->stage);
+        put(r, e + 0x20, 4, group->flags);
+        put(r, e + 0x24, 1, group->point_x);
+        put(r, e + 0x25, 1, group->point_y);
+        put(r, e + 0x26, 1, group->active);
+        put(r, e + 0x27, 1, group->delivery_action);
+        put(r, e + 0x28, 1, group->defend_area);
+    }
+    for (uint32_t i = 0; i < OPPONENT_INITIAL_BUILDINGS; i++) {
+        const InitialBuilding *b = &o->initial[i];
+        uint32_t e = at + 0x5ac + i * 0x10;
+        put(r, e + 0x0, 1, b->x);
+        put(r, e + 0x1, 1, b->y);
+        put(r, e + 0x2, 2, b->index);
+        put(r, e + 0x8, 4, (uint32_t)b->rebuild_delay);
+        put(r, e + 0xc, 1, b->template_index);
+        put(r, e + 0xd, 1, b->alive);
+    }
+    put(r, at + 0xf0c, 1, (uint32_t)o->initial_count);
+    put(r, at + 0xf18, 4, (uint32_t)o->attack_timer);
+    put(r, at + 0xf2c, 4, (uint32_t)o->box_x1);
+    put(r, at + 0xf30, 4, (uint32_t)o->box_y1);
+    put(r, at + 0xf34, 4, (uint32_t)o->box_x2);
+    put(r, at + 0xf38, 4, (uint32_t)o->box_y2);
+    put(r, at + 0xf54, 1, o->need_harvesters);
+    put(r, at + 0xf57, 1, (uint32_t)o->base_x);
+    put(r, at + 0xf58, 1, (uint32_t)o->base_y);
+    put_float(r, at + 0xf68, o->starport_factor);
+    put(r, at + 0x19ec, 1, o->has_sidebar);
+    put(r, at + 0x1d07, 1, o->defend_group);
+    put(r, at + 0x1d1d, 1, o->emergency);
+    put(r, at + 0x1d28, 4, (uint32_t)o->unit_build_counter);
+    put(r, at + 0x1d3c, 1, o->base_group);
+    put(r, at + 0x1d3d, 1, o->guard_group);
+    put(r, at + 0x1d40, 4, index_or_none(o->saved_selection));
+    put(r, at + 0x1d46, 1, o->repair_pad_group);
+    put(r, at + 0x1d47, 1, (uint32_t)o->pending_x);
+    put(r, at + 0x1d48, 1, (uint32_t)o->pending_y);
+    put(r, at + 0x1d49, 1, o->placement_pending);
+    put(r, at + 0x1d4a, 1, (uint32_t)o->pending_template);
+    put(r, at + 0x1d4c, 4, (uint32_t)o->failed_attempts);
+    put(r, at + 0x1d50, 1, o->concrete_mask);
+}
+
+/* ---- file -------------------------------------------------------------- */
+
+static void write_region(FILE *file, const Region *region)
+{
+    char name[DUMP_CHUNK_NAME_SIZE] = {0};
+    strncpy(name, region->name, DUMP_CHUNK_NAME_SIZE - 1);
+    uint32_t header[3] = {region->address, region->size, DUMP_CHUNK_MASKED};
+    fwrite(name, 1, sizeof name, file);
+    fwrite(header, 4, 3, file);
+    fwrite(region->data, 1, region->size, file);
+    fwrite(region->mask, 1, region->size, file);
+}
+
+enum { REGION_COUNT = 20 };
+
+/* Fill every region; the names and addresses are those the original side
+   writes (difftest/original/src/difftest_hook.c, DUMP_REGIONS). */
+static bool fill_regions(const World *world, Region *regions)
+{
+    bool ok = region_open(&regions[0], "sides", DUMP_SIDES_ADDRESS, DUMP_SIDE_STRIDE * DUMP_SIDE_COUNT) &&
+              region_open(&regions[1], "cells", DUMP_CELLS_ADDRESS, DUMP_CELL_SIZE * DUMP_CELL_COUNT) &&
+              region_open(&regions[2], "crates", DUMP_CRATES_ADDRESS, DUMP_CRATE_SIZE * DUMP_CRATE_COUNT) &&
+              region_open(&regions[3], "opponents", DUMP_OPPONENTS_ADDRESS, DUMP_OPPONENT_STRIDE * 8) &&
+              region_open(&regions[4], "hostility", DUMP_HOSTILITY_ADDRESS, 64) &&
+              region_open(&regions[5], "map_size", DUMP_MAP_SIZE_ADDRESS, 8) &&
+              region_open(&regions[6], "rng", 0x4e9640, 4) &&
+              region_open(&regions[7], "ticks", 0x50ff64, 4) &&
+              region_open(&regions[8], "mission_timer", 0x6b0dd0, 4) &&
+              region_open(&regions[9], "won", 0x6b0dd4, 1) &&
+              region_open(&regions[10], "lost", 0x6b0dd8, 1) &&
+              region_open(&regions[11], "max_crates", 0x540ba8, 1) &&
+              region_open(&regions[12], "reveal_counter", 0x540bac, 4) &&
+              region_open(&regions[13], "shake_ticks", 0x510440, 2) &&
+              region_open(&regions[14], "shake_offset", 0x51043c, 2) &&
+              region_open(&regions[15], "side_house", 0x8c9198, 8) &&
+              region_open(&regions[16], "spice_pattern", 0x789050, 64) &&
+              region_open(&regions[17], "crater_x", 0x4fc9e0, 64) &&
+              region_open(&regions[18], "crater_y", 0x4fb930, 64) &&
+              region_open(&regions[19], "flags", 0x6d06e8, 64);
+    if (!ok) return false;
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_side(&regions[0], s * DUMP_SIDE_STRIDE, world, &world->sides[s]);
+    /* cells: row table y * width (records.md "Map cells") */
+    const Map *map = &world->map;
+    for (int y = 0; y < map->height; y++) {
+        for (int x = 0; x < map->width; x++) {
+            const MapCell *cell = &map->cells[y * map->width + x];
+            uint32_t at = (uint32_t)(y * map->width + x) * DUMP_CELL_SIZE;
+            put(&regions[1], at + 0x0, 2, cell->tile);
+            put(&regions[1], at + 0x4, 4, cell->flags);
+            put(&regions[1], at + 0x8, 1, cell->shroud);
+            put(&regions[1], at + 0x9, 1, cell->concrete_damage);
+        }
+    }
+    for (uint32_t i = 0; i < SPECIAL_COUNT; i++) {
+        const SpecialEntry *entry = &world->specials.entries[i];
+        uint32_t at = i * DUMP_CRATE_SIZE;
+        put(&regions[2], at + 0x0, 1, entry->x);
+        put(&regions[2], at + 0x1, 1, entry->y);
+        put(&regions[2], at + 0x2, 1, entry->stage);
+        put(&regions[2], at + 0x3, 1, entry->active);
+        put(&regions[2], at + 0x4, 1, entry->puff_count);
+        put(&regions[2], at + 0x5, 1, entry->bursts_left);
+        put(&regions[2], at + 0x8, 4, (uint32_t)entry->timer);
+    }
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_opponent(&regions[3], s * DUMP_OPPONENT_STRIDE, &world->opponents[s]);
+    for (uint32_t a = 0; a < SIDE_COUNT; a++) {
+        for (uint32_t b = 0; b < SIDE_COUNT; b++) put(&regions[4], a * 8 + b, 1, world->diplomacy[a][b]);
+    }
+    put(&regions[5], 0, 4, (uint32_t)map->width);
+    put(&regions[5], 4, 4, (uint32_t)map->height);
+    put(&regions[6], 0, 4, world->rng.seed);
+    put(&regions[7], 0, 4, world->ticks);
+    put(&regions[8], 0, 4, (uint32_t)world->mission_timer);
+    put(&regions[9], 0, 1, world->won);
+    put(&regions[10], 0, 1, world->lost);
+    put(&regions[11], 0, 1, world->crate_limit);
+    put(&regions[12], 0, 4, world->reveal_counter);
+    put(&regions[13], 0, 2, (uint32_t)world->screen_shake);
+    put(&regions[14], 0, 2, (uint32_t)world->shake_offset);
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) put(&regions[15], s, 1, world->sides[s].house);
+    put_bytes(&regions[16], 0, world->spice_pattern, 64);
+    for (uint32_t i = 0; i < 16; i++) {
+        put(&regions[17], 4 * i, 4, (uint32_t)(int32_t)world->crater_jitter_x[i]);
+        put(&regions[18], 4 * i, 4, (uint32_t)(int32_t)world->crater_jitter_y[i]);
+    }
+    for (uint32_t i = 0; i < (uint32_t)world->flag_count && i < MAX_FLAGS; i++) {
+        put(&regions[19], 8 * i, 4, world->flag_x[i]);
+        put(&regions[19], 8 * i + 4, 4, world->flag_y[i]);
+    }
+    return true;
+}
+
+bool state_dump_write(const World *world, const char *directory)
+{
+    Region regions[REGION_COUNT];
+    memset(regions, 0, sizeof regions);
+    bool ok = fill_regions(world, regions);
+    char path[1200];
+    snprintf(path, sizeof path, "%s/tick_%06u.d2k", directory, (unsigned)world->ticks);
+    FILE *file = ok ? fopen(path, "wb") : NULL;
+    if (file != NULL) {
+        uint32_t header[2] = {world->ticks, REGION_COUNT};
+        fwrite(DUMP_MAGIC, 1, 8, file);
+        fwrite(header, 4, 2, file);
+        for (int i = 0; i < REGION_COUNT; i++) write_region(file, &regions[i]);
+        ok = fclose(file) == 0;
+    } else {
+        ok = false;
+    }
+    for (int i = 0; i < REGION_COUNT; i++) region_close(&regions[i]);
+    return ok;
+}
