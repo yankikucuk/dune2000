@@ -291,6 +291,11 @@ static void test_globe_tables(void)
 {
     EXPECT(globe_point_in_region(1, 30, 120) && !globe_point_in_region(1, 300, 120));
     EXPECT(globe_point_in_region(27, 610, 300) && !globe_point_in_region(2, 10, 100));
+    /* boundary pixels as GDI's CreatePolygonRgn / PtInRegion decide them
+       (taken from a dump of PtInRegion under Wine): an even-odd ray cast
+       answers the opposite for each of these */
+    EXPECT(!globe_point_in_region(19, 410, 139) && !globe_point_in_region(22, 471, 74));
+    EXPECT(globe_point_in_region(20, 571, 197) && globe_point_in_region(24, 637, 245));
     EXPECT(globe_region(27)->point_count == 5 && globe_region(28) == NULL && globe_region(0) == NULL);
     /* the explicit picture positions of 0x4bb3b4, not the polygons' corners */
     EXPECT(globe_region(1)->blit_x == 1 && globe_region(1)->blit_y == 72);

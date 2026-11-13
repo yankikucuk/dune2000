@@ -87,7 +87,9 @@ typedef struct GlobeScreen {
 /* The region table at 0x4bb3b4, by 1-based region; NULL outside 1..27. */
 const GlobeRegion *globe_region(int index_1_based);
 
-/* PtInRegion on the region's polygon (even-odd rule, CreatePolygonRgn ALTERNATE). */
+/* PtInRegion on the region's polygon as CreatePolygonRgn(ALTERNATE) builds
+   it: GDI's scan conversion, spans [left, right) per scanline, so the
+   right and bottom boundary pixels are outside. */
 bool globe_point_in_region(int region, int x, int y);
 
 /* The owners and pending regions of CreateGlobe for `house` before

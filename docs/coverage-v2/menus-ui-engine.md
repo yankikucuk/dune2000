@@ -140,7 +140,7 @@ checks). Full ctest passes with and without the real data.
 ## What remains
 
 No function of the scope is open. Kept differences, each recorded in
-`docs/KNOWN-DIFFERENCES.md` as awaiting decision (16 rows
+`docs/KNOWN-DIFFERENCES.md` as awaiting decision (17 rows
 DIFFERENT-kept):
 
 - the redraw model: the port draws every page completely each frame
@@ -150,7 +150,7 @@ DIFFERENT-kept):
   too-long text box, value bars with an empty range, the endless
   PickMusicTrack (0x4698a0), the config strings (0x460d90);
 - the 10 s wait without dune2000.cfg (0x459660), restart-point saves
-  (0x45d8b0), the 5:6:5 blend (0x414e50), PtInRegion edges (0x415140),
+  (0x45d8b0), the 5:6:5 blend (0x414e50),
   FindSampleId's 0 for an unknown name (0x4760c0, `audio.c`).
 
 Handed over by the interface pass and closed in the third pass
@@ -234,8 +234,8 @@ First pass:
 | 0x004147d0 | `NextRevealRegion_4147d0` | globe.md | globe.c | EXACT | speech wait without blocking (recorded); gSoundEnabled gate not modelled |
 | 0x00414ad0 | `AnimateGlobe_414ad0` | globe.md | globe.c | DIFFERENT-kept | empty reveal ends at once (original reads outside the region arrays; KNOWN-DIFFERENCES) |
 | 0x00414e50 | `BlendImages16_414e50` | globe.md | globe.c | DIFFERENT-kept | the 5:6:5 branch is for 5:6:5 displays; the port composes 5:5:5 frames (KNOWN-DIFFERENCES) |
-| 0x00415030 | `GlobeClick_415030` | globe.md | globe.c globe_mouse_down | FIXED | LoadMission (menu_command_load_mission) with the stem: side, mission, film |
-| 0x00415140 | `GlobeHitTest_415140` | globe.md | globe.c | DIFFERENT-kept | even-odd ray cast for PtInRegion (edge pixels, KNOWN-DIFFERENCES) |
+| 0x00415030 | `GlobeClick_415030` | globe.md | globe.c globe_mouse_down | FIXED | LoadMission (menu_command_load_mission) with the stem: side, mission, film; the region test is GDI's (see 0x415140) |
+| 0x00415140 | `GlobeHitTest_415140` | globe.md | globe.c globe_point_in_region | FIXED | PtInRegion on CreatePolygonRgn(ALTERNATE) as GDI's scan conversion (spans [left, right) per scanline), equal to a PtInRegion dump under Wine 11.21 for all 27 regions over 640 x 400 (2026-11-13; the even-odd ray cast differed on 1850 boundary pixels) |
 | 0x00415200 | `GlobePrevMission_415200` | globe.md | menu_commands.c run_command | FIXED | navigates only above mission 1 |
 | 0x00415230 | `GlobeNextMission_415230` | globe.md | menu_commands.c run_command | FIXED | navigates only below mission 9 |
 | 0x0041db10 | `CInterface_ctor_41db10` | interface-constructor.md | menu.c menu_open, post_process_page | FIXED | PRECAP / RECAP take the file name, unknown page is row 0, bounds start (640, 400, 0, 0) fixed; third pass: the non-NT4 main menu keeps "Multiplayer Game" (`MENU_IS_WINDOWS_NT_MACHINE`, ADR 0004), MULTIPLAYERTYPE post-processed as with no network type found (0x41e9f0: Null Modem, no LAN / Internet) |

@@ -544,11 +544,6 @@ or a port-only behaviour; the owner decides whether it stays),
   checked. The original's reveal counter `0x50c568` is not reset by
   `CreateGlobe`, so an interrupted reveal would carry its counter into
   the next visit; the port starts every visit at 0.
-- **unverified — region hit test edges.** The original tests `PtInRegion`
-  on `CreatePolygonRgn(..., ALTERNATE)` (`0x415030`, `0x415140`), which
-  leaves out the right and bottom edge pixels by GDI's rules; the port
-  uses an even-odd ray cast on the same polygons, which can differ on
-  edge pixels.
 ## Map set-up
 
 - **decided 2026-11-06: keep as original for now — duplicate sandworms

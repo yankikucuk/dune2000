@@ -51,21 +51,75 @@ const GlobeRegion *globe_region(int index)
     return &REGIONS[index - 1];
 }
 
+/* ---- the region hit test: GDI's polygon region ---- */
+
+/* One polygon edge as GDI's scan conversion steps it: the integer
+   Bresenham walk of the X11 region code that CreatePolygonRgn uses, one
+   x per scanline from the edge's upper end. */
+typedef struct ScanEdge {
+    int x, error, step, step_long, increment_long, increment;
+} ScanEdge;
+
+static void scan_edge_start(ScanEdge *edge, int dy, int top_x, int bottom_x)
+{
+    int dx = bottom_x - top_x;
+    edge->x = top_x;
+    edge->step = dx / dy;
+    if (dx < 0) {
+        edge->step_long = edge->step - 1;
+        edge->increment_long = -2 * dx + 2 * dy * edge->step_long;
+        edge->increment = -2 * dx + 2 * dy * edge->step;
+        edge->error = 2 * edge->step * dy - 2 * dx - 2 * dy;
+    } else {
+        edge->step_long = edge->step + 1;
+        edge->increment_long = 2 * dx - 2 * dy * edge->step_long;
+        edge->increment = 2 * dx - 2 * dy * edge->step;
+        edge->error = -2 * edge->step * dy + 2 * dx;
+    }
+}
+
+static void scan_edge_next_row(ScanEdge *edge)
+{
+    bool long_step = edge->step_long > 0 ? edge->error > 0 : edge->error >= 0;
+    edge->x += long_step ? edge->step_long : edge->step;
+    edge->error += long_step ? edge->increment_long : edge->increment;
+}
+
+static int compare_ints(const void *left, const void *right)
+{
+    int a = *(const int *)left, b = *(const int *)right;
+    return (a > b) - (a < b);
+}
+
 bool globe_point_in_region(int region, int x, int y)
 {
+    /* PtInRegion on CreatePolygonRgn(..., ALTERNATE) (0x415030, 0x415140):
+       an edge covers the scanlines from its upper end to one above its
+       lower end (horizontal edges none); on each scanline the edges' x
+       values, sorted, pair up into spans [left, right) - so the right and
+       bottom boundary pixels stay outside. Checked pixel for pixel against
+       GDI (Wine 11.21) for all 27 regions over the 640 x 400 screen. */
     const GlobeRegion *r = globe_region(region);
     if (r == NULL) return false;
-    bool inside = false;
-    for (int i = 0, j = r->point_count - 1; i < r->point_count; j = i++) {
-        bool crosses = (r->y[i] > y) != (r->y[j] > y);
-        if (crosses) {
-            long cross_x = r->x[j] - r->x[i];
-            long cross_y = r->y[j] - r->y[i];
-            long edge_x = r->x[i] + cross_x * (y - r->y[i]) / (cross_y != 0 ? cross_y : 1);
-            if (x < edge_x) inside = !inside;
-        }
+    int crossings[GLOBE_MAX_POINTS];
+    int count = 0;
+    for (int i = 0; i < r->point_count; i++) {
+        int j = i == 0 ? r->point_count - 1 : i - 1;
+        if (r->y[i] == r->y[j]) continue;
+        bool downwards = r->y[j] < r->y[i];
+        int top_x = downwards ? r->x[j] : r->x[i], top_y = downwards ? r->y[j] : r->y[i];
+        int bottom_x = downwards ? r->x[i] : r->x[j], bottom_y = downwards ? r->y[i] : r->y[j];
+        if (y < top_y || y >= bottom_y) continue;
+        ScanEdge edge;
+        scan_edge_start(&edge, bottom_y - top_y, top_x, bottom_x);
+        for (int row = top_y; row < y; row++) scan_edge_next_row(&edge);
+        crossings[count++] = edge.x;
     }
-    return inside;
+    qsort(crossings, (size_t)count, sizeof crossings[0], compare_ints);
+    for (int k = 0; k + 1 < count; k += 2) {
+        if (x >= crossings[k] && x < crossings[k + 1]) return true;
+    }
+    return false;
 }
 
 /* ---- the owners (CreateGlobe 0x413d80) ---- */
