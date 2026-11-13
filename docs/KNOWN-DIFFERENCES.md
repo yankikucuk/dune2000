@@ -722,10 +722,6 @@ or a port-only behaviour; the owner decides whether it stays),
   sets the vehicle bit and its side on the cell it is created on and,
   flying away, never clears it (FlyUnit marks only bit 23). The port does
   the same.
-- **open — alliance order messages.** Order 27 (0x43fae8) writes "%s Ally
-  %s", "%s BreakAlly %s" (player name and UI_Computer outside network
-  games) into the message line; the port changes the hostility, plays
-  S_CHATMSG and shows "UnableToAlly", but not the composed lines.
 - **deferred — order 0x32 (a computer side takes over, LetAITakeOver
   0x4578e0) has no order type in the port; network only.**
 - **awaiting decision — side +0x25418 (buildings killed per building

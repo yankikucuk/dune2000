@@ -2,6 +2,7 @@
    lines, box selection, craters, the selection pass and its counters. */
 #include "core/building.h"
 #include "core/combat.h"
+#include "core/orders.h"
 #include "core/unit.h"
 #include "interface/game_view.h"
 #include "interface/hud.h"
@@ -652,8 +653,49 @@ static void test_neutral_message_line(void)
     free(data);
 }
 
+/* Order 27 (0x43fae8): breaking an alliance shows "<player> BreakAlly
+   <UI_Computer>" (0x43fc9f) and, as the other side was friendly too,
+   "<UI_Computer> BreakAlly <player>" (0x43fd4b); allying again shows
+   "<player> Ally <UI_Computer>" (0x43fbb0). */
+static void test_alliance_lines(void)
+{
+    GameData *data = make_data();
+    static UibEntry entries[3] = {{"UI_Computer", "Computer", {0, 0}}, {"Ally", "allies with", {0, 0}},
+                                  {"BreakAlly", "breaks with", {0, 0}}};
+    data->text.entries = entries;
+    data->text.count = 3;
+    World *world = make_world(data);
+    world->diplomacy[0][2] = world->diplomacy[2][0] = 0;
+    world->diplomacy[0][1] = world->diplomacy[1][0] = 1;
+    for (int side = 0; side < 3; side++) world->campaign.has_units[side] = true;
+    static UiResource ui;
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    interface->player_name = "Paul";
+    Order order = {.type = ORDER_ALLY, .side = 0, .count = 1, .list = {2}};
+    order_execute(world, &order);
+    EXPECT(world->diplomacy[0][2] == 1 && world->diplomacy[2][0] == 1);
+    InputState input = {0};
+    step_interface(interface, world, &input, &ui);
+    EXPECT(interface->message_lines.count == 2);
+    EXPECT(strcmp(interface->message_lines.text[0], "Paul breaks with Computer") == 0);
+    EXPECT(strcmp(interface->message_lines.text[1], "Computer breaks with Paul") == 0);
+    order_execute(world, &order);
+    EXPECT(world->diplomacy[0][2] == 0 && world->diplomacy[2][0] == 1);
+    step_interface(interface, world, &input, &ui);
+    EXPECT(interface->message_lines.count == 3 && strcmp(interface->message_lines.text[2], "Paul allies with Computer") == 0);
+    /* now only side 2 is hostile to side 0: breaking shows the first line alone */
+    order_execute(world, &order);
+    step_interface(interface, world, &input, &ui);
+    EXPECT(interface->message_lines.count == 4 && strcmp(interface->message_lines.text[3], "Paul breaks with Computer") == 0);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_alliance_lines();
     test_neutral_message_line();
     test_home_view_lowest_type();
     test_production_sweep();

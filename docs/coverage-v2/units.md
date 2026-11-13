@@ -133,7 +133,7 @@ alliance and building orders` of this round.
 | 0x18 guard | 0x43f86c | orders.c:122, unit.c:2492 | FIXED | weapon test; guard point = blockTo; +0x14 = 1 |
 | 0x19 scatter | 0x43f94f | orders.c:153 | N/A-in-port | 0x43efa0 is area 2 (movement) |
 | 0x1a retreat | 0x43f9ef | orders.c:193 | EXACT | |
-| 0x1b alliance | 0x43fae8 | orders.c:283 | FIXED | full rule; message lines not shown (DIFFERENT-kept, see KNOWN-DIFFERENCES) |
+| 0x1b alliance | 0x43fae8 | orders.c:287 | FIXED | full rule; the single-player lines "<player> Ally / BreakAlly <UI_Computer>" and the reverse BreakAlly line (0x43fbb0, 0x43fc9f, 0x43fd4b) composed by the interface with gNetPlayerName (added 2026-11-13) |
 | 0x1c stop units | 0x43fde9 | orders.c:177 | EXACT | |
 | 0x1d stop buildings | 0x43fe89 | orders.c `order_execute` | FIXED | target kept |
 | 0x1e / 0x1f buildings attack | 0x43ff14 / 0x440021 | orders.c `order_execute` | FIXED | target test, turret picture +0x18, self test, state before target |

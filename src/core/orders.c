@@ -275,11 +275,15 @@ static void forget_targets_on(Side *side, int other)
 
 /* Order 27, alliance (0x43fae8): a hostile pair (1) becomes friendly one
    way when some hostility would remain and the other side has no active
-   computer opponent; then this side forgets its targets on the other
-   ("UnableToAlly" otherwise). Any other value (friendly 0 or neutral 2)
-   breaks the alliance both ways. The chat sound plays in both successful
-   cases; the composed "Ally" / "BreakAlly" message lines are not shown
-   (docs/KNOWN-DIFFERENCES.md). */
+   computer opponent; then the chat sound plays, the line "<player> Ally
+   <UI_Computer>" is shown (0x43fbb0) and this side forgets its targets on
+   the other ("UnableToAlly" otherwise). Any other value (friendly 0 or
+   neutral 2) shows "<player> BreakAlly <UI_Computer>" (0x43fc9f), and
+   "<UI_Computer> BreakAlly <player>" as well when the other side was not
+   hostile either (0x43fd4b), then plays the chat sound and makes the pair
+   hostile both ways. The lines are the single-player forms (the network
+   game prints both players' names); the interface composes them with
+   the player's name (0x6b1f88). */
 static void do_alliance(World *world, Side *side, const Order *order)
 {
     int other = order->list[0];
@@ -288,6 +292,7 @@ static void do_alliance(World *world, Side *side, const Order *order)
     if (world->diplomacy[side->index][other] == 1) {
         if (hostility_would_remain(world, side->index, other) && !world->opponents[other].active) {
             if (chat >= 0) world_voice(world, world->local_side, chat, false, 0, 0);
+            world_announce_everyone(world, MESSAGE_ALLY_LINE);
             world->diplomacy[side->index][other] = 0;
             forget_targets_on(side, other);
             return;
@@ -295,6 +300,8 @@ static void do_alliance(World *world, Side *side, const Order *order)
         world_announce_text_key(world, "UnableToAlly");
         return;
     }
+    world_announce_everyone(world, MESSAGE_BREAK_ALLY_LINE);
+    if (world->diplomacy[other][side->index] == 0) world_announce_everyone(world, MESSAGE_BROKEN_ALLY_LINE);
     if (chat >= 0) world_voice(world, world->local_side, chat, false, 0, 0);
     world->diplomacy[side->index][other] = 1;
     world->diplomacy[other][side->index] = 1;

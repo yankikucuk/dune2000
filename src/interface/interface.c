@@ -1760,14 +1760,39 @@ static void update_radar_fade(Interface *interface, const World *world)
    layer (house voices); only the text entries become message lines, as
    only those callers of 0x40cf30 exist (mission messages 0x43be9c,
    palace items ready 0x42e98d, BuildingEngineered 0x4825d2,
-   ReachedUnitLimit 0x43d9ec / 0x43e3f9, NeutralBecomeHostile 0x487b17;
+   ReachedUnitLimit 0x43d9ec / 0x43e3f9, NeutralBecomeHostile 0x487b17,
+   and the alliance order's composed lines 0x43fbe7 / 0x43fcd6 / 0x43fd82;
    the others are network texts). They were raised by the model tick that
    ran after the previous pass, so they are spoken before this pass's
    requests. */
+static const char *text_of_key(const World *world, const char *key)
+{
+    int id = uib_find_key_nocase(&world->data->text, key);
+    return id >= 0 ? world->data->text.entries[id].value : "";
+}
+
+/* The single-player alliance lines of order 27 (0x43fbb0, 0x43fc9f,
+   0x43fd4b): "%s %s %s" of the player's name, the Ally or BreakAlly text
+   and the UI_Computer text, the last one with the two names swapped. */
+static bool add_alliance_line(Interface *interface, const World *world, GameMessage message)
+{
+    if (message != MESSAGE_ALLY_LINE && message != MESSAGE_BREAK_ALLY_LINE && message != MESSAGE_BROKEN_ALLY_LINE) return false;
+    if (world->data == NULL) return true;
+    const char *player = interface->player_name != NULL ? interface->player_name : "";
+    const char *computer = text_of_key(world, "UI_Computer");
+    const char *verb = text_of_key(world, message == MESSAGE_ALLY_LINE ? "Ally" : "BreakAlly");
+    char line[MESSAGE_LINE_SIZE];
+    if (message == MESSAGE_BROKEN_ALLY_LINE) snprintf(line, sizeof line, "%s %s %s", computer, verb, player);
+    else snprintf(line, sizeof line, "%s %s %s", player, verb, computer);
+    interface_add_message_line(interface, line, world_last_message_tick(world));
+    return true;
+}
+
 static void drain_announcements(Interface *interface, World *world)
 {
     GameMessage message;
     while ((message = world_next_message(world)) != MESSAGE_NONE) {
+        if (add_alliance_line(interface, world, message)) continue;
         play_house_speech(interface, message);
         int text_id = world_last_message_text(world);
         if (message != MESSAGE_TEXT || world->data == NULL || text_id < 0 || (size_t)text_id >= world->data->text.count) continue;

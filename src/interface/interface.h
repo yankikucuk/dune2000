@@ -141,6 +141,7 @@ typedef struct Interface {
     int speech_count;
     int puff_type;                          /* byte 0x6cec51: the EX_PUFF explosion type, -1 when missing */
     MoveMarker move_markers[MOVE_MARKER_COUNT];
+    const char *player_name;                /* gNetPlayerName 0x6b1f88 for the alliance lines; NULL reads as "" */
 } Interface;
 
 /** Whether a speech request of this pass is the house voice `message`. */

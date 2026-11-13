@@ -460,6 +460,7 @@ static bool start_mission(Session *session)
         started->opponents[side].active = side != local_side && owns;
     }
     interface_init(&session->interface, &session->world, local_side);
+    session->interface.player_name = session->menu.player_name;
     hud_forget_kept(&session->kept);
     tooltip_init(&session->tooltip);
     /* 0x43088c: the initial view is the side's home (GetSideViewOrigin
@@ -985,6 +986,7 @@ static bool load_slot_file(Session *session, const char *path, SaveHeader header
     session->campaign_difficulty = session->world.difficulty;
     menu_set_int(&session->menu, "gDifficultyLevel", session->world.difficulty);
     interface_init(&session->interface, &session->world, session->world.local_side);
+    session->interface.player_name = session->menu.player_name;
     hud_forget_kept(&session->kept);
     tooltip_init(&session->tooltip);
     interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
@@ -1519,6 +1521,7 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
             if (save_game_read(options->save_path, &session->world, &header)) {
                 session->world.data = &session->data;
                 interface_init(&session->interface, &session->world, session->world.local_side);
+                session->interface.player_name = session->menu.player_name;
                 hud_forget_kept(&session->kept);
                 tooltip_init(&session->tooltip);
                 interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
