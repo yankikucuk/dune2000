@@ -172,6 +172,28 @@ static void test_sidebar_buttons(void)
     interface->button_state[UI_BUTTON_REPAIR] = 0;
     hud_draw_sidebar(buffer, interface, world, data, &assets, kept, false);
     EXPECT(BUTTON_PIXEL(0, 1) == 250);
+    /* under open menus GameLoop skips DrawSidebarButtons (0x430e0f): a
+       changed state is neither drawn nor taken as drawn */
+    interface->button_state[UI_BUTTON_REPAIR] = 1;
+    hud_draw_sidebar(buffer, interface, world, data, &assets, kept, true);
+    EXPECT(BUTTON_PIXEL(0, 1) == 250 && kept->buttons.drawn_state[UI_BUTTON_REPAIR] == 0);
+    /* a save loaded from the in-game menu (0x45da51): no set-up marks the
+       buttons (0x430814), so the loaded state 0 equals the drawn state and
+       the button keeps the picture drawn with the identity table, also on
+       the upgrade page, where a fresh draw would take the side 7 table */
+    HudKept *loaded = calloc(1, sizeof *loaded);
+    hud_forget_kept(loaded);
+    hud_keep_after_menu_load(loaded, kept);
+    EXPECT(loaded->clocks.page_drawn == 0 && loaded->buttons.kept && loaded->buttons.drawn_state[UI_BUTTON_REPAIR] == 0);
+    interface->sidebar_page = PAGE_UPGRADE;
+    interface->button_state[UI_BUTTON_REPAIR] = 0;
+    hud_draw_sidebar(buffer, interface, world, data, &assets, loaded, false);
+    EXPECT(BUTTON_PIXEL(0, 1) == 250);
+    /* a new game or a load through GameLoop's set-up draws every button */
+    hud_forget_kept(loaded);
+    hud_draw_sidebar(buffer, interface, world, data, &assets, loaded, false);
+    EXPECT(BUTTON_PIXEL(0, 1) == 77);
+    free(loaded);
 #undef BUTTON_PIXEL
     free(buffer);
     free(kept);

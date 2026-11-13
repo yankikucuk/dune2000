@@ -123,6 +123,17 @@ typedef struct HudKept {
    rebuilt (0x50efa4 = 0), every button to be drawn again. */
 void hud_forget_kept(HudKept *kept);
 
+/* A save loaded from the in-game menu (UILoadGame 0x45d8b0 calls
+   LoadGame 0x4299c0 at 0x45da51) runs without GameLoop's set-up: the back
+   buffer is neither cleared nor reloaded and the buttons' drawn states
+   (+0x15) are not set to 3 (0x430814). LoadGame restores only the button
+   states (+0x14) and clears the page drawn (0x50efa4). So `kept` takes
+   the radar area, the buttons with their drawn states and the clocks of
+   `before` (the game the menu was opened over), with the page to be
+   rebuilt: a button whose loaded state equals the state it was last drawn
+   in is not drawn again and shows the picture the back buffer kept. */
+void hud_keep_after_menu_load(HudKept *kept, const HudKept *before);
+
 /* Draw the sidebar, top bar and radar (after the map). `menus_open`: the
    frame is drawn under the in-game menus, where the original skips the
    game's draws (0x430e0f): the clocks and the page drawn last stay as

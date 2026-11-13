@@ -154,11 +154,12 @@ DIFFERENT-kept):
   (0x45d8b0), the 5:6:5 blend (0x414e50), PtInRegion edges (0x415140),
   FindSampleId's 0 for an unknown name (0x4760c0, `audio.c`).
 
-Handed over by the interface pass, not yet compared (outside the 411
-functions of the scope): the exact 16-bit text and shape colours of the
-menus and of the credits page, and which buttons are shown after a load
-from the in-game menu (0x45da51 skips the set-up that marks every button
-for a redraw).
+Handed over by the interface pass and closed in the third pass
+(2026-11-13): the exact text and shape colours of the menus and of the
+credits page (every widget keeps its colours.uib row and draws its
+`0x00RRGGBB` value, `menu_pen`), and which buttons are shown after a load
+from the in-game menu (0x45da51: the buttons keep their drawn states and
+pictures, `hud_keep_after_menu_load`).
 
 ## Errata for engine-spec-v2
 
@@ -339,7 +340,7 @@ First pass:
 | 0x0045ccd0 | `RefreshPageValues_45ccd0` | widget-commands.md | menu_commands.c menu_command_refresh_page | FIXED | list boxes only for 0, every class in slot order for 1; run for an uncovered page and after SetCurrentRow; other call sites (page open in the port) see notes |
 | 0x0045ce60 | `UICheckSaveGame_45ce60` | save-and-load-pages.md | menu_commands.c ui_check_save_game | FIXED | description taken or row chosen asks to overwrite |
 | 0x0045cf90 | `UISaveGame_45cf90` | save-and-load-pages.md | menu_commands.c ui_save_game, main.c save_to_slot | FIXED | slot rule, shifts, house voice; the free-space test and the menu-time header-only save remain (KNOWN-DIFFERENCES) |
-| 0x0045d8b0 | `UILoadGame_45d8b0` | save-and-load-pages.md | menu_commands.c ui_load_game | DIFFERENT-kept | restart points (header-only saves) are not made by the port (KNOWN-DIFFERENCES) |
+| 0x0045d8b0 | `UILoadGame_45d8b0` | save-and-load-pages.md | menu_commands.c ui_load_game | DIFFERENT-kept | restart points (header-only saves) are not made by the port (KNOWN-DIFFERENCES); third pass: a full save loaded in a mission (0x45da3a .. 0x45da51) keeps the back buffer and the buttons' drawn states (`hud_keep_after_menu_load`, main.c `load_from_slot`) |
 | 0x0045db60 | `GetGameSaves_45db60` | save-and-load-pages.md | menu_commands.c fill_save_list | FIXED | S<n> / P<n> files of the game type until one is missing; data word = slot; not cleared |
 | 0x0045dcc0 | `ParseEditBox_45dcc0` | widget-commands.md | menu_commands.c run_command | FIXED | runs only with text or on the SAVE page |
 | 0x0045dd70 | `CopyToEditBox_45dd70` | widget-commands.md | menu_commands.c menu_command_value_changed | FIXED | CLEAR mode and focus; separator forms are modem pages |

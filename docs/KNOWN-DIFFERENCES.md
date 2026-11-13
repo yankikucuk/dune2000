@@ -121,14 +121,24 @@ or a port-only behaviour; the owner decides whether it stays),
   is painted in full before it is first shown (a page's first frame
   rebuilds), so the start picture shows only through a unit clock slot
   whose entry starts mid-way in the incremental mode.
-- **unverified — the sidebar buttons after a load from the in-game menu.**
-  The load through the GameLoop set-up writes +0x15 = 3 for every button
-  record (0x430814) before LoadGame (0x430a26), so every button is drawn
-  again; the load from the in-game menu (0x45da51) calls LoadGame without
-  the set-up, so a button whose loaded state equals the state it was
-  last drawn in is not drawn and shows what the back buffer holds there
-  after the menu pages close (area 8's page restore decides). The port
-  draws every button after any load (`hud_forget_kept`).
+- **no difference — the sidebar buttons after a load from the in-game
+  menu (settled 2026-11-13).** The load through GameLoop's set-up writes
+  +0x15 = 3 for every button record (`0x430814`) before LoadGame
+  (`0x430a26`) on a cleared back buffer, so every button is drawn again;
+  the load from the in-game menu (`0x45da51`) calls LoadGame without the
+  set-up and without touching the back buffer. LoadGame restores only the
+  states (+0x14, `0x429bd1`) and clears the page drawn (`0x50efa4`), so a
+  button whose loaded state equals the state it was last drawn in is not
+  drawn and shows the picture the back buffer kept: no in-game page
+  reaches a button rectangle (every one lies inside x 139..469, y
+  25..374; the Options button is at 0, 0, 62 x 20, the others at x 493
+  and right of it), and GameLoop
+  skips DrawSidebarButtons while the menus are open (`0x430e0f`). The
+  port keeps the radar area, the buttons with their drawn states and the
+  clocks over such a load (`hud_keep_after_menu_load`) and no longer
+  advances the drawn states under open menus; in 8-bit colour a kept
+  button can show a picture drawn through another remap table than a
+  fresh draw would take.
 - **awaiting decision — both depths of the radar and the build clocks
   (port only).** The original keeps those images at the game's depth; the
   port keeps an 8-bit and a 16-bit copy side by side, each with its own

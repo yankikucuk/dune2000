@@ -968,12 +968,9 @@ static void delete_slot(Session *session, int chosen)
     }
 }
 
-static bool load_from_slot(Session *session, int slot)
+/* The mission of a save and the save itself (LoadGame 0x4299c0). */
+static bool load_slot_file(Session *session, const char *path, SaveHeader header)
 {
-    char path[256];
-    slot_path(session, slot, path, sizeof path);
-    SaveHeader header;
-    if (!save_game_read_header(path, &header)) return false;
     session->house = (char)header.house;
     session->mission_number = header.mission_number;
     if (session->house) {
@@ -992,6 +989,25 @@ static bool load_from_slot(Session *session, int slot)
     tooltip_init(&session->tooltip);
     interface_restore_state(&session->interface, &header);    /* 0x429bab, 0x429bb8..0x429bc2 */
     return true;
+}
+
+static bool load_from_slot(Session *session, int slot)
+{
+    char path[256];
+    slot_path(session, slot, path, sizeof path);
+    SaveHeader header;
+    if (!save_game_read_header(path, &header)) return false;
+    /* from the in-game menu (0x45da51) the back buffer and the buttons'
+       drawn states carry over (hud_keep_after_menu_load) */
+    HudKept *before = NULL;
+    if (session->in_game) {
+        before = malloc(sizeof *before);
+        if (before != NULL) *before = session->kept;
+    }
+    bool loaded = load_slot_file(session, path, header);
+    if (loaded && before != NULL) hud_keep_after_menu_load(&session->kept, before);
+    free(before);
+    return loaded;
 }
 
 /* ---- the mission flow driven by the menus ---- */

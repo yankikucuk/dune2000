@@ -963,6 +963,14 @@ void hud_forget_kept(HudKept *kept)
     kept->buttons.kept = false;
 }
 
+void hud_keep_after_menu_load(HudKept *kept, const HudKept *before)
+{
+    kept->radar = before->radar;
+    kept->buttons = before->buttons;
+    kept->clocks = before->clocks;
+    kept->clocks.page_drawn = 0;          /* 0x429bb8: g_50efa4 = 0, the page is rebuilt */
+}
+
 /* The clock images of a game (0x449ba5, 0x449bfc): read from the
    resource stream with the interface pictures, the size of an icon. The
    port starts all eleven from the construction picture of the sprite
@@ -1043,12 +1051,15 @@ static void blit_button(Framebuffer *buffer, const ResourceImage *image, int x, 
    one gets the picture of its state (1 up, 2 held down); the others are
    not drawn, so the frame keeps what it showed. The 8-bit remap is the
    identity BlitUIIcons set (0x40e6f6) on the build page, and on the other
-   pages the side colour remap the world draw left (side 7's). */
+   pages the side colour remap the world draw left (side 7's). Under open
+   menus GameLoop skips the call (0x430e0f jumps to 0x431040): the frame
+   shows the kept buttons and their drawn states (+0x15) stay. */
 static void draw_sidebar_buttons(Framebuffer *buffer, const Interface *interface, const World *world, const HudAssets *assets,
-                                 HudButtonPicture *picture)
+                                 HudButtonPicture *picture, bool menus_open)
 {
     if (picture->kept && picture->true_colour == buffer->true_colour) {
         copy_button_rects(buffer, assets, picture, true);
+        if (menus_open) return;
     } else {
         for (int b = 0; b < UI_BUTTON_COUNT; b++) picture->drawn_state[b] = 3;    /* 0x430814 */
     }
@@ -1115,7 +1126,7 @@ void hud_draw_sidebar(Framebuffer *buffer, const Interface *interface, const Wor
         clocks->page_drawn = interface->sidebar_page;
         if (clocks->redraw_frames > 0) clocks->redraw_frames--;
     }
-    draw_sidebar_buttons(buffer, interface, world, assets, &kept->buttons);
+    draw_sidebar_buttons(buffer, interface, world, assets, &kept->buttons, menus_open);
 }
 
 void hud_draw_pointer(Framebuffer *buffer, PointerAnimation *animation, int mode, int x, int y, const GameData *data,

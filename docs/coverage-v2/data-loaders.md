@@ -77,7 +77,7 @@ original's CreateTImageWithTGA / CreateSurfaceWithBMP (area 10) do.
 | Address | Name | Port | Status | Notes |
 |---------|------|------|--------|-------|
 | 0x4295e0 | SaveGame | `src/core/save_game.c` | DIFFERENT-kept | The port's own format (ADR 0002, KNOWN-DIFFERENCES). |
-| 0x4299c0 | LoadGame | `src/core/save_game.c`, `src/main.c` `load_from_slot` | DIFFERENT-kept | ADR 0002; the music step (`StopMusicIfOn` / PlayMusicFile of the saved track) is `start_mission_music(.., true)` with the current track (audio.md). |
+| 0x4299c0 | LoadGame | `src/core/save_game.c`, `src/main.c` `load_from_slot` | DIFFERENT-kept | ADR 0002; the music step (`StopMusicIfOn` / PlayMusicFile of the saved track) is `start_mission_music(.., true)` with the current track (audio.md).; from the in-game menu (0x45da51) the radar area, the buttons' drawn states and the clocks carry over, only the page drawn is cleared (0x50efa4) |
 | 0x42a040 | RelinkSideLinks | - | DIFFERENT-kept | ADR 0002 (index-linked pool, no pointers to relink). |
 | 0x42a280 | PackSideLinks | - | DIFFERENT-kept | ADR 0002. |
 | 0x42a3b0 | ObjectToIndex | - | DIFFERENT-kept | ADR 0002. |

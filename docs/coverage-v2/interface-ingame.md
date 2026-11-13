@@ -104,7 +104,7 @@ Line numbers of the draw rows are those of the second pass's commits.
 | 0x40e670 | BlitUIIcons | `draw_build_page` hud.c 563, `draw_building_column` 490, `draw_unit_column` 524, `refresh_clock` 354, `draw_record_labels` 469 | FIXED | the columns show the icon lists +0x260bc / +0x261b4 entry by entry (first pass); second pass: the clocks are refreshed before the columns, in full (grey paint, sector 0 .. p >> 6) when the page was not drawn last frame or the menus just closed, else the sector prev >> 6 .. p >> 6 with the grey paint only at prev 0; another building in production is the BlitTImageGrey copy ((b + g + r) / 6 + 3, was / 3); the in-between frame shifts by half the clock's height; Hold then Ready with the FontCol ramp (entries 2..15 the pulse, entry 1 FONTCOL.FPL's, was black) and the mapped space; the Ready frame in the pulse pen, sized from the building clock in both columns (quirk) |
 | 0x40ee80 | DrawStarportPage | `draw_starport_page` hud.c 591 | FIXED | total over the eight offers (unsigned), plain while stock, picks not done and total < 6, else the grey copy; the count digit at (x + 4, y + 4) with transparency and shadow, now through the current 8-bit remap (side 7's table; the digits have no pixel it changes); an empty slot shows the blank icon (the original indexes with -1, KNOWN-DIFFERENCES) |
 | 0x40f090 | DrawUpgradePage | `draw_upgrade_page` hud.c 633 | FIXED | the upgrade clock is the building clock, refreshed with the page's own rebuild flag (was a per-frame sweep); slots: blank, plain / grey by the level < 3 and tech test, grey while another type upgrades, the clock for the upgrading one; 'Hold' through DrawString in the pulse colour of 0x50b7cc with the mapped space and the glyph skip (was a hand-written loop) |
-| 0x40f4b0 | DrawSidebarButtons | `draw_sidebar_buttons` hud.c 1067 | FIXED | a button is drawn only when its state changed (+0x15, 3 at game start), state-0 pictures first, over the kept picture (was: every button every frame over the background); BlitClipToImages(..., 0, 1, 0): in 8-bit through the current remap, index 1 the scratch entry 1 |
+| 0x40f4b0 | DrawSidebarButtons | `draw_sidebar_buttons` hud.c 1067 | FIXED | a button is drawn only when its state changed (+0x15, 3 at game start), state-0 pictures first, over the kept picture (was: every button every frame over the background); BlitClipToImages(..., 0, 1, 0): in 8-bit through the current remap, index 1 the scratch entry 1; third pass: not called under open menus (0x430e0f), the drawn states stay; a load from the in-game menu (0x45da51) keeps them (`hud_keep_after_menu_load`) |
 | 0x42a420 | ClearInputState | `platform_clear_input` sdl_platform.c 190; calls in main.c `enter_menu_loop`, `enter_game` | MISSING->ADDED | clears pressed and held keys and the six button latches, keeps positions; queued events set their latches again at the next poll (quirk); the GameLoop call is at the game's start (see errata) |
 | 0x42af20 | ButtonHit | `interface_button_hit` interface.c 150, `button_hit` | EXACT | state 1 only, size of the state-0 image, byte of the state-1 image at `(y - y0) * width + x - x0`; `mark` sets state 2 |
 | 0x42b1d0 | MoreThanOnePrimaryCapable | `more_than_one_primary_capable` interface.c 449 | EXACT | group count > 1, classes 2, 7, 8, 9, 11, 12, 13, 17, 18, 19 |
@@ -227,7 +227,9 @@ emblem, score panel, build page with a clock running, Ready and Hold,
 tool tip, pointer and selection boxes. No shipped mission opens the
 starport or upgrade page at its start, so those two pages are covered by
 the synthetic tests (`tests/test_upgrade_page.c`, `tests/test_hud_overlays.c`)
-only. One case depends on area 8 and is recorded as unverified in
-docs/KNOWN-DIFFERENCES.md: which buttons show after a load from the
-in-game menu (0x45da51 skips the set-up that marks every button for a
-redraw). Decisions still open are in docs/KNOWN-DIFFERENCES.md.
+only. The case that depended on area 8, which buttons show after a load
+from the in-game menu (0x45da51 skips the set-up that marks every button
+for a redraw), was settled in a third pass (2026-11-13): no in-game page
+covers a button, the back buffer keeps them, and the port keeps the
+buttons' drawn states over such a load. Decisions still open are in
+docs/KNOWN-DIFFERENCES.md.
