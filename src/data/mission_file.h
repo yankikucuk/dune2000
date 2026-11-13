@@ -12,7 +12,7 @@
 #define MAX_CONDITIONS 48
 #define SIDE_COUNT 8
 
-/* Condition record (28 bytes, spec 3.4). */
+/* Condition record (28 bytes, engine-spec-v2 06 mission-file.md). */
 typedef struct MissionCondition {
     int32_t timer;
     int32_t timer_copy;
@@ -26,7 +26,10 @@ typedef struct MissionCondition {
     uint8_t unit_or_operator;
 } MissionCondition;
 
-/* Event record (72 bytes, spec 3.4). */
+/* Event record (72 bytes, engine-spec-v2 06 mission-file.md). */
+#define EVENT_CONDITION_SLOTS 14
+#define EVENT_UNIT_SLOTS 21
+
 typedef struct MissionEvent {
     int32_t x, y, value;
     uint8_t condition_count;
@@ -36,9 +39,9 @@ typedef struct MissionEvent {
     uint8_t second_side;
     uint8_t allegiance;    /* +0x11: ALLEGIANCE value, 0 friendly 1 hostile 2 neutral */
     uint8_t deploy_action;
-    uint8_t condition[14];
-    uint8_t negate[14];
-    uint8_t unit[20];
+    int8_t condition[EVENT_CONDITION_SLOTS];   /* +0x13: signed bytes, CheckEvents reads them with movsx (0x43b97f) */
+    uint8_t negate[EVENT_CONDITION_SLOTS];     /* +0x21: compared as raw bytes with the condition result */
+    uint8_t unit[EVENT_UNIT_SLOTS];            /* +0x2f: unit templates of DEPLOY / REINFORCE / ADDUNITS */
     int32_t message_id;    /* +0x44: SHOWMESSAGE text.uib id (0x43be88) */
 } MissionEvent;
 
@@ -57,6 +60,10 @@ typedef struct MissionFile {
     int32_t timer;      /* -1 hidden */
 } MissionFile;
 
+/* LoadObjectives 0x437500 reads the first MISSION_FILE_SIZE bytes of the
+   compiled file as twelve memory blocks; a longer file (_TESTH.MIS and
+   _TESTO.MIS are 74 210 bytes) is read the same way, a shorter one is
+   refused (the original's unchecked reads would leave old memory). */
 bool mission_parse(const uint8_t *bytes, size_t size, MissionFile *out);
 bool mission_load(const char *path, MissionFile *out);
 

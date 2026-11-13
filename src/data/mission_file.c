@@ -12,7 +12,7 @@ enum {
 
 bool mission_parse(const uint8_t *bytes, size_t size, MissionFile *out)
 {
-    if (size != MISSION_FILE_SIZE) {
+    if (size < MISSION_FILE_SIZE) {
         return false;
     }
     memset(out, 0, sizeof *out);
@@ -36,9 +36,9 @@ bool mission_parse(const uint8_t *bytes, size_t size, MissionFile *out)
         event->second_side = r[0x10];
         event->allegiance = r[0x11];
         event->deploy_action = r[0x12];
-        memcpy(event->condition, r + 0x13, 14);
-        memcpy(event->negate, r + 0x21, 14);
-        memcpy(event->unit, r + 0x2f, 20);
+        memcpy(event->condition, r + 0x13, EVENT_CONDITION_SLOTS);
+        memcpy(event->negate, r + 0x21, EVENT_CONDITION_SLOTS);
+        memcpy(event->unit, r + 0x2f, EVENT_UNIT_SLOTS);
         event->message_id = read_i32le(r + 0x44);
     }
     for (int c = 0; c < MAX_CONDITIONS; c++) {

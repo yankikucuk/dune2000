@@ -73,7 +73,8 @@ static void test_templates(void)
 
 static void test_mission(void)
 {
-    uint8_t *bytes = calloc(MISSION_FILE_SIZE, 1);
+    /* 0x1800 bytes longer, like _TESTH.MIS: only the first 68 066 count */
+    uint8_t *bytes = calloc(MISSION_FILE_SIZE + 0x1800, 1);
     bytes[0] = 7;                             /* tech of side 0 */
     put_i32(bytes + 8 + 4, 5000);             /* cash of side 1 */
     bytes[0x50 + 1] = 2;                      /* side 1 is Ordos */
@@ -83,17 +84,21 @@ static void test_mission(void)
     put_i32(event, 10); put_i32(event + 4, 12); event[0x0d] = 14; event[0x0e] = 3; event[0x0f] = 1;
     event[0x11] = 2;                          /* ALLEGIANCE value */
     put_i32(event + 0x44, 596);               /* SHOWMESSAGE text id (0x43be88) */
+    event[0x13] = 0xff;                       /* condition index -1: a signed byte (0x43b97f movsx) */
+    event[0x2f + 20] = 9;                     /* the 21st unit slot */
     uint8_t *condition = bytes + 0x10058 + 28 * 1;
     put_i32(condition, 300); condition[0x19] = 3; condition[0x1b] = 1;
     memcpy(bytes + 0x10598, "BLOXTREE", 9);
     bytes[0x10728] = 3; bytes[0x10729] = 2;
     put_i32(bytes + 0x1072a, -1);
     MissionFile *m = calloc(1, sizeof *m);
-    EXPECT(mission_parse(bytes, MISSION_FILE_SIZE, m));
+    EXPECT(!mission_parse(bytes, MISSION_FILE_SIZE - 1, m));
+    EXPECT(mission_parse(bytes, MISSION_FILE_SIZE + 0x1800, m));
     EXPECT(m->tech_level[0] == 7 && m->starting_cash[1] == 5000 && m->house[1] == 2);
     EXPECT(opponent_u8(m, 1, 0x1d45) == 1 && m->diplomacy[1][0] == 1);
     EXPECT(m->events[2].x == 10 && m->events[2].action == 14 && m->events[2].unit_count == 3);
     EXPECT(m->events[2].allegiance == 2 && m->events[2].message_id == 596);
+    EXPECT(m->events[2].condition[0] == -1 && m->events[2].unit[20] == 9);
     EXPECT(m->conditions[1].timer == 300 && m->conditions[1].type == 3);
     EXPECT(strcmp(m->tileset, "BLOXTREE") == 0 && m->event_count == 3 && m->timer == -1);
     free(m);

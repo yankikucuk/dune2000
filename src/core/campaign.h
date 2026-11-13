@@ -1,4 +1,5 @@
-/* Mission events, conditions and the outcome (spec 3.4, 3.7, 6.11). */
+/* Mission events, conditions and the outcome (engine-spec-v2 06-mission-script-campaign:
+   check-events.md, side-status.md). */
 #ifndef DUNE2000_CORE_CAMPAIGN_H
 #define DUNE2000_CORE_CAMPAIGN_H
 
@@ -71,7 +72,7 @@ void campaign_check_events(struct World *world);
 /* 0x43bb80: run one event's action now. */
 void campaign_execute_event(struct World *world, const MissionEvent *event);
 
-/* Evaluate one condition (spec 3.7, 0x43b658..0x43b918). */
+/* Evaluate one condition (CheckEvents 0x43b658..0x43b918). */
 bool campaign_condition(struct World *world, MissionCondition *condition);
 
 /* 0x43cef0: side tick & 7 without a base whose ground units are all

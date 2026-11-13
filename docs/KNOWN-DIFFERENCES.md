@@ -754,6 +754,25 @@ or a port-only behaviour; the owner decides whether it stays),
   declares the local side the winner if it is the side CheckEvents
   refreshed in that tick ((tick & 15) >> 1), otherwise the loser. The
   port does the same (`src/core/campaign.c`, `decide_skirmish`).
+- **awaiting decision — fatal and out-of-range paths of the mission
+  script (original defects, not reproduced).** An unknown condition type
+  ends the program ('Unknown event type in CheckEvents()', `0x43b91a`),
+  as do the event types LEAVE, PLAYSOUND, BLOXFILE, ATTRIBFILE and any
+  above 20 ('Unknown event type %d', `0x43bedf`), a DEPLOY or REINFORCE
+  with all ten delivery entries in use ('Too many deliveries',
+  `0x43bbe8`) and a side byte of 8 or more (GetSide `0x4a1250`). A
+  condition slot outside `0 .. count - 1` reads an uninitialised stack
+  byte (`0x43b97f`), and a unit count above 21 copies the bytes after the
+  event's unit slots (`0x43bc86`, also past the 45 template bytes of the
+  delivery entry). The port answers false / does nothing / drops the
+  delivery, reads 0 for such a slot and copies at most 21 templates. No
+  shipped mission reaches any of them (`mission-file.md`).
+- **awaiting decision — a short compiled mission file (original defect,
+  not reproduced).** LoadObjectives `0x437500` reads the twelve blocks
+  without checking the counts, so a file shorter than 68 066 bytes leaves
+  the rest of the globals as they were. The port refuses such a file; a
+  longer one (`_TESTH.MIS`, `_TESTO.MIS`) is read like the original, its
+  first 68 066 bytes only.
 - **awaiting decision — the start side of spread spice (original defect,
   not reproduced).** MapTick calls `0x436ba0` with three arguments; the
   fourth, the side the spice bullets start from, is whatever lies on the

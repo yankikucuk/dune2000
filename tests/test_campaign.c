@@ -468,8 +468,42 @@ static void test_expose_cloaked_remnant(void)
     free(data);
 }
 
+/* 0x43b97f..0x43b98d: the result byte of each slot is compared with the
+   raw negate byte, so a negate byte other than 0 or 1 never blocks the
+   event; a slot is a signed byte, and an index outside the conditions
+   reads result 0 (the original's stack bytes there are uninitialised). */
+static void test_event_negate_bytes(void)
+{
+    GameData *data = make_data();
+    MissionFile *mission = make_mission();
+    mission->condition_count = 1;                /* condition 0: FLAG, always 0 */
+    mission->conditions[0].type = CONDITION_FLAG;
+    mission->conditions[0].value = 0;
+    MissionEvent *e = mission->events;
+    memset(e, 0, sizeof mission->events);
+    /* event 0: negate byte 2 on a false condition still fires */
+    e[0].action = ACTION_SET_FLAG; e[0].side = 10; e[0].value = 3;
+    e[0].condition_count = 1; e[0].condition[0] = 0; e[0].negate[0] = 2;
+    /* event 1: slot -1 reads result 0; negate 0 blocks it */
+    e[1].action = ACTION_SET_FLAG; e[1].side = 11; e[1].value = 4;
+    e[1].condition_count = 1; e[1].condition[0] = -1; e[1].negate[0] = 0;
+    /* event 2: slot -1 with negate 1 fires */
+    e[2].action = ACTION_SET_FLAG; e[2].side = 12; e[2].value = 5;
+    e[2].condition_count = 1; e[2].condition[0] = -1; e[2].negate[0] = 1;
+    mission->event_count = 3;
+    World *world = make_world(data, mission);
+    world_tick(world);
+    EXPECT(world->campaign.conditions[10].value == 3);
+    EXPECT(world->campaign.conditions[11].value == 0);
+    EXPECT(world->campaign.conditions[12].value == 5);
+    free(world);
+    free(mission);
+    free(data);
+}
+
 int main(void)
 {
+    test_event_negate_bytes();
     test_add_units_spread();
     test_events();
     test_outcome_and_save();

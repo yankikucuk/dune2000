@@ -170,10 +170,14 @@ bool campaign_condition(World *world, MissionCondition *condition)
     }
 }
 
-/* DEPLOY / REINFORCE (0x43bbba): the next free delivery slot of the event
-   side gets the event cell, the tick, the event's deploy action and its
-   units. A REINFORCE of a side without a primary starport is dropped
-   (0x43bbab). */
+/* DEPLOY / REINFORCE (0x43bbba): the first free delivery entry of the
+   event side gets the event cell, the tick, the event's deploy action,
+   the carrier and the `+0xe` unit templates, then the 0xff end mark. A
+   REINFORCE of a side without a primary starport is dropped (0x43bbab).
+   The original copies `+0xe` templates without a bound and ends the
+   program when all ten entries are in use ("Too many deliveries",
+   0x43bbe8); the port copies at most the 21 slots of the event record and
+   drops the delivery (docs/KNOWN-DIFFERENCES.md). */
 static void queue_event_delivery(World *world, const MissionEvent *event, int kind)
 {
     if (event->side >= SIDE_COUNT) return;
@@ -181,7 +185,7 @@ static void queue_event_delivery(World *world, const MissionEvent *event, int ki
     if (kind == DELIVERY_FRIGATE && side->primary[building_primary_slot(BUILDING_KIND_STARPORT)] == NO_OBJECT) return;
     uint8_t units[DELIVERY_UNITS];
     int count = 0;
-    for (int i = 0; i < event->unit_count && i < 20 && count < DELIVERY_UNITS - 1; i++) units[count++] = event->unit[i];
+    for (int i = 0; i < event->unit_count && i < EVENT_UNIT_SLOTS && count < DELIVERY_UNITS - 1; i++) units[count++] = event->unit[i];
     units[count] = DELIVERY_END;
     delivery_add(world, side, event->x & 0xff, event->y & 0xff, kind, event->deploy_action, units, (int32_t)world->ticks);
 }
@@ -231,12 +235,13 @@ static void write_opponent_dword(World *world, int side, int offset, int32_t val
 
 /* ADDUNITS (0x43bcc6): every unit starts the search at the event cell and
    takes the next free walk-and-drive cell spiralling outward up to 12
-   tiles (0x4a2ce0, the event cell itself is never tested); when none is
-   free it is added on the event cell, as the original ignores the result. */
+   tiles (FindCellSpiral 0x4a2ce0, the event cell itself is never tested);
+   when none is free it is added on the event cell, as the original ignores
+   the result. The count `+0xe` is bounded by the 21 template slots. */
 static void add_units(World *world, const MissionEvent *event)
 {
     if (event->side >= SIDE_COUNT) return;
-    for (int i = 0; i < event->unit_count && i < 20; i++) {
+    for (int i = 0; i < event->unit_count && i < EVENT_UNIT_SLOTS; i++) {
         int x = event->x & 0xff, y = event->y & 0xff;
         movement_free_cell_spiral(world, &x, &y, 12);
         unit_spawn(world, event->side, event->unit[i], x, y, x, y, 0, 0);
@@ -289,24 +294,29 @@ void campaign_execute_event(World *world, const MissionEvent *event)
 }
 
 /* The campaign half of CheckEvents (0x43b646..0x43b9bf): every condition
-   is evaluated first, then every event whose conditions all match (each
-   compared with its negate byte) runs in order. */
+   is evaluated first into a result byte, then every event fires whose
+   condition slots all hold a result different from their negate byte
+   (`result[k] == negate` clears the event, 0x43b987). The slot holds a
+   signed byte (movsx, 0x43b97f). The original reads an index outside
+   0 .. count - 1 from uninitialised stack bytes; the port reads 0 there
+   (no shipped event does it, docs/KNOWN-DIFFERENCES.md). */
 static void run_mission_script(World *world)
 {
     Campaign *campaign = &world->campaign;
-    bool results[MAX_CONDITIONS];
-    for (int i = 0; i < campaign->condition_count && i < MAX_CONDITIONS; i++) {
-        results[i] = campaign_condition(world, &campaign->conditions[i]);
+    uint8_t results[MAX_CONDITIONS] = {0};
+    int condition_count = campaign->condition_count < MAX_CONDITIONS ? campaign->condition_count : MAX_CONDITIONS;
+    for (int i = 0; i < condition_count; i++) {
+        results[i] = campaign_condition(world, &campaign->conditions[i]) ? 1 : 0;
     }
     for (int e = 0; e < campaign->event_count && e < MAX_EVENTS; e++) {
         const MissionEvent *event = &campaign->events[e];
-        bool match = true;
-        for (int c = 0; c < event->condition_count && c < 14; c++) {
+        bool fire = true;
+        for (int c = 0; c < event->condition_count && c < EVENT_CONDITION_SLOTS; c++) {
             int index = event->condition[c];
-            bool value = index < campaign->condition_count ? results[index] : false;
-            if (value == (event->negate[c] != 0)) match = false;
+            uint8_t result = (index >= 0 && index < condition_count) ? results[index] : 0;
+            if (result == event->negate[c]) fire = false;
         }
-        if (match) campaign_execute_event(world, event);
+        if (fire) campaign_execute_event(world, event);
     }
 }
 
