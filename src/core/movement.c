@@ -104,15 +104,21 @@ GameObject *movement_unit_on_tile(World *world, int side, int x, int y)
     return NULL;
 }
 
-/* 0x4863c0: a blocker counts as moving when a step, a route or a flight is in progress. */
-static bool blocker_is_moving(World *world, int occupant, int x, int y)
+/* 0x4863c0: the unit is about to leave its cell: a step is under way
+   (+0x4f), a route is stored (+0x74) or it travels (state 7). */
+static bool unit_is_on_its_way(const Unit *unit)
 {
-    const GameObject *blocker = movement_unit_on_tile(world, occupant, x, y);
-    if (blocker == NULL) {
-        return false;
-    }
-    const Unit *unit = &blocker->as.unit;
     return unit->steps_left != 0 || unit->waypoint_count != 0 || unit->state == STATE_TRAVEL;
+}
+
+/* 0x4461b9 / 0x446233: the unit UnitAtPoint (0x4a1e70) finds at the
+   top-left pixel of the cell (on an infantry cell the soldier nearest to
+   that corner) must be on its way; no unit there refuses the cell. */
+static bool occupant_is_on_its_way(World *world, int x, int y)
+{
+    int found_side;
+    const GameObject *occupant = combat_unit_on_tile(world, x << 5, y << 5, false, &found_side);
+    return occupant != NULL && unit_is_on_its_way(&occupant->as.unit);
 }
 
 /* GetUnit (0x4a12a0): the record `index` of `side` when it holds a unit.
@@ -166,10 +172,10 @@ static bool building_covers_tile(const World *world, const Building *building, i
     return (solid >> (row * 4 + column)) & 1u;
 }
 
-/* The state rules of CanUnitUseSquare (0x445fb2..0x44609d, spec 10.4
-   rule 4). Each one only ever grants a cell; when it does not apply the
-   general rules decide, exactly as the original falls through to
-   0x4460a2 instead of refusing. */
+/* The state rules of CanUnitUseSquare (0x445fb2..0x44609d). Each one
+   only ever grants a cell; when it does not apply the general rules
+   decide, as the original falls through to 0x4460a2 instead of
+   refusing. */
 static bool state_grants_square(const World *world, const Unit *unit, int x, int y, uint32_t flags, int side)
 {
     int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
@@ -187,8 +193,8 @@ static bool state_grants_square(const World *world, const Unit *unit, int x, int
         return target != NULL && building_covers_tile(world, &target->as.building, x, y);
     }
     if (unit->state == STATE_ATTACK_UNIT) {
-        /* 0x44603b: a cell farther than one tile that holds the target
-           unit; spec 10.4 has this rule as a refusal, which it is not */
+        /* 0x446036: a cell farther than one tile that holds the target
+           unit */
         if (abs(x - unit->tile_x) <= 1 && abs(y - unit->tile_y) <= 1) return false;
         if (!(flags & UNIT_OCCUPANCY_MASK)) return false;
         const GameObject *target = live_unit(world, unit->target_side, unit->target_index);
@@ -207,9 +213,11 @@ static bool strict_square(uint32_t flags, bool infantry, bool crusher, bool own,
     return crusher && hostile;
 }
 
-/* Route mode 1 (0x446147): as mode 0, but a friendly occupant that is on
-   the move does not block the plan. Bit 3 is not tested for infantry
-   joining own infantry (0x446176). */
+/* Route mode 1 (0x44613e): as mode 0, but a friendly occupant that is on
+   its way does not block the plan. Bit 3 is not tested for infantry
+   joining own infantry (0x446176); a hostile occupant takes the crusher
+   test of mode 2 (0x4462ea). The second `occupied == 0` test of the
+   original (0x44622b) can never be taken and has no counterpart. */
 static bool planning_square(World *world, int x, int y, uint32_t flags, bool infantry, bool crusher, int side)
 {
     int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
@@ -219,7 +227,7 @@ static bool planning_square(World *world, int x, int y, uint32_t flags, bool inf
     if (infantry && (flags & INFANTRY_SLOT_MASK) && occupant == side && free_infantry_slot_mask(flags) != 0) {
         return true;
     }
-    if (!hostile) return blocker_is_moving(world, occupant, x, y);
+    if (!hostile) return occupant_is_on_its_way(world, x, y);
     if (infantry) return false;
     return !(flags & CELL_VEHICLE_OR_BUILDING) && (flags & INFANTRY_SLOT_MASK) && crusher;
 }
@@ -259,12 +267,9 @@ bool can_unit_use_square(World *world, int x, int y, const GameObject *object, i
     }
     if (!infantry && !(flags & UNIT_OCCUPANCY_MASK) && (flags & CELL_BUILDING) && (flags & CELL_BUILDING_DRIVE_ON)
         && occupant == side) {
-        /* a vehicle may drive onto the drive-on cells of its own buildings
-           (repair pad ring, factory exits). The original skips this rule
-           for infantry (0x445f81 `test dl, dl; jne`, dl = template +0x11);
-           spec 10.4 rule 3 has it the wrong way round. Without it a
-           vehicle leaving the light factory never reached the exit
-           waypoint (2, 1) and blocked the factory for good. */
+        /* 0x445f79: a vehicle may drive onto the free bit-28 cells of
+           its own buildings (repair pad ring, factory exits); infantry
+           never takes this rule */
         return true;
     }
     if (state_grants_square(world, unit, x, y, flags, side)) {

@@ -256,6 +256,41 @@ static void test_planning_joins_own_infantry(void)
     free(data);
 }
 
+/* Route mode 1 on a cell held by a friendly side (0x4461b9 / 0x446233):
+   the unit that decides is the one UnitAtPoint (0x4a1e70) finds at the
+   cell's top-left pixel, on an infantry cell the soldier nearest to that
+   corner, and it must be on its way (0x4863c0). */
+static void test_planning_asks_the_nearest_soldier(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data);
+    world->diplomacy[0][1] = 0;
+    world->diplomacy[1][0] = 0;
+    GameObject *trike = spawn(world, 0, TRIKE, 1, 1);
+    GameObject *a = spawn(world, 1, INFANTRY, 5, 5);
+    GameObject *b = spawn(world, 1, INFANTRY, 5, 5);
+    Side *owner = &world->sides[1];
+    GameObject *first = side_object(owner, side_first(owner, OBJECT_UNIT));
+    GameObject *second = first == a ? b : a;
+    /* the first soldier in the list stands still far from the corner,
+       the second one is on its way close to it */
+    first->as.unit.x = (5 * 32 + 23) << 16;
+    first->as.unit.y = (5 * 32 + 26) << 16;
+    second->as.unit.x = (5 * 32 + 7) << 16;
+    second->as.unit.y = (5 * 32 + 14) << 16;
+    second->as.unit.steps_left = 3;
+    EXPECT(can_unit_use_square(world, 5, 5, trike, 0, ROUTE_PLANNING));
+    /* swapped, the nearest one stands still and the cell is refused */
+    second->as.unit.steps_left = 0;
+    first->as.unit.steps_left = 3;
+    EXPECT(!can_unit_use_square(world, 5, 5, trike, 0, ROUTE_PLANNING));
+    /* a vehicle bit with no vehicle that UnitAtPoint accepts: refused */
+    map_cell(&world->map, 9, 9)->flags |= CELL_VEHICLE_OR_BUILDING | 1u;
+    EXPECT(!can_unit_use_square(world, 9, 9, trike, 0, ROUTE_PLANNING));
+    free(world);
+    free(data);
+}
+
 /* A unit in route mode 3 whose next waypoint holds a hostile unit turns
    on it: state 10 with the destination parked (0x47bd0a); a friendly
    blocker is asked to step aside instead (0x47fdc0). */
@@ -402,6 +437,7 @@ int main(void)
     test_attack_unit_far_cell();
     test_enter_and_attack_building();
     test_planning_joins_own_infantry();
+    test_planning_asks_the_nearest_soldier();
     test_attack_tile_on_route();
     test_scatter();
     test_building_removal();
