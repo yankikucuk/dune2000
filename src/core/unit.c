@@ -80,12 +80,6 @@ static void maybe_request_lift(World *world, Side *side, GameObject *object);
 static GameObject *object_by_index(World *world, int side, uint16_t index);
 static bool death_hand_flight(World *world, Side *side, GameObject *object);
 
-static bool is_air_kind(int kind)
-{
-    return kind == KIND_CARRYALL || kind == KIND_FRIGATE || kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND
-        || kind == KIND_BIRD;
-}
-
 /* ---- SetUnitState ---- */
 
 /* Operation permission tables of 0x486310..0x4863a0: 0 = refused, 1 = accepted. */
@@ -364,16 +358,22 @@ uint16_t unit_nearest_refinery(World *world, Side *side, int x, int y)
     return nearest_building_of_kind(world, side, x, y, REFINERY_KIND, &dock_x, &dock_y);
 }
 
-/* 0x43d2fc .. 0x43d374: every unit except the carryall, frigate,
-   ornithopter, Death Hand and sandworm (kinds 2, 8, 9, 10, 5; a bird is
-   tested too) is refused on a building cell (bit 4) whose occupant side
-   (bits 0..2) is another side's. */
+/* The template classes ModelAddUnit leaves off the cell flags (0x43d2fc,
+   0x43d7b3): carryall, frigate, ornithopter, Death Hand and sandworm
+   (kinds 2, 8, 9, 10, 5). A bird (15) is not among them although it flies:
+   it is tested against buildings and marks its first cell like a vehicle. */
+static bool spawn_marks_cell(int kind)
+{
+    return kind != KIND_CARRYALL && kind != KIND_FRIGATE && kind != KIND_ORNITHOPTER && kind != KIND_DEATH_HAND
+        && kind != KIND_SANDWORM;
+}
+
+/* 0x43d2fc .. 0x43d374: every unit that marks its cell is refused on a
+   building cell (bit 4) whose occupant side (bits 0..2) is another
+   side's. */
 static bool spawn_refused_on_building(const World *world, int kind, int side_index, int x, int y)
 {
-    if (kind == KIND_CARRYALL || kind == KIND_FRIGATE || kind == KIND_ORNITHOPTER || kind == KIND_DEATH_HAND
-        || kind == KIND_SANDWORM) {
-        return false;
-    }
+    if (!spawn_marks_cell(kind)) return false;
     if (!map_contains(&world->map, x, y)) return false;
     uint32_t flags = map_cell((Map *)&world->map, x, y)->flags;
     return (flags & CELL_BUILDING) && (int)(flags & CELL_OCCUPANT_SIDE_MASK) != side_index;
@@ -429,7 +429,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
     }
     const UnitTemplate *template = &templates->units[template_index];
     int kind = template->special_kind;
-    bool ground = !is_air_kind(kind) && kind != KIND_SANDWORM;
+    bool ground = spawn_marks_cell(kind);
     if (ground && !map_contains(&world->map, x, y)) {
         return NO_OBJECT;    /* "Unit added at %d %d, outside map area" */
     }
@@ -487,7 +487,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
         unit->altitude = AIR_ALTITUDE;
         unit->facing = 0;
         unit->cargo = 8;
-        unit->state = UNIT_STATE_TRAVEL;
+        unit_set_state(world, side_object(side, index), UNIT_STATE_TRAVEL);    /* 0x43d5a5 */
         unit->destination_x = (uint8_t)(world->map.width / 2);
         unit->destination_y = (uint8_t)(world->map.height / 2);
         break;
@@ -1159,9 +1159,10 @@ static bool state_dying(World *world, Side *side, GameObject *object)
         unit->death_delay--;
         /* 0x48231d: a dying aircraft flies on; the Death Hand keeps its
            smoke trail going south through DeathHandFlight (0x47cff0) */
+        if (!(unit->flags & UNIT_AIR)) return true;
         if (unit->flags & UNIT_DEATH_HAND_FLIGHT) {
             death_hand_flight(world, side, object);
-        } else if (unit->flags & UNIT_AIR) {
+        } else {
             unit_fly_to_target(world, side, object, false);
         }
         return true;
@@ -1286,8 +1287,8 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
                 /* the bomb is used up even when the primary weapon is
                    missing and no bullet is made (0x47d637) */
                 if (distance < 16 && (world->ticks & 7) == 0 && unit->cargo > 0) {
-                    bullet_spawn(world, side->index, template->primary_weapon, 0, object->index, unit->x >> 16, unit->y >> 16,
-                                 unit->x >> 16, unit->y >> 16, NO_OBJECT, NO_SIDE);
+                    bullet_spawn(world, side->index, template->primary_weapon, 0, object->index, px, py, px, py, NO_OBJECT,
+                                 NO_SIDE);
                     unit->cargo--;
                 }
                 done = true;
@@ -1315,8 +1316,9 @@ bool unit_fly_to_target(World *world, Side *side, GameObject *object, bool cruis
     int radius = (speed >> 11) & 511;
     unit->x += world->trig.sine[unit->facing & 31][radius];
     unit->y -= world->trig.cosine[unit->facing & 31][radius];
-    if (map_contains(&world->map, unit->tile_x, unit->tile_y)) {
-        map_cell(&world->map, unit->tile_x, unit->tile_y)->flags &= ~(uint32_t)CELL_AIRCRAFT;
+    /* 0x47d75a: ClearCellBit23 (0x487590) at the old blockTo */
+    if (map_contains(&world->map, unit->next_tile_x, unit->next_tile_y)) {
+        map_cell(&world->map, unit->next_tile_x, unit->next_tile_y)->flags &= ~(uint32_t)CELL_AIRCRAFT;
     }
     unit->tile_x = unit->next_tile_x = (uint8_t)tile_toward_zero(pixel_toward_zero(unit->x));
     unit->tile_y = unit->next_tile_y = (uint8_t)tile_toward_zero(pixel_toward_zero(unit->y));
@@ -2073,10 +2075,12 @@ static void state_thumper(World *world, Side *side, GameObject *object)
    target column, then a burst of 40 bullets of the primary weapon. */
 static bool death_hand_flight(World *world, Side *side, GameObject *object)
 {
-    /* FlyDeathHand (0x47cff0): hidden for the launch delay, then a smoke
-       trail along a straight flight at a fixed height: north off the map,
-       turned south above the target column once more than two tiles past
-       the top edge, and the burst over the target tile's top-left corner */
+    /* FlyDeathHandMissile (0x47cff0): hidden for the launch delay (flag
+       0x200000, +0x29 ticks), then a smoke trail along a straight flight
+       at a fixed height: north off the map, turned south above the target
+       column once more than two tiles past the top edge, and the burst
+       once its y reaches the target row's top edge. Pixels are the 16.16
+       positions divided toward zero (cdq; and 0xffff; add; sar 0x10). */
     Unit *unit = &object->as.unit;
     const Templates *templates = &world->data->templates;
     const UnitTemplate *template = template_of(world, unit);
@@ -2086,40 +2090,47 @@ static bool death_hand_flight(World *world, Side *side, GameObject *object)
         return true;
     }
     int smoke = templates->special_ids[SPECIAL_ID_DEATH_HAND_TRAIL];
-    if (smoke != 0xff) explosion_spawn(world, side->index, smoke, unit->x, unit->y, unit->altitude, 0, 0, 0, 0);
+    if (smoke != 0xff) {
+        explosion_spawn(world, side->index, smoke, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536),
+                        unit->altitude, 0, 0, 0, 0);
+    }
     int radius = (unit->step >> 11) & (TRIG_RADIUS_COUNT - 1);
     int32_t step_x = world->trig.sine[unit->facing & 31][radius];
     int32_t step_y = world->trig.cosine[unit->facing & 31][radius];
     unit->x += step_x;
     unit->y -= step_y;
     if (unit->facing == 0) {
-        if ((unit->y >> 16) / TILE_PIXELS >= -2) return true;
+        if ((unit->y / 32) / 65536 >= -2) return true;
         unit->facing = 16;
-        unit->x = (int32_t)unit->destination_x << 21;
+        unit->x = (int32_t)((uint32_t)unit->destination_x << 21);
         return true;
     }
-    if (unit->y < ((int32_t)unit->destination_y << 21)) return true;
+    if (unit->y < (int32_t)((uint32_t)unit->destination_y << 21)) return true;
     if (unit->flags & UNIT_TURRET_LOCKED) return true;
     unit->flags |= UNIT_TURRET_LOCKED;    /* bit 15: the burst happened */
-    int burst[2] = {(int8_t)template->death_explosion, templates->special_ids[SPECIAL_ID_DEATH_HAND_BURST]};
-    for (int i = 0; i < 2; i++) {
-        if (burst[i] < 0 || burst[i] == 0xff) continue;
-        explosion_spawn(world, side->index, burst[i], unit->x, unit->y, unit->altitude, EXPLOSION_MOVES, 0, step_x, -step_y);
+    /* 0x47d0fe: the template's death explosion (the allocator refuses
+       0x40 and up), then EX_DEATHHAND unless its byte is 0xff, both moving
+       with the last step */
+    explosion_spawn(world, side->index, template->death_explosion, pixel_to_fixed(unit->x / 65536),
+                    pixel_to_fixed(unit->y / 65536), unit->altitude, EXPLOSION_MOVES, 0, step_x, -step_y);
+    int burst = templates->special_ids[SPECIAL_ID_DEATH_HAND_BURST];
+    if (burst != 0xff) {
+        explosion_spawn(world, side->index, burst, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536),
+                        unit->altitude, EXPLOSION_MOVES, 0, step_x, -step_y);
     }
-    if (template->primary_weapon != 0xff) {
-        /* 40 bombs, each along one of 32 directions with a 0..7 tick delay
-           and a random first fall speed below one pixel a tick */
-        int x = unit->x >> 16, y = unit->y >> 16;
-        for (int i = 0; i < 40; i++) {
-            int facing = (int)(rng_next(&world->rng) & 31);
-            int delay = (int)(rng_next(&world->rng) & 7);
-            int spread = (int)(rng_next(&world->rng) & 0xff);
-            uint16_t bomb = bullet_spawn(world, side->index, template->primary_weapon, delay, object->index, x, y,
-                                         x + world->trig.sine[facing][spread], y + world->trig.cosine[facing][spread],
-                                         NO_OBJECT, NO_SIDE);
-            if (bomb != NO_OBJECT) {
-                side_object(side, bomb)->as.bullet.vertical_velocity = (int32_t)(rng_next(&world->rng) & 0xffff);
-            }
+    /* 0x47d1c1: 40 bombs, each along one of 32 directions with a 0..7 tick
+       delay and a random first fall speed; the three draws are made even
+       when the primary weapon is missing and ModelAddBullet refuses */
+    int x = unit->x / 65536, y = unit->y / 65536;
+    for (int i = 0; i < 40; i++) {
+        int facing = (int)(rng_next(&world->rng) & 31);
+        int delay = (int)(rng_next(&world->rng) & 7);
+        int spread = (int)(rng_next(&world->rng) & 0xff);
+        uint16_t bomb = bullet_spawn(world, side->index, template->primary_weapon, delay, object->index, x, y,
+                                     x + world->trig.sine[facing][spread], y + world->trig.cosine[facing][spread],
+                                     NO_OBJECT, NO_SIDE);
+        if (bomb != NO_OBJECT) {
+            side_object(side, bomb)->as.bullet.vertical_velocity = (int32_t)(rng_next(&world->rng) & 0xffff);
         }
     }
     return false;

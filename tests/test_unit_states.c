@@ -16,13 +16,15 @@
 #define INFANTRY 1
 #define HARVESTER 2
 #define CARRYALL 3
+#define DEATH_HAND 4
+#define BIRD 5
 #define REFINERY_TEMPLATE 0
 
 static GameData *make_data(void)
 {
     GameData *data = calloc(1, sizeof *data);
     Templates *t = &data->templates;
-    t->unit_count = 4;
+    t->unit_count = 6;
     t->units[TRIKE].hit_points = 100;
     t->units[TRIKE].speed = 4 << 16;
     t->units[TRIKE].primary_weapon = 0xff;
@@ -35,7 +37,12 @@ static GameData *make_data(void)
     t->units[HARVESTER].special_kind = KIND_HARVESTER;
     t->units[CARRYALL] = t->units[TRIKE];
     t->units[CARRYALL].special_kind = KIND_CARRYALL;
-    for (int i = 0; i < 4; i++) {
+    t->units[DEATH_HAND] = t->units[TRIKE];
+    t->units[DEATH_HAND].special_kind = KIND_DEATH_HAND;
+    t->units[DEATH_HAND].death_explosion = 0xff;
+    t->units[BIRD] = t->units[TRIKE];
+    t->units[BIRD].special_kind = KIND_BIRD;
+    for (int i = 0; i < 6; i++) {
         for (int f = 0; f < 32; f++) t->units[i].facing_frame[f] = (uint8_t)f;
     }
     t->building_count = 1;
@@ -229,8 +236,48 @@ static void test_carryall_drop_state_from_target_side(void)
     free(data);
 }
 
+/* ModelAddUnit 0x43d5a5 puts the Death Hand in state 7 through
+   SetUnitState (bit 31 set); FlyDeathHandMissile 0x47d1c1 draws its 40
+   bombs' three random numbers even without a primary weapon. */
+static void test_death_hand_spawn_and_burst(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    GameObject *object = spawn(world, 0, DEATH_HAND, 3, 3);
+    Unit *unit = &object->as.unit;
+    EXPECT(unit->state == UNIT_STATE_TRAVEL && (unit->flags & UNIT_FRESH_STATE) && unit->cargo == 8);
+    unit->flags &= ~(uint32_t)UNIT_NOT_DRAWN;
+    unit->facing = 16;
+    unit->destination_y = 4;
+    unit->y = (5 * 32) << 16;
+    uint32_t seed = 12345;
+    world->rng.seed = seed;
+    unit_update(world, &world->sides[0], object);
+    Rng expected = {seed};
+    for (int i = 0; i < 120; i++) rng_next(&expected);
+    EXPECT(unit->state == UNIT_STATE_DYING && world->rng.seed == expected.seed);
+    free(world);
+    free(data);
+}
+
+/* ModelAddUnit 0x43d7b3: a bird (class 15) marks its first cell like a
+   vehicle; only classes 2, 8, 9, 10 and 5 leave the cell alone. */
+static void test_bird_marks_its_cell(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    GameObject *object = spawn(world, 2, BIRD, 4, 5);
+    EXPECT(object->as.unit.flags & UNIT_AIR);
+    uint32_t flags = map_cell(&world->map, 4, 5)->flags;
+    EXPECT((flags & CELL_VEHICLE_OR_BUILDING) && (flags & 7) == 2);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_death_hand_spawn_and_burst();
+    test_bird_marks_its_cell();
     test_wait_state_counts_down();
     test_infantry_fidget();
     test_cloak_needs_permission();

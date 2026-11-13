@@ -283,12 +283,14 @@ static void death_hand_target(World *world, const Order *order, int *x, int *y)
     if (*y > world->map.height - 1) *y = world->map.height - 1;
 }
 
-/* Death Hand launch: order handler 0x44049a (kind 10) and 0x486ae0. The
-   missile leaves only from the primary palace of kind 17 (slot 0x260aa,
-   0x486afc), at its tile (x >> 21, y >> 21) with the template's pixel
-   offset (+0x62, +0x63); without that palace, or when the unit cannot be
-   added, nothing happens: no launch animation and no announcement
-   (0x486b0b, 0x486bb7). */
+/* Death Hand launch: order handler 0x44049a (kind 10) and LaunchDeathHand
+   0x486ae0. The missile leaves only from the primary palace of kind 17
+   (slot 0x260aa, 0x486afc), at its cell ((x / 0x10000) / 32, likewise y,
+   divided toward zero) with the template's pixel offset (+0x62, +0x63);
+   without that palace, or when the unit cannot be added, nothing happens:
+   no launch animation and no announcement (0x486b0b, 0x486bb7). The new
+   missile is put in state 7 through SetUnitState (0x486bf9), which resets
+   its route fields although ModelAddUnit already gave it state 7. */
 static void launch_death_hand(World *world, Side *side, const Order *order)
 {
     int x, y;
@@ -297,20 +299,17 @@ static void launch_death_hand(World *world, Side *side, const Order *order)
     if (palace == NO_OBJECT) return;
     Building *building = &side_object(side, palace)->as.building;
     const BuildingTemplate *palace_template = &world->data->templates.buildings[building->template_index];
-    int sx = building->x >> 21, sy = building->y >> 21;
-    if (sx >= world->map.width) sx = world->map.width - 1;
-    if (sy >= world->map.height) sy = world->map.height - 1;
+    int sx = (building->x / 65536) / 32, sy = (building->y / 65536) / 32;
     int template_index = special_template(world, SPECIAL_ID_DEATH_HAND);
     uint16_t missile = unit_spawn(world, order->side, template_index, sx, sy, sx, sy, palace_template->exit2_x,
                                   palace_template->exit2_y);
     if (missile == NO_OBJECT) return;
     Unit *unit = &side_object(side, missile)->as.unit;
+    unit->flags |= UNIT_NOT_DRAWN;    /* hidden for 20 ticks (0x486be4) */
     unit->destination_x = (uint8_t)x;
     unit->destination_y = (uint8_t)y;
-    unit->flags &= ~(uint32_t)UNIT_TURRET_LOCKED;
-    unit->flags |= UNIT_NOT_DRAWN;    /* hidden for 20 ticks (0x486be4) */
     unit->cargo = 20;
-    unit->state = UNIT_STATE_TRAVEL;
+    unit_set_state(world, side_object(side, missile), UNIT_STATE_TRAVEL);
     building->flags |= BUILDING_ONE_SHOT_ACTIVITY;    /* the palace's launch animation (0x486c08) */
     world_announce_everyone(world, MESSAGE_DEATH_LAUNCHED);
 }
