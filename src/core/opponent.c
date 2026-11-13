@@ -1325,22 +1325,32 @@ static void most_appropriate_target(World *world, const Opponent *opponent, uint
 
 /* ---- DoStopStartStuff (0x406150, spec 9.4) ---- */
 
+/* The range dword an unarmed unit reads (0x40620a): the primary weapon
+   byte 0xff is sign-extended, so the bullet table 0x77abc0 is read at
+   index -1, whose range dword is 0x77aba4, the fourth MiscIcon image
+   pointer - a heap address. Its value in the differential test rig's runs
+   of the original under Wine (round 3, every campaign and skirmish run:
+   chunk "unarmed_range" of the dumps) is 0x027876e2; the owner's decision
+   20 (2026-11-13) fixes the port's range to that value, so the 32-bit
+   arithmetic below gives the same reach (0x13c3b7) and the same wrapped
+   square (0xa2ca4cd1) and an unarmed unit keeps its chase as there. */
+#define UNARMED_RANGE_DWORD 0x027876e2u
+
 /* The squared range of a unit's longer weapon in tiles, (bullet range >>
-   5)^2 of the primary or a longer secondary (0x406204..0x406249). */
+   5)^2 of the primary or a longer secondary (0x406204..0x406249), squared
+   in 32 bits (0x406249). */
 static uint32_t weapon_reach(const World *world, const Unit *unit, uint32_t *reach)
 {
     const Templates *templates = &world->data->templates;
     const UnitTemplate *template = unit_template(world, unit);
-    /* an unarmed unit reads before the table in the original (index -1:
-       the MiscIcon image pointer 0x77aba4, a heap address); range 0 here
-       (docs/KNOWN-DIFFERENCES.md, awaiting decision) */
-    uint32_t range = template->primary_weapon != 0xff ? (uint32_t)templates->bullets[template->primary_weapon].range >> 5 : 0;
+    uint32_t range = template->primary_weapon != 0xff ? (uint32_t)templates->bullets[template->primary_weapon].range >> 5
+                                                       : UNARMED_RANGE_DWORD >> 5;
     if (template->secondary_weapon != 0xff) {
         uint32_t secondary = (uint32_t)templates->bullets[template->secondary_weapon].range >> 5;
         if (secondary > range) range = secondary;
     }
     *reach = range;
-    return range * range;
+    return range * range;   /* imul: the low 32 bits */
 }
 
 /* Step 1: a unit with an opponent attack order on a unit target that is

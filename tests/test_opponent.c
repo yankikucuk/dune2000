@@ -1102,6 +1102,41 @@ static void test_best_unit_with_nan_priority(void)
     free(data);
 }
 
+/* DoStopStartStuff (0x406150) drops an opponent attack order on a unit
+   target out of weapon range (0x40624c). An unarmed unit reads its range
+   from bullet index -1 (0x40620a), the heap pointer 0x027876e2 of the
+   rig's Wine runs (decision 20): reach 0x13c3b7, its square wrapped to
+   0xa2ca4cd1 in 32 bits, so the far target is kept; an armed unit of
+   range 4 drops it. */
+static void test_unarmed_unit_keeps_its_chase(void)
+{
+    for (int unarmed = 0; unarmed < 2; unarmed++) {
+        GameData *data = make_data();
+        if (unarmed) data->templates.units[TANK].primary_weapon = 0xff;
+        World *world = make_world(data, 5000);
+        Opponent *opponent = &world->opponents[1];
+        building_spawn(world, 1, YARD, 30, 30, true, false, true);
+        uint16_t own = unit_spawn(world, 1, TANK, 35, 35, 35, 35, 0, 0);
+        uint16_t enemy = unit_spawn(world, 0, INFANTRY, 2, 2, 2, 2, 0, 0);
+        world_activate_opponent(world, 1);
+        OpponentGroup *group = &opponent->groups[6];
+        group->active = true;
+        group->purpose = PURPOSE_TEMP_GUARD;     /* MonitorGroups' default: DoStopStartStuff */
+        group->strength = group->initial_strength = 204;
+        Unit *unit = &side_object(&world->sides[1], own)->as.unit;
+        unit->group = 6;
+        unit->flags |= UNIT_OPPONENT_ATTACK_ORDER;
+        unit->target_side = 0;
+        unit->target_index = enemy;
+        unit->ticks_stationary = 0;              /* moving: the idle step 4 leaves the order */
+        world->ticks = 6 + 64;                   /* MonitorGroups visits group 6 */
+        opponent_tick(world, opponent);
+        EXPECT(((unit->flags & UNIT_OPPONENT_ATTACK_ORDER) != 0) == (unarmed != 0));
+        free(world);
+        free(data);
+    }
+}
+
 /* DoFremen (0x409560) selects the raid with SelectedGroup(g, 1): Fremen
    still carrying the opponent attack bit get the attack order too. */
 static void test_fremen_raid_takes_busy_units(void)
@@ -1261,6 +1296,7 @@ int main(void)
     test_enter_output_directory();
     test_defaults_and_activation();
     test_free_percentage_release();
+    test_unarmed_unit_keeps_its_chase();
     test_base_building_and_production();
     test_attack_group();
     test_special_weapons_and_protection();

@@ -957,19 +957,25 @@ are fixed.
 
 - **awaiting decision — out-of-range reads of the original (not
   reproduced).** The opponent code indexes the diplomacy table with a side
-  byte of 0xff (an attacker of none, `0x4062bf`, `0x406d21`), reads the
-  bullet table at index −1 for an unarmed unit with an attack order
-  (`0x40620a`), divides a random number by a zero or negative defend-area
-  width (`0x404713`) and reads cells off the map for a reversed area. The
-  port treats such a diplomacy byte as 0, the range as 0, and moves nobody.
-  The rig (round 2, scenario `sk-base`, tick 5411) shows what the bullet
-  table read gives in play: index −1's range dword is `0x77aba4`, the
-  fourth MiscIcon image pointer (`g_77ab98[4]`, a heap address), so an
-  unarmed unit's chase is measured against `pointer >> 5` squared in 32
-  bits; the original's Harkonnen engineer kept its chase where the port's
-  range 0 drops it, and the two games part there (one extra
-  CommenceOperation and one extra random draw). Not reproducible without
-  the heap address.
+  byte of 0xff (an attacker of none, `0x4062bf`, `0x406d21`), divides a
+  random number by a zero or negative defend-area width (`0x404713`) and
+  reads cells off the map for a reversed area. The port treats such a
+  diplomacy byte as 0 and moves nobody.
+- **decided 2026-11-13 by Yankı: reproduced with the rig's value — an
+  unarmed unit's chase range (original defect).** DoStopStartStuff
+  (`0x40620a`) sign-extends the primary weapon byte 0xff and reads the
+  bullet table `0x77abc0` at index −1: the range dword is `0x77aba4`, the
+  fourth MiscIcon image pointer, a heap address. The rig records it in
+  every original dump since round 3 (chunk `unarmed_range`): `0x027876e2`
+  in every campaign and skirmish run under the rig's Wine Staging prefix
+  (the Wine run's heap address; another Wine version, another system or
+  the 1998 Windows heap may give another value). The port takes that value
+  as the range dword (`UNARMED_RANGE_DWORD`, `src/core/opponent.c`), with
+  the original's 32-bit arithmetic: reach `0x13c3b7`, its square wrapped to
+  `0xa2ca4cd1`, so an unarmed unit (an engineer, a saboteur)
+  with an opponent attack order keeps its chase at any map distance.
+  `sk-base` (round 2's tick 5411, the computer's engineer) is identical
+  over its 9000 ticks.
 - **kept as original (original defect) — the unsigned random spread.**
   DoAttackBuildings (`0x403462`), CreateSplinterGroup (`0x40358a`) and
   GetBestBuilding (`0x40271f`) load the offset `k = R − rand % 2R` as a
