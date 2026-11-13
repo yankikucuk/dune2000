@@ -205,6 +205,34 @@ static void test_defaults_and_activation(void)
     free(data);
 }
 
+/* ActivateAI 0x402091: FreePercentage 100 splits the whole guard group off
+   to "group 0xff" (no group): one random draw for the spread (here 0, so
+   the target is the whole strength) and the units leave every group; the
+   write of group 0xff's record past the table is not reproduced. */
+static void test_free_percentage_release(void)
+{
+    uint32_t seeds[2];
+    for (int run = 0; run < 2; run++) {
+        GameData *data = make_data();
+        World *world = make_world_of(data, 5000, GAME_CAMPAIGN);
+        Opponent *opponent = &world->opponents[1];
+        opponent->params[0xf0d] = run == 0 ? 0 : 100;
+        building_spawn(world, 1, YARD, 20, 20, true, false, true);
+        uint16_t tank = unit_spawn(world, 1, TANK, 18, 24, 18, 24, 0, 0);
+        world_activate_opponent(world, 1);
+        uint8_t group = side_object(&world->sides[1], tank)->as.unit.group;
+        EXPECT(run == 0 ? group == opponent->guard_group : group == NO_GROUP);
+        /* CreateSplinterGroup writes only the destination's record */
+        EXPECT(opponent->groups[opponent->guard_group].strength == 200 + 4);
+        seeds[run] = world->rng.seed;
+        free(world);
+        free(data);
+    }
+    Rng one_more = {seeds[0]};
+    rng_next(&one_more);
+    EXPECT(one_more.seed == seeds[1]);    /* exactly the spread's draw (0x403564) */
+}
+
 static void test_base_building_and_production(void)
 {
     GameData *data = make_data();
@@ -1216,6 +1244,7 @@ int main(void)
 {
     test_enter_output_directory();
     test_defaults_and_activation();
+    test_free_percentage_release();
     test_base_building_and_production();
     test_attack_group();
     test_special_weapons_and_protection();

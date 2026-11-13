@@ -1030,13 +1030,18 @@ are fixed.
   the value unchanged (a factor of 100 % in the unit choice; no position
   found), and skips the routines with a zero period. No shipped mission
   has a zero value.
-- **awaiting decision — FreePercentage (original defect, not
-  reproduced).** ActivateAI (`0x4020cf`) splits that percentage of the
-  guard group's strength into "group 255", writing the group fields past
-  the 32-entry table and leaving the moved units ungrouped. A4V1 side 4 and
-  H4V1 sides 3 and 4 use 100 %. The port moves nothing and draws no
-  random number; reproducing only the release of the units (without the
-  stray write) is a possible decision.
+- **awaiting decision — FreePercentage's write past the group table
+  (original defect, the write not reproduced).** ActivateAI (`0x4020cf`)
+  splits that percentage of the guard group's strength into "group 255"
+  with CreateSplinterGroup: the spread's random draw and the release of
+  the units (group 0xff, no group) are reproduced
+  (`release_free_percentage`, `src/core/opponent.c`); the units are
+  weighed with group 255's purpose byte, which is the next side's record
+  +0xe64 (taken from there, 0 for side 7); the closing write of group
+  255's strength, start strength, age, in-use and stage lands in the next
+  side's opponent record (+0xe54..+0xe6e) and is not reproduced. A4V1
+  side 4 and H4V1 sides 3 and 4 use 100 %; the rig (round 2) shows those
+  bytes of opponent record 5 as the only difference in A4V1.
 - **awaiting decision — 150 starting buildings (original behaviour, not
   reproduced).** GetInitialBuildingPositions ends the program with the
   fatal error "Too many initial buildings for %s" when its count reaches

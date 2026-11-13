@@ -890,6 +890,37 @@ static bool splinter_into(World *world, Opponent *opponent, int source, int dest
     return record->strength != 0;
 }
 
+/* ActivateAI 0x402091: FreePercentage (+0xf0d) of the guard
+   group's strength is split off with CreateSplinterGroup(guard, 0xff, n)
+   (0x4020cf): the random spread is drawn and the units move to "group
+   0xff", no group, as the original does. The split weighs the units with
+   the purpose byte of group 0xff, which lies past the 32 groups, in the
+   next side's opponent record (+0xe64 there; past the eight records for
+   side 7, where the port takes 0), and then writes that group's fields
+   there; that write outside the group table is not reproduced
+   (docs/KNOWN-DIFFERENCES.md, awaiting decision). */
+static void release_free_percentage(World *world, Opponent *opponent, int guard)
+{
+    /* 0x4020a6: the byte zero-extended, a 32-bit product, signed / 100 */
+    int32_t product = (int32_t)((uint32_t)opponent->groups[guard].strength * opponent_param_u8(opponent, P_FREE_PERCENTAGE));
+    int32_t wanted = product / 100;
+    if (wanted == 0) return;
+    uint32_t target = (uint32_t)spread_around(world, wanted, opponent_param_u8(opponent, P_GROUP_SIZE_RANDOM));
+    int purpose = 0;
+    if (opponent->side + 1 < SIDE_COUNT) purpose = opponent_param_u8(&world->opponents[opponent->side + 1], 0xe64);
+    if (purpose >= OPPONENT_PURPOSES) purpose = 0;
+    Side *side = own_side(world, opponent);
+    uint32_t moved = 0;
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && moved < target; i = side_object(side, i)->next) {
+        Unit *unit = &side_object(side, i)->as.unit;
+        if (unit->group != guard || unit->state == UNIT_STATE_MOVE_TO_TILE) continue;
+        int kind = unit_template(world, unit)->special_kind;
+        if (kind == KIND_HARVESTER || kind == KIND_CARRYALL) continue;
+        unit->group = NO_GROUP;
+        moved += (uint32_t)unit_strength(world, opponent, unit, purpose);
+    }
+}
+
 static void commence_operation(World *world, Opponent *opponent, int group);
 
 /* SendGroupToPoint (0x404ea0): the group's units, attackers included, are
@@ -2240,9 +2271,7 @@ void opponent_activate(World *world, Opponent *opponent)
     opponent->params[P_GUARD_BUILDINGS] = 0;
     if (opponent_param_i32(opponent, P_GUARD_GROUP_SIZE) == 0) opponent->params[P_DEFEND_AREA_FLAG] = 0;
     add_base_area(world, opponent);
-    /* FreePercentage (+0xf0d) would now split the guard group into group
-       255, a write past the group table; not reproduced
-       (docs/KNOWN-DIFFERENCES.md, awaiting decision) */
+    release_free_percentage(world, opponent, guard);
     clear_marks(world, opponent);
 }
 
