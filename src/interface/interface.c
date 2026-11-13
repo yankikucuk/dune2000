@@ -1832,17 +1832,43 @@ static void radar_geometry(Pass *pass)
     pass->radar_off_y = (int32_t)(height - (uint32_t)pass->world->map.height) / 2;
 }
 
+void interface_draw_steps(Interface *interface, World *world)
+{
+    interface->draw_steps_done = true;
+    interface_advance_move_markers(interface, world);
+    /* GameLoop's scroll clamps before the sidebar draw (0x430f0f..0x430f5d,
+       unsigned): a column scrolled past its last full page comes back to
+       count - 4 rows (0 with fewer icons); this undoes the right click's
+       count - 1 (0x42e36c / 0x42e422) on the next frame */
+    const Side *mine = &world->sides[interface->local_side];
+    uint32_t rows = ICON_COLUMN_SIZE;
+    uint32_t unit_count = (uint32_t)mine->unit_icon_count, building_count = (uint32_t)mine->building_icon_count;
+    if (rows + (uint32_t)interface->unit_scroll > unit_count) {
+        interface->unit_scroll = unit_count > rows ? (int)(unit_count - rows) : 0;
+    }
+    if (rows + (uint32_t)interface->building_scroll > building_count) {
+        interface->building_scroll = building_count > rows ? (int)(building_count - rows) : 0;
+    }
+    /* the build page's draw keeps the rows it drew (0x43101b) */
+    if (interface->sidebar_page == PAGE_BUILD) {
+        interface->building_scroll_drawn = interface->building_scroll;
+        interface->unit_scroll_drawn = interface->unit_scroll;
+    }
+    /* the page drawn steps its own counter: the build page (BlitUIIcons,
+       0x40e700) and the upgrade page (0x40f0a8), 0..40 */
+    if (interface->sidebar_page == PAGE_BUILD) interface->build_blink = interface->build_blink >= 40 ? 0 : interface->build_blink + 1;
+    if (interface->sidebar_page == PAGE_UPGRADE) interface->upgrade_blink = interface->upgrade_blink >= 40 ? 0 : interface->upgrade_blink + 1;
+    update_radar_fade(interface, world);
+    update_tabs(interface, world);
+}
+
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui)
 {
     interface->frame++;
     interface->speech_count = 0;
-    /* the steps the original takes after drawing the previous frame: the
-       move markers advance (0x40fa00) */
-    interface_advance_move_markers(interface, world);
-    interface->building_scroll_drawn = interface->building_scroll;    /* 0x43101b */
-    interface->unit_scroll_drawn = interface->unit_scroll;
-    update_radar_fade(interface, world);
-    update_tabs(interface, world);
+    /* the steps the original's draw of this frame takes before the input */
+    if (!interface->draw_steps_done) interface_draw_steps(interface, world);
+    interface->draw_steps_done = false;
     /* the previous tick's message lines (AddMessage 0x40cf30 runs inside
        the tick), then the frame draw's drop of an expired line (0x40cf09):
        with five lines held a new line replaces the oldest before the
@@ -1861,7 +1887,8 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
        result is the placement test of the next release */
     const Side *mine = &world->sides[interface->local_side];
     interface->place_type = mine->building_build.type;
-    interface->placement_valid = false;
+    /* gPlacementFits_50efad is written only by the footprint draw of the
+       placement mode (0x4104fb); otherwise it keeps its last value */
     if (interface->cursor_mode == CURSOR_MODE_PLACE) {
         int x = input->mouse_x, y = input->mouse_y;
         int tile_x = (x + interface->view.scroll_x) / TILE_PIXELS, tile_y = (y - VIEW_TOP + interface->view.scroll_y) / TILE_PIXELS;
@@ -1869,8 +1896,4 @@ void interface_update(Interface *interface, World *world, const InputState *inpu
         interface->placement_valid = x < VIEW_WIDTH && y > VIEW_TOP && template_index >= 0
                                   && interface_placement_valid(world, interface->local_side, template_index, tile_x, tile_y);
     }
-    /* the page drawn steps its own counter: the build page (BlitUIIcons,
-       0x40e700) and the upgrade page (0x40f0a8), 0..40 */
-    if (interface->sidebar_page == PAGE_BUILD) interface->build_blink = interface->build_blink >= 40 ? 0 : interface->build_blink + 1;
-    if (interface->sidebar_page == PAGE_UPGRADE) interface->upgrade_blink = interface->upgrade_blink >= 40 ? 0 : interface->upgrade_blink + 1;
 }

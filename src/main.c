@@ -1119,6 +1119,12 @@ static int run_difftest_with_input(Session *session)
     }
     game_clock_init(&session->clock);
     session->clock.forced = true;
+    /* the globals the menus hold in a running mission (the hook enters
+       GameLoop with gGameState 2; the in-game pages read them) */
+    MenuSystem *menu = &session->menu;
+    menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
+    menu_set_int(menu, "gGameType", session->house ? GAME_TYPE_CAMPAIGN : GAME_TYPE_SKIRMISH);
+    menu_set_int(menu, "gSideId", world->local_side);
     InputState input;
     memset(&input, 0, sizeof input);
     unsigned now = 0;
@@ -1145,9 +1151,13 @@ static int run_difftest_with_input(Session *session)
             scripted_input_apply(&input, &scenario->inputs[next_input++]);
         }
         scripted_input_end_frame(&input);
-        if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, &sources, out)) {
-            result = 1;
-            break;
+        /* dump 0: the original writes it after the first frame's draw */
+        if (first_frame && scenario_dumps_at(scenario, 0)) {
+            interface_draw_steps(&session->interface, world);
+            if (!state_dump_write(world, &sources, out)) {
+                result = 1;
+                break;
+            }
         }
         first_frame = false;
         bool page_open = session->menu.page_count > 0 || session->menu.pending != NAV_NONE;

@@ -317,7 +317,8 @@ static void test_build_page_right_click(void)
     frame(&f, UNIT_COLUMN_X + 10, ICON_COLUMN_Y + ICON_PITCH + 10, RIGHT_DOWN);
     EXPECT(f.world->orders.count == orders);
     /* the scroll buttons page by four; six icons: down goes to the last
-       icon (n - 1, original defect), up comes back four */
+       icon (n - 1, original defect), and GameLoop's clamp before the next
+       frame's sidebar draw (0x430f38) brings it back to n - 4 */
     set_lists(f.world, 6);
     int x, y;
     button_middle(&f, UI_BUTTON_SCROLL_BUILDINGS_DOWN, &x, &y);
@@ -326,11 +327,10 @@ static void test_build_page_right_click(void)
     EXPECT(f.interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 2);
     frame(&f, x, y, RIGHT_UP);
     EXPECT(f.interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 1);
+    EXPECT(f.interface->building_scroll == 2 && f.interface->building_scroll_drawn == 2);
     frame(&f, x, y, LEFT_DOWN | LEFT_UP);    /* one more with the left button: the end */
-    EXPECT(f.interface->building_scroll == 5 && sample_played(f.interface, "S_ENDSCROLL"));
+    EXPECT(f.interface->building_scroll == 2 && sample_played(f.interface, "S_ENDSCROLL"));
     button_middle(&f, UI_BUTTON_SCROLL_BUILDINGS_UP, &x, &y);
-    frame(&f, x, y, RIGHT_DOWN | RIGHT_UP);
-    EXPECT(f.interface->building_scroll == 1);
     frame(&f, x, y, RIGHT_DOWN | RIGHT_UP);
     EXPECT(f.interface->building_scroll == 0);
     frame(&f, x, y, RIGHT_DOWN | RIGHT_UP);
@@ -488,6 +488,25 @@ static void test_build_blink(void)
     release_fixture(&f);
 }
 
+/* gPlacementFits_50efad is written only by the footprint draw of the
+   placement mode (0x4104fb): outside it the last result stays. The icon
+   columns' drawn rows follow the scroll only while the build page is
+   drawn (0x43101b). */
+static void test_draw_time_state(void)
+{
+    Fixture f = fixture();
+    f.interface->placement_valid = true;
+    f.interface->cursor_mode = CURSOR_MODE_NORMAL;
+    frame(&f, 300, 300, NONE);
+    EXPECT(f.interface->placement_valid);
+    f.interface->sidebar_page = PAGE_UPGRADE;
+    f.interface->building_scroll = 0;
+    f.interface->building_scroll_drawn = 3;
+    frame(&f, 300, 300, NONE);
+    EXPECT(f.interface->building_scroll_drawn == 3);
+    release_fixture(&f);
+}
+
 /* With DUNE2000_DATA: the shipped Repair picture has see-through bytes
    that the hit test skips, and the build page labels read "HOLD" and
    "READY". */
@@ -538,6 +557,7 @@ int main(void)
     test_radar();
     test_low_money();
     test_build_blink();
+    test_draw_time_state();
     puts("sidebar clicks: ok");
     return 0;
 }

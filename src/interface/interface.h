@@ -116,6 +116,7 @@ typedef struct Interface {
     int drag_x, drag_y;                     /* drag anchor in map pixels (0x50efc0 / 0x50efc4) */
     int cursor_id;                          /* gPointerMode_7941d0, kept from frame to frame */
     int frame;
+    bool draw_steps_done;                   /* interface_draw_steps ran for the coming pass already */
     bool map_toggle;                        /* 0x50efac: the radar area shows the score panel (MapToggle, outside the campaign) */
     int radar_fade_next;                    /* 0x50efec: next fade step of the house emblem while the radar is off (0..65) */
     int radar_fade_step;                    /* step drawn this frame, 0..64; -1 none (the emblem stays as it is) */
@@ -194,6 +195,15 @@ void interface_drain_announcements(Interface *interface, World *world);
     there becomes the side's only selected object. The view is left alone
     when the side owns nothing. */
 void interface_home_view(Interface *interface, World *world, bool select_mcv);
+
+/* The steps the original's frame draw takes before the input of the same
+   frame (the click puffs advance 0x40fa00, the icon columns' drawn rows
+   0x43101b, the build / upgrade page's blink counter 0x40e700 / 0x40f0a8,
+   the radar fade, then the tabs 0x431309). interface_update runs them
+   first unless they already ran for this pass (the differential test
+   harness runs them before its dump 0, which the original writes after
+   the first frame's draw). */
+void interface_draw_steps(Interface *interface, World *world);
 
 /* One frame of the interface: GameLoop's steps around the input (the
    tabs 0x431309, the radar fade, the drained announcements, Escape and
