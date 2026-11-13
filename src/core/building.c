@@ -27,7 +27,8 @@
 static const uint16_t CONCRETE_TILES[CONCRETE_TILE_COUNT] = {0x28b, 0x29f, 0x2b3};
 static const uint16_t WALL_FRAME[16] = {0, 3, 4, 5, 2, 12, 13, 9, 1, 11, 15, 8, 6, 7, 10, 14};
 
-/* Primary slots 0x26098.. hold the kinds in this order (spec 7.3.3). */
+/* The primary slots +0x26098..+0x260ac hold the classes in this order
+   (SetPrimaryBuilding 0x432fd0's switch). */
 #define PRIMARY_SLOT_COUNT 11
 static const int PRIMARY_KINDS[PRIMARY_SLOT_COUNT] = {2, 7, 8, 9, 10, 11, 12, 13, 19, 17, 18};
 

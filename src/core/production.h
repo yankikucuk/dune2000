@@ -1,5 +1,7 @@
-/* Production and economy (spec 6.5, 6.6): costs, build factors, the
-   buildable set, ProductionTick, repairs, power and the starport. */
+/* Production and economy (engine-spec-v2 area 5: production.md,
+   costs-and-rules.md, buildable-set.md, credits.md,
+   starport-and-delivery.md): costs, build speeds, the buildable set,
+   DoIconBuild, repairs, power and the starport. */
 #ifndef DUNE2000_CORE_PRODUCTION_H
 #define DUNE2000_CORE_PRODUCTION_H
 
@@ -59,7 +61,8 @@ void production_local_announcements(struct World *world);
 /* 0x4308f7: at mission start the icon counts are taken as already heard. */
 void production_forget_new_options(Side *side);
 
-/* Orders 36 .. 40, 45, 46 (spec 7.2.2). */
+/* ModelBuildBuildingPick (order 36, 0x43da00): starts the record or
+   resumes a held one; the other orders below follow it. */
 bool production_pick_building(struct World *world, Side *side, int type_id);
 /* Order 37 (0x43db30): only for the building being built; running -> hold,
    held or finished -> refund of cost x progress and cleared. */
@@ -67,8 +70,9 @@ void production_cancel_building(struct World *world, Side *side, int type_id);
 bool production_place_building(struct World *world, Side *side, int type_id, int x, int y);
 bool production_pick_unit(struct World *world, Side *side, int template_index);
 
-/* 0x42e550: palace items (air strike, saboteur, Fremen, Death Hand) are
-   picked every tick, so they charge without being clicked. */
+/* QueueSpecialUnits (0x42e550): the palace items (air strike, saboteur,
+   Fremen, Death Hand) of the unit icon list are picked every tick, in list
+   order, so they charge without being clicked. */
 void production_charge_palace_items(struct World *world, Side *side);
 
 /* CanUnitBeBuilt (0x42afb0): false while another unit of the same factory
@@ -87,7 +91,8 @@ bool production_pick_upgrade(struct World *world, Side *side, int type_id);
    upgrade_level[template index] as the original reads it. */
 void production_cancel_upgrade(struct World *world, Side *side, int type_id);
 
-/* ProductionTick (0x42e650) for one side. */
+/* DoIconBuild (0x42e650) for one side: the building record, the ten unit
+   entries, the upgrade record. */
 void production_tick(struct World *world, Side *side);
 
 /* DoRepairs (0x4327d0), each side every 8 ticks. */
@@ -96,7 +101,9 @@ void production_repairs(struct World *world, Side *side);
 /* Power (0x455920) and its messages (0x4328c0). */
 void production_update_power(struct World *world, Side *side);
 
-/* Starport (6.6): offers, prices, stock and the orders 41 .. 44. */
+/* Starport: ISideList's offers (0x4576c0), UpdateStarportMarket (0x456ce0),
+   the orders 41 .. 44 (0x43ea00, 0x43eb00, 0x43eb70, 0x43ed10) and
+   RefundStarportOrder (0x4579e0). */
 void production_starport_offers(struct World *world, Side *side);
 void production_starport_tick(struct World *world, Side *side);
 bool production_starport_pick(struct World *world, Side *side, int template_index);
@@ -107,7 +114,7 @@ void production_starport_refund(struct World *world, Side *side);
 
 /* Where a unit leaves its factory: the exit tile it appears on and the
    waypoint it then walks to (building template +0x60..+0x63 added to the
-   building's top left tile, spec 6.6). */
+   building's tile, FindExitBuilding 0x42ab00). */
 typedef struct FactoryExit {
     int exit_x, exit_y;
     int waypoint_x, waypoint_y;

@@ -1,4 +1,4 @@
-/* Credits (spec 6.5): two real pools (spice, cash) and two pending deltas
+/* Credits (engine-spec-v2 credits.md, 0x455640..0x4556f0): two real pools (spice, cash) and two pending deltas
    that animate the displayed total towards the target. */
 #ifndef DUNE2000_CORE_CREDITS_H
 #define DUNE2000_CORE_CREDITS_H

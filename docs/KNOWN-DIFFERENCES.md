@@ -365,11 +365,12 @@ or a port-only behaviour; the owner decides whether it stays),
   upgrade comes back at `cost[2]` = 0 (`src/core/production.c`,
   `production_cancel_upgrade`).
 - **awaiting decision — more than eight upgradable building types
-  (original defect, not reproduced: memory corruption).** `0x45782c`
-  only logs "Invalid data for upgrade" and keeps writing upgrade slots
-  past the eighth (`+0x262c8`). The port stops at eight; the shipped
-  templates list five (yard, barracks, Atreides high-tech factory, light
-  and heavy factory).
+  (original fatal error, not reproduced).** `0x45782c` reports "Invalid
+  data for upgrade" at the top of the next template iteration once eight
+  slots are filled; the reporter `0x412d70` ends the program (MessageBoxA,
+  then `0x4acec0(1)` or `0x4ace70`). The port stops at eight and goes on;
+  the shipped templates list five (yard, barracks, Atreides high-tech
+  factory, light and heavy factory).
 
 - **kept as original (original defect), awaiting decision — no MCV deploy
   next to map row 0.** GroundFreeAround `0x42b130` tests the row as
