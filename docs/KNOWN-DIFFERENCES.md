@@ -313,7 +313,7 @@ or a port-only behaviour; the owner decides whether it stays),
   from `0x8c9198`, which the skirmish set-up (`0x43231f`) fills only for
   the player; the computer players would show `mp_at`. The port shows
   each side's house.
-- **open — saved-game restart points.** `UISaveGame` outside the game
+- **awaiting decision — saved-game restart points (port only).** `UISaveGame` outside the game
   writes a header-only save (`0x45d386`); `GetGameSaves` (`0x45db60`)
   lists them in the default colour and `UILoadGame` (`0x45d8b0`) restores
   their mission and jumps to the globe. The port lists every slot as a
@@ -364,24 +364,87 @@ or a port-only behaviour; the owner decides whether it stays),
   SetNetMap; the port passes an empty name (no map, 'NoMapSelected').
   StartGame (`0x461fc0`) with an empty `gNetMap` would hand it to
   LoadMission; the port starts nothing.
-- **awaiting decision — the save slots (port only).** The port keeps ten
-  slots read once into a cache (`refresh_save_slots`), where the original
-  scans `GameSave\S<n>.SAV` / `P<n>.SAV` of the current game type each
-  time a list is built (`0x45db60`, `0x47aa70`) and has no limit; it makes
-  no disk-space test (`GetDiskFreeSpaceA`, `0x45d080`, `NO_FREE_SPACE`).
+- **awaiting decision — no disk-space test before a save (port only).**
+  `UISaveGame` asks `GetDiskFreeSpaceA` (`0x45d080`) and jumps to
+  `NO_FREE_SPACE` when less than 1.6 MB (in a mission) or 512 bytes are
+  free; the port writes the save. The save list itself is read from the
+  `S<n>.SAV` / `P<n>.SAV` files of the game type as in `0x45db60` /
+  `0x47aa70`, without a slot limit.
 - **awaiting decision — the jukebox's rows (original defect, not
   reproduced).** GetCDTracks skips files without a `music_` text but
   PlayCDTrack plays the n-th `.aud` of all files (`0x45e610`,
   `0x45e8d0`), so a row can play another file than its title; the port
   plays the row's own file. The list is sorted by name (ADR 0004).
-- **open — the menu input routing.** A press goes to every widget class
-  under the pointer and a release to every pressed button (`0x41f970`,
-  `0x41f730`); the port takes the first hit. No right-release deselect
-  (`0x41fc20`), no double-click messages, no 8-bit transparent-pixel hit
-  test (`0x46d460`), no key auto-repeat in edit boxes. Details and the
-  other open widget items (value bar dragging and auto-repeat, list
-  arrows and paging, the AddTextBox split, picture sizes, IsUncovered)
-  are listed in `docs/coverage-v2/menus-ui-engine.md`.
+- **awaiting decision — the redraw model (port only, needed to run: the
+  port composes every frame).** The original draws only the widgets whose
+  redraw flag is set onto a screen that keeps its pixels
+  (`CInterface::Draw` `0x424630`, `UpdatePages` `0x45a560`), and a
+  transparent text box, edit box, list box, number box or animation
+  restores a copy of the screen it took on its first draw. The port
+  draws every page completely each frame, its cursor and the game below
+  included, so the copies are what lies beneath in the new frame. Seen
+  differences: in the original a stopped animation's last frame vanishes
+  when its page is repainted (the background is drawn and `DoAnimation`
+  draws nothing in mode 0), and the result of `DoAnimation` replaces the
+  page's "drawn" flag (`0x4249c8`); the port keeps showing the frame.
+  What is modelled: covered animations do not step (`IsUncovered`
+  `0x425150`), no animation steps during a transition, nothing is drawn
+  before an animation's first step, the hideAtEnd blank.
+- **awaiting decision — Practice instead of Multiplayer Game (port
+  only, ADR 0004).** The CInterface constructor replaces the main
+  menu's `startMultiplayer` button ("Multiplayer Game", `MainMenu.uil`)
+  by a code-built `practice` button ("Practice", `SetValueS2To
+  gNetNetworkType 0`, `SetValueECTo gGameType GameTypeSkirmish`,
+  `JumpToMenu SKIRMISH`) only when `g_50ed74` is set (`0x41e676`).
+  `g_50ed74` is the result of `IsWindowsNTMachine` (`0x47a320`, stored at
+  `0x459a6e` by the CUIManager constructor): true only for
+  `dwPlatformId == 2` with `dwMajorVersion < 5`, that is Windows NT 4 and
+  earlier. On Windows 95/98/ME, 2000, XP and later, and under Wine (seen
+  2026-11-13 with the retail v1.03 in Wine Staging 11.21), the main menu
+  shows "Multiplayer Game" and opens `MULTIPLAYERTYPE`. No .UIL, text,
+  registry or `dune2000.cfg` value is involved. The port, which has no
+  network play, always takes the NT 4 branch and shows Practice.
+- **awaiting decision — fatal errors of the widget constructors (not
+  reproduced: they end the program).** A text box whose text has no
+  space or break character and does not fit (`0x420798`, 'The string ...
+  is too long') stays one box; an animation with 0 fps (`0x475451`) runs
+  at 10; a value bar with an empty range or a zero step (a division by
+  zero, `0x474660`, `0x474f1a`) keeps its thumb at the left end and its
+  value; a multi-state box with more than ten states (`0x422f71` writes
+  past its arrays) uses ten; `mve_lost` for a side outside 0..2
+  (`0x424214`) keeps the key; the twelfth line of a record that the file
+  does not have is not read. No shipped page reaches any of them.
+- **awaiting decision — the missing-config wait (not reproduced).** With
+  no `dune2000.cfg` the CUIManager constructor sleeps ten seconds,
+  pumping messages (`0x459872`), before `sub_413240`; the port starts at
+  once (the headless tests run without a config file).
+- **awaiting decision — 8-bit menu pictures.** In 8-bit colour and in the
+  game `LoadMenuImage` (`0x479650`) opens only the `.bmp`, without the
+  `error.bmp` fallback; the port reports a missing picture and shows none.
+  `AddBackground` in 8-bit colour also sets the screen palette from the
+  background's BMP (`0x41fd62`); the port matches the pictures to the
+  palette shown and does not switch it.
+- **awaiting decision — FindSampleId of an unknown name.** `0x4760c0`
+  returns 0 (`S_LMG`) for a name not in samples.uib; the port's
+  `audio_sound_id` returns -1 and plays nothing. Outside the menu files
+  (`src/audio/audio.c`, shared with the game).
+- **awaiting decision — dune2000.cfg strings (original defect, not
+  reproduced: it reads past the field).** `ReadConfigFile` (`0x460d90`)
+  reads the 100-byte name, address and phone fields without a
+  terminator; a field without a NUL runs into the next global. The port
+  ends each field at its 100th byte.
+- **awaiting decision — the globe blend on a 5:6:5 screen (port only).**
+  `BlendImages16` (`0x414e50`) has a 5:5:5 and a 5:6:5 branch chosen by
+  the display's pixel format (`g_794014`); the port composes 5:5:5 frames
+  and presents them itself, so only the 5:5:5 branch exists.
+- **kept as original (original defect) — the value bar's dragged value.**
+  `CValueBar::OnDrag` (`0x474e83`) multiplies by the float `-0.01f`,
+  which is a little less than 0.01, and truncates: a thumb dragged to the
+  exact middle of a 0..100 bar with step 10 gives 49, so 40.
+- **open — area 8 items handed over by the interface pass.** The exact
+  16-bit text and shape colours of the menus and of the credits page,
+  and which buttons are shown after a load from the in-game menu
+  (`0x45da51` skips the set-up that marks every button for a redraw).
 
 ## Menus: map-selection screen
 
@@ -406,14 +469,13 @@ or a port-only behaviour; the owner decides whether it stays),
   something, or when `0x510414` is set and `0x4d9ce8 == 2` (`0x45a83b..
   0x45a855`); then the original would show the widgets again part way
   through the region stage. Not modelled.
-- **open — the input gate elsewhere.** `0x459610` / `0x459640` now
-  follow the globe's reveal, page transitions (`0x41e582`, `0x41f58c`,
+- **no difference — the input gate.** `0x459610` / `0x459640` follow
+  the globe's reveal, page transitions (`0x41e582`, `0x41f58c`,
   `0x45a9e0`), film jumps (`0x45bb3e`, `0x45c1f5`) and their end
   (`0x475cc4`), and the credits page (`0x425389`, `0x424685`,
-  `0x425621`). Still missing: the mouse handlers accepting events
-  regardless when `0x4d9ce8 == 2` (`0x41f997`, `0x41f757`, `0x41fc3e`)
-  and the `GAMEMESSAGE` / `PAGE_INGAME` gate of `0x42471f` (network
-  pages).
+  `0x425621`); the button handlers accept events in the game whatever
+  the gate says (`0x41f997`, `0x41f757`, `0x41fc3e`). The `GAMEMESSAGE` /
+  `PAGE_INGAME` gate of `0x42471f` belongs to the network message pages.
 - **unverified — keys during the reveal.** Only mouse events are gated by
   `0x459640`; whether a key can close the globe page mid-reveal was not
   checked. The original's reveal counter `0x50c568` is not reset by
