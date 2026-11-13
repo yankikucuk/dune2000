@@ -9,8 +9,13 @@ owner wants the game in three editions:
 
 1. **Dune 2000** - an exact copy of the retail game (v1.03), changed only
    as far as it must be to run in 2026. Original defects are fixed or
-   left out only by the owner's decision; until then they are listed in
-   [KNOWN-DIFFERENCES.md](../KNOWN-DIFFERENCES.md) as "awaiting decision".
+   left out only by the owner's decision; they are listed in
+   [KNOWN-DIFFERENCES.md](../KNOWN-DIFFERENCES.md). On 2026-11-13 the owner
+   decided them as a list: fatal error exits of the original continue in
+   the port, out-of-bounds and similar faults stay guarded, original
+   defects stay reproduced in this edition, port-only differences needed
+   to run are accepted, and port-only extras are removed from it. Fixes
+   and extras become Classic candidates.
 2. **Dune 2000 - Classic** - the exact copy plus modernisation: editable
    keyboard shortcuts, small gameplay improvements, full-screen play and
    similar.

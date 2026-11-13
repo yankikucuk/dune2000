@@ -242,7 +242,7 @@ void audio_stop_music(Audio *audio);
 /* Mix `frames` stereo 16-bit frames at 22,050 Hz. */
 void audio_mix(Audio *audio, int16_t *out, int frames);
 
-/* FindSampleId (0x4760c0) for a key such as "S_BUILDUP", -1 when unknown. */
+/* FindSampleId (0x4760c0) for a key such as "S_BUILDUP"; 0 (S_LMG) for an unknown key, as in the original. */
 int audio_sound_id(const Audio *audio, const char *key);
 
 #endif

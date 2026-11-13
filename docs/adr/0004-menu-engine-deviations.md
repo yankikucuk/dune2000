@@ -97,19 +97,20 @@ retail art in its own 16-bit colours.
 ## Review under decision 10 (2026-11-13)
 
 Decision 10 asks for exact behaviour; every substitution above is now
-either exact or awaiting the owner's decision. The comparison with
+either exact or settled by the owner's decision list of 2026-11-13
+(decisions 21 to 24, see KNOWN-DIFFERENCES.md). The comparison with
 engine-spec-v2 is `docs/coverage-v2/menus-ui-engine.md`.
 
 | Substitution | Verdict |
 |---|---|
 | Colour depth, menus in 16-bit colour | exact (0x42a460, 0x4303fa) |
-| Movies | exact for the page flow (CMovie 0x475c70); the extra skip keys Enter and click are port-only, **awaiting decision** (KNOWN-DIFFERENCES, "film playback details") |
+| Movies | exact for the page flow (CMovie 0x475c70); only Escape skips a film (0x79403b), as in the original; playback while the window is inactive is **decided 2026-11-13 (decision 24): accepted, needed to run** (KNOWN-DIFFERENCES) |
 | Animations without a mode | exact; SetMode / StartMode / DoAnimation now follow 0x475570..0x475630 for every mode |
 | Code-built page parts | exact (0x427da0, 0x425dc0, 0x425380, 0x425630) |
-| Saved games | **awaiting decision**: the port's own save format (ADR 0002), the save list read from ten cached slots instead of the S<n> / P<n> files per game type (0x45db60), no header-only saves from the menus (0x45d386), no disk-space test (0x45d080) |
+| Saved games | **decided 2026-11-13 (decision 24): accepted, needed to run**: the port's own save format (ADR 0002), the save list read from ten cached slots instead of the S<n> / P<n> files per game type (0x45db60), no header-only saves from the menus (0x45d386), no disk-space test (0x45d080) |
 | `PlaySample` | exact: code 0xd3 has no handler in any executor (case 116) |
 | Main menu without network | **decided 2026-11-13 by Friday (overnight, for Yankı's review)**: the original non-NT4 branch, "Multiplayer Game" to MULTIPLAYERTYPE and its Practice button (IsWindowsNTMachine 0x47a320 -> g_50ed74, 0x41e676; `MENU_IS_WINDOWS_NT_MACHINE` false); MULTIPLAYERTYPE as with no network type found (0x41e9f0); the serial lobby is deferred with network play |
-| Network and CD checks | **awaiting decision**: the CD is always found (CheckForCD 0x47af60, RetryCDInDrive queues BackMenu); network, modem and online commands do what their single-player path does, which for most is nothing |
-| Jukebox | **awaiting decision**: the list is sorted by file name, and a row plays its own file, where the original plays the n-th `.aud` of all files (0x45e610, 0x45e8d0) |
+| Network and CD checks | **decided 2026-11-13 (decision 24): accepted, needed to run** (no CD drive in 2026; network play is deferred): the CD is always found (CheckForCD 0x47af60, RetryCDInDrive queues BackMenu); network, modem and online commands do what their single-player path does, which for most is nothing |
+| Jukebox | the list sorted by file name is **decided 2026-11-13 (decision 24): accepted, needed to run** (the original's NTFS / CD order on every file system); a row plays the n-th `.aud` of all files as the original does (0x45e610, 0x45e8d0); the port's former "row plays its own file" was **removed from the exact edition** (decision 24, a Classic candidate) |
 | Tooltip and menu colours in 16-bit mode | exact: the `0x00RRGGBB` colours as ColourToPixel16 words (area 9 `HudPen`, area 8 `menu_pen`) |
 | Page music | moved to the application: `main.c` follows the top page as OpenPage / ClosePage do (0x45b88b, 0x45b2e2) |

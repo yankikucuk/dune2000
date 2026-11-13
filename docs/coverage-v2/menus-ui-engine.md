@@ -358,9 +358,9 @@ First pass:
 | 0x0045e440 | `LoadSavedGame_45e440` | save-and-load-pages.md | - | EXACT | empty in the original |
 | 0x0045e450 | `PlayUISample_45e450` | menu-music.md | main.c, audio.c | EXACT | BUTTON, the three house voices, volume 100 or the SFX volume in the game |
 | 0x0045e5d0 | `StopCDTrack_45e5d0` | menu-music.md | menu_commands.c | EXACT |  |
-| 0x0045e610 | `PlayCDTrack_45e610` | menu-music.md | menu_commands.c run_command | DIFFERENT-kept | plays the row's own file; the original plays the n-th .aud (row/file mismatch quirk, awaiting decision) |
+| 0x0045e610 | `PlayCDTrack_45e610` | menu-music.md | menu_commands.c run_command | EXACT | plays the row-th .aud of the folder, as the original (row/file mismatch quirk reproduced on 2026-11-13, owner decision 24) |
 | 0x0045e6f0 | `GetCDTracks_45e6f0` | menu-music.md | menu_commands.c fill_track_list | DIFFERENT-kept | sorted by name (FindFirstFile order on NTFS, ADR 0004) |
-| 0x0045e8d0 | `GetMusicFileName_45e8d0` | menu-music.md | menu_commands.c fill_track_list | DIFFERENT-kept | as PlayCDTrack |
+| 0x0045e8d0 | `GetMusicFileName_45e8d0` | menu-music.md | menu_commands.c fill_track_list | EXACT | the row-th file of the sorted walk, without the music_ filter |
 | 0x0045ea50 | `GetToggleStatus_45ea50` | widget-commands.md | menu_commands.c menu_command_immediate | FIXED | init flag; OFF/ON flip rule |
 | 0x0045eb70 | `ResetToggleButton_45eb70` | widget-commands.md | menu_commands.c run_command | FIXED | gRepeatTrack cleared per matching toggle |
 | 0x0045ec10 | `LoadGfxIfValueU1Is_45ec10` | widget-commands.md | menu_commands.c menu_command_immediate | FIXED | group boxes only, U1 table; picture size not taken (SetfBackImageName) |
