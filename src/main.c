@@ -897,7 +897,9 @@ static int run_self_test(Session *session)
 static void slot_path(const Session *session, int slot, char *out, size_t out_size)
 {
     bool skirmish = menu_get_int((MenuSystem *)&session->menu, "gGameType") == GAME_TYPE_SKIRMISH;
-    snprintf(out, out_size, "%s/%c%d.SAV", session->save_directory, skirmish ? 'P' : 'S', slot);
+    int written = snprintf(out, out_size, "%s/%c%d.SAV", session->save_directory, skirmish ? 'P' : 'S', slot);
+    /* a save folder too long for the buffer names no file rather than a cut-off one */
+    if (written < 0 || (size_t)written >= out_size) out[0] = '\0';
 }
 
 /* Whether a save file of the slot can be opened (ResFopen "r"). */
@@ -1052,7 +1054,7 @@ static bool start_from_menu(Session *session, const MenuRequest *request)
     } else {
         char stem[16];
         if (request->text[0]) {
-            snprintf(stem, sizeof stem, "%s", request->text);
+            text_copy(stem, sizeof stem, request->text);
         } else {
             snprintf(stem, sizeof stem, "%c%dV1", "AHO"[menu_get_int(menu, "gSideId") % 3], menu_get_int(menu, "gMissionNumber"));
         }
@@ -1560,7 +1562,7 @@ static void follow_page_music(Session *session)
     MenuPage *top = menu_top(&session->menu);
     const char *name = top != NULL ? top->name : "";
     if (strcmp(name, session->music_page) == 0) return;
-    snprintf(session->music_page, sizeof session->music_page, "%s", name);
+    text_copy(session->music_page, sizeof session->music_page, name);
     if (top == NULL) return;
     if (strcmp(name, "MAINMENU") == 0) {
         audio_play_music_file(&session->audio, "options");
@@ -1751,6 +1753,10 @@ static int run_skirmish_test(Session *session)
     const char *map = menu_get_string(menu, "gNetMap");
     int opponents = menu_get_int(menu, "gNetAIPlayers");
     printf("skirmish page: name \"%s\", map %s, %d computer opponents\n", name_box->text, map != NULL ? map : "(none)", opponents);
+    /* the page and its widgets are freed once the game starts, so the edit
+       box's text is kept here for the check at the end */
+    char name_shown[sizeof name_box->text];
+    text_copy(name_shown, sizeof name_shown, name_box->text);
     if (!headless_click(session, start->x + start->width / 2, start->y + start->height / 2, &now, &frame_count)) return 1;
     InputState idle;
     memset(&idle, 0, sizeof idle);
@@ -1767,7 +1773,7 @@ static int run_skirmish_test(Session *session)
            world->won, world->lost, menu->player_name);
     if (!running && menu->page_count > 0) printf("top page: %s\n", menu_top(menu)->name);
     /* a new file's name (NONAME) fills the edit box and names the player in the game */
-    bool named = name_box->text[0] != 0 && strcmp(menu->player_name, session->config.player_name) == 0;
+    bool named = name_shown[0] != 0 && strcmp(menu->player_name, session->config.player_name) == 0;
     return running && named && opponents >= 1 && computer_sides == expected && world->ticks > 0 ? 0 : 1;
 }
 

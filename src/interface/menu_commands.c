@@ -1277,7 +1277,7 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
                 box->cursor = (int)strlen(box->text);
             }
         }
-        /* falls through: no break in the binary (0x46b409) */
+        /* falls through - no break in the binary (0x46b409) */
     case CMD_DISABLE_THIS:
         if (code == CMD_DISABLE_THIS || code == CMD_SET_EDIT_FOCUS) {
             if (widget->type == WIDGET_BUTTON) widget->disabled = true;

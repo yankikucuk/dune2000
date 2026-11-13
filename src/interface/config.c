@@ -1,4 +1,5 @@
 #include "interface/config.h"
+#include "core/text.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -164,5 +165,5 @@ void config_from_menu(GameConfig *config, MenuSystem *menu)
     config->sfx_volume = menu_get_int(menu, "gSFXVolume");
     config->music_volume = menu_get_int(menu, "gCDVolume");
     const char *name = menu_get_string(menu, "gNetPlayerName");
-    snprintf(config->player_name, sizeof config->player_name, "%s", name != NULL ? name : menu->player_name);
+    text_copy(config->player_name, sizeof config->player_name, name != NULL ? name : menu->player_name);
 }

@@ -65,16 +65,16 @@ bool file_find_nocase(const char *directory, const char *name, char *out, size_t
 {
     /* the exact name first: cheap and the common case */
     file_path_join(out, out_size, directory, name);
+#ifdef _WIN32
+    /* Windows file systems are case-insensitive already; the attribute
+       query finds folders too, which fopen cannot open */
+    return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+#else
     FILE *probe = fopen(out, "rb");
     if (probe != NULL) {
         fclose(probe);
         return true;
     }
-#ifdef _WIN32
-    /* Windows file systems are case-insensitive already */
-    (void)name;
-    return false;
-#else
     DIR *stream = opendir(directory);
     if (stream == NULL) return false;
     struct dirent *entry;

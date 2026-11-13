@@ -6,6 +6,7 @@
 #ifndef DUNE2000_CORE_TRIG_H
 #define DUNE2000_CORE_TRIG_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define FACING_COUNT 32
@@ -17,6 +18,19 @@ typedef struct TrigTables {
 } TrigTables;
 
 void trig_init(TrigTables *tables);
+
+/* An entry of the sine (or cosine) table of 0x432e70 by the linear index
+   the original computes (facing * 512 + column). An index past the table
+   reads other memory in the original; the port answers 0 (awaiting
+   decision, docs/KNOWN-DIFFERENCES.md). The tables are taken through a
+   const TrigTables pointer, so callers with a mutable world compile
+   without a qualifier conversion of a two-dimensional array. */
+static inline int32_t trig_entry(const TrigTables *tables, bool cosine, uint32_t index)
+{
+    if (index >= FACING_COUNT * TRIG_RADIUS_COUNT) return 0;
+    const int32_t (*table)[TRIG_RADIUS_COUNT] = cosine ? tables->cosine : tables->sine;
+    return table[index / TRIG_RADIUS_COUNT][index % TRIG_RADIUS_COUNT];
+}
 
 /* 12-bit angle of (dx, dy) from the fixed-point arctangent polynomial of
    0x4863e0 (coefficients 0x4e3b10, 1.15 format) with quadrant folding. */

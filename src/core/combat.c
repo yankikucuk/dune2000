@@ -24,7 +24,6 @@
 #define OCCUPANCY_MASK 0x3e8u
 #define INFANTRY_SLOT_MASK 0x3e0u
 #define ARMOUR_CLASSES 12                  /* bytes per warhead row before its radius (0x789090) */
-#define TRIG_ENTRIES (FACING_COUNT * TRIG_RADIUS_COUNT)
 
 static const Templates *templates_of(const World *world)
 {
@@ -61,16 +60,6 @@ static GameObject *object_of(World *world, int side, uint16_t index)
 static int pixels_of(int32_t fixed)
 {
     return fixed / 65536;
-}
-
-/* An entry of the sine / cosine tables of 0x432e70 by the linear index
-   the original computes (facing * 512 + column). An index past the table
-   reads other memory in the original; the port answers 0 (awaiting
-   decision, docs/KNOWN-DIFFERENCES.md). */
-static int32_t trig_entry(const int32_t table[FACING_COUNT][TRIG_RADIUS_COUNT], uint32_t index)
-{
-    if (index >= TRIG_ENTRIES) return 0;
-    return table[index / TRIG_RADIUS_COUNT][index % TRIG_RADIUS_COUNT];
 }
 
 /* The warhead row of 0x789090 read at `armour`. Classes 12 and up fall
@@ -675,8 +664,8 @@ void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int 
     /* 0x47e086: the bullet starts at entry facing * 512 + column * 32 of
        the offset tables, column template +0x37 */
     uint32_t entry = (uint32_t)facing * TRIG_RADIUS_COUNT + (uint32_t)template->muzzle_distance * 32;
-    x += trig_entry(world->trig.sine, entry) / 65536;
-    y += -(trig_entry(world->trig.cosine, entry) / 65536);
+    x += trig_entry(&world->trig, false, entry) / 65536;
+    y += -(trig_entry(&world->trig, true, entry) / 65536);
     uint32_t distance = shot_distance(x, y, target_x, target_y);
     int bullet = combat_best_bullet(world, template->primary_weapon, template->secondary_weapon,
                                     (distance & 0xffff) * (distance & 0xffff), target_side, target_index, target_kind);
@@ -1070,8 +1059,8 @@ void combat_neutral_becomes_hostile(World *world, int victim_side, int attacker_
 static void death_explosions(World *world, int side_index, const Unit *unit, int death, uint32_t moving)
 {
     uint32_t entry = (((uint32_t)unit->step << 5) >> 16) + ((uint32_t)unit->facing << 9);
-    int32_t velocity_x = trig_entry(world->trig.sine, entry);
-    int32_t velocity_y = -trig_entry(world->trig.cosine, entry);
+    int32_t velocity_x = trig_entry(&world->trig, false, entry);
+    int32_t velocity_y = -trig_entry(&world->trig, true, entry);
     int x = pixels_of(unit->x), y = pixels_of(unit->y);
     int whiten = templates_of(world)->special_ids[SPECIAL_ID_WHITEN];
     explosion_spawn(world, side_index, whiten, x << 16, y << 16, 0, moving, 0, velocity_x, velocity_y);

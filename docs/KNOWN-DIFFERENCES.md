@@ -1309,10 +1309,15 @@ Compared with engine-spec-v2 on 2026-11-13; the table is
 
 ## Platform
 
-- **unverified — Windows.** The game and all tests cross-compile with
-  MinGW-w64 (SDL3 linked statically, only system DLLs imported) but have
-  not been run on Windows; CI's windows-latest job (MSVC) has not run
-  either, as nothing is pushed.
+- **deferred — Windows on a real machine.** The MinGW-w64 build (SDL3
+  linked statically, only system DLLs imported) runs under Wine Staging
+  11.21 on macOS (2026-11-13): all 36 test programs pass with the shipped
+  data (`DUNE2000_DATA`, `DUNE2000_MISSIONS`) and the five
+  `--self-test-skirmish` runs reach a running skirmish. That run found and
+  fixed a folder lookup that failed on Windows (`file_find_nocase`), a
+  read of freed memory in the skirmish self-test and build errors only
+  GCC reports. A real Windows machine and CI's windows-latest job (MSVC)
+  wait for the next push, which needs the owner's word.
 
 ## Earlier substitutions recorded as ADRs
 

@@ -88,15 +88,6 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     return index;
 }
 
-/* An entry of the sine / cosine tables of 0x432e70 by the linear index
-   the original computes (facing * 512 + column); past the table the
-   original reads other memory, the port answers 0 (awaiting decision). */
-static int32_t trig_entry(const int32_t table[FACING_COUNT][TRIG_RADIUS_COUNT], uint32_t index)
-{
-    if (index >= FACING_COUNT * TRIG_RADIUS_COUNT) return 0;
-    return table[index / TRIG_RADIUS_COUNT][index % TRIG_RADIUS_COUNT];
-}
-
 static bool cell_has_spice(const Map *map, int x, int y)
 {
     return map_contains(map, x, y) && (map_cell((Map *)map, x, y)->flags & CELL_SPICE_MASK) != 0;
@@ -236,8 +227,8 @@ static bool homing_tick(World *world, Side *side, Bullet *bullet)
     /* 0x48465b: entry ((32 / frames) * facing << 9) + (speed << 5) / 0x10000
        of the offset tables */
     uint32_t entry = ((uint32_t)((uint8_t)(32 / frames) * current) << 9) + (uint32_t)((int32_t)((uint32_t)bullet->speed << 5) / 65536);
-    bullet->x += trig_entry(world->trig.sine, entry);
-    bullet->y -= trig_entry(world->trig.cosine, entry);
+    bullet->x += trig_entry(&world->trig, false, entry);
+    bullet->y -= trig_entry(&world->trig, true, entry);
     if (outside_map(world, bullet->x, bullet->y)) return false;
     if (target_altitude != 0) {
         int32_t climb = (target_altitude - bullet->height) / 2;

@@ -22,7 +22,8 @@ void file_path_join(char *out, size_t out_size, const char *directory, const cha
 
 /* Find a file in a directory ignoring the case of its name (the shipped
    Data tree mixes cases and the original ran on a case-insensitive file
-   system). Writes the full path into out; false when nothing matches. */
+   system). The name may be a file or a folder. Writes the full path
+   into out; false when nothing matches. */
 bool file_find_nocase(const char *directory, const char *name, char *out, size_t out_size);
 
 /* Called once per listed file with its bare name; return false to stop. */

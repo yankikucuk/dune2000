@@ -893,7 +893,7 @@ bool menu_open(MenuSystem *menu, const char *name)
         ui_script_free(&script);
         return false;
     }
-    snprintf(page->name, sizeof page->name, "%s", name);
+    text_copy(page->name, sizeof page->name, name);
     page->menu_row = menu_row;
     /* 0x41db4b: SetRect(&bounds, 640, 400, 0, 0), an empty box the widgets grow */
     page->left = SCREEN_WIDTH;
