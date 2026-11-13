@@ -230,7 +230,9 @@ int interface_ground_cursor(const Interface *interface, const World *world, uint
 ObjectKind interface_object_at(const World *world, const MapView *view, int screen_x, int screen_y, int *side,
                                uint16_t *index);
 
-/* Build the ordered type lists shown on the build page: returns the count. */
+/* The build page's columns in the order of the side's icon lists
+   (+0x260bc / +0x261b4): the buildings as groups (type ids), the units as
+   templates; returns the count. */
 int interface_buildable_buildings(const World *world, int side, int *types, int capacity);
 int interface_buildable_units(const World *world, int side, int *templates, int capacity);
 

@@ -119,20 +119,25 @@ void interface_expire_message_line(Interface *interface, uint32_t tick)
 
 int interface_buildable_buildings(const World *world, int side, int *types, int capacity)
 {
+    /* the building icon list +0x260bc in its own order (templates; the
+       port's building record and orders carry their groups) */
     const Side *owner = &world->sides[side];
     int count = 0;
-    for (int type = 0; type < TYPE_COUNT && count < capacity; type++) {
-        if (owner->buildable_building[type] >= 0) types[count++] = type;
+    for (int i = 0; i < owner->building_icon_count && i < ICON_LIST_SIZE && count < capacity; i++) {
+        if (owner->building_icons[i] == 0xff) continue;
+        types[count++] = world->data->templates.buildings[owner->building_icons[i]].type_id;
     }
     return count;
 }
 
 int interface_buildable_units(const World *world, int side, int *templates, int capacity)
 {
+    /* the unit icon list +0x261b4 in its own order */
     const Side *owner = &world->sides[side];
     int count = 0;
-    for (int type = 0; type < TYPE_COUNT && count < capacity; type++) {
-        if (owner->buildable_unit[type] >= 0) templates[count++] = owner->buildable_unit[type];
+    for (int i = 0; i < owner->unit_icon_count && i < ICON_LIST_SIZE && count < capacity; i++) {
+        if (owner->unit_icons[i] == 0xff) continue;
+        templates[count++] = owner->unit_icons[i];
     }
     return count;
 }
