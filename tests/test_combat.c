@@ -766,6 +766,10 @@ static void test_whole_pixel_explosions(void)
     building->death_countdown = 3;
     building_destroy(world, 0, turret, false);
     EXPECT(side->lists[OBJECT_EXPLOSION].count > count && building->death_countdown == 30);
+    free(world);
+    free(data);
+}
+
 /* ModelAddUnit 0x43d5b4: a Death Hand enters state 7 through SetUnitState,
    which marks the state as fresh (flag bit 31, 0x486130). */
 static void test_death_hand_start_state(void)
