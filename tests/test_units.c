@@ -3,6 +3,7 @@
 #include "core/movement.h"
 #include "core/route_finder.h"
 #include "core/shroud.h"
+#include "core/building.h"
 #include "core/unit.h"
 #include "core/world.h"
 #include "test_support.h"
@@ -393,6 +394,42 @@ static void test_move_unit_simple_infantry(void)
     free(data);
 }
 
+/* State 23 (0x482423): a saboteur that reaches its target building
+   blows it up; its side counts the kill in +0x25418 at the building's
+   template * 8 + victim side (0x4824dc, rig sk-base-home tick 8800). */
+static void test_saboteur_counts_the_building(void)
+{
+    GameData *data = make_data();
+    data->templates.units[INFANTRY].special_kind = KIND_SABOTEUR;
+    BuildingTemplate *b = &data->templates.buildings[REFINERY_TEMPLATE];
+    b->hit_points = 100;
+    b->house_mask = 0xff;
+    b->footprint = 1;
+    b->solid_mask = 1;
+    b->width_px = 32;
+    b->height_px = 32;
+    b->death_explosion = 0xff;
+    World *world = make_world(data, 16);
+    uint16_t building = building_spawn(world, 1, REFINERY_TEMPLATE, 6, 6, true, false, true);
+    EXPECT(building != NO_OBJECT);
+    uint16_t saboteur = unit_spawn(world, 0, INFANTRY, 5, 6, 5, 6, 0, 0);    /* next to it */
+    EXPECT(saboteur != NO_OBJECT);
+    if (saboteur == NO_OBJECT) return;
+    GameObject *object = side_object(&world->sides[0], saboteur);
+    Unit *unit = &object->as.unit;
+    unit->target_side = 1;
+    unit->target_index = building;
+    unit->destination_x = 6;
+    unit->destination_y = 6;
+    unit_set_state(world, object, UNIT_STATE_ENTER_BUILDING);
+    for (int i = 0; i < 200 && !(unit->flags & UNIT_NOT_DRAWN); i++) world_tick(world);
+    EXPECT(unit->flags & UNIT_NOT_DRAWN);
+    EXPECT(world->sides[0].buildings_killed_per_victim[1 + REFINERY_TEMPLATE * SIDE_COUNT] == 1);
+    EXPECT(world->sides[0].enemy_buildings_destroyed == 1 && world->sides[1].buildings_lost == 1);
+    free(world);
+    free(data);
+}
+
 static void test_harvesting(void)
 {
     GameData *data = make_data();
@@ -469,6 +506,7 @@ int main(void)
     test_move_unit_simple_vehicle();
     test_move_unit_simple_infantry();
     test_harvesting();
+    test_saboteur_counts_the_building();
     test_death();
     return 0;
 }

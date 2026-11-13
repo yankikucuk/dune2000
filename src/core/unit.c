@@ -2047,9 +2047,13 @@ static void state_enter_building(World *world, Side *side, GameObject *object)
         && !(target->as.building.flags & (BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW))) {
         int kind = template_of(world, unit)->special_kind;
         Side *victim = &world->sides[victim_side];
+        /* +0x25418[template * 8 + victim side] of the entering unit's side
+           (0x4824dc, 0x482620), the building's template before the capture */
+        int killed = victim_side + target->as.building.template_index * SIDE_COUNT;
         if (kind == KIND_ENGINEER) {
             if (building_capture(world, victim_side, side->index, unit->target_index)) {
                 victim->buildings_lost++;
+                side->buildings_killed_per_victim[killed]++;
                 side->enemy_buildings_destroyed++;
                 side->buildings_created++;
                 combat_neutral_becomes_hostile(world, victim_side, side->index);
@@ -2063,6 +2067,7 @@ static void state_enter_building(World *world, Side *side, GameObject *object)
             }
         } else {
             victim->buildings_lost++;
+            side->buildings_killed_per_victim[killed]++;
             side->enemy_buildings_destroyed++;
             combat_neutral_becomes_hostile(world, victim_side, side->index);
             building_destroy(world, victim_side, unit->target_index, false);
