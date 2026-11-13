@@ -154,18 +154,27 @@ uint32_t world_last_message_tick(const World *world)
    0x43dde0 with the side's house version of its group (0x455370); a unit
    code to ModelAddUnit 0x43d2e0 with the side's version of its group
    (0x455490), placed on its cell and heading for it. The codes
-   0x800000c8..ca (map values 60..62, concrete slabs of side 7 through
-   0x43dc40) never reach this list with the shipped TILEDATA.BIN, which
-   has -1 for those values; the port does not lay them
-   (docs/KNOWN-DIFFERENCES.md). */
+   0x800000c8..ca (map values 60..62) lay concrete slabs of side 7 with the
+   side's CONCRETE version through 0x43dc40 (0x452b32..0x452bae); the
+   shipped TILEDATA.BIN has -1 for those values, so only modified data
+   reaches them. */
 void world_place_map_objects(World *world)
 {
+    /* the slab masks of the codes 0xc8, 0xc9 and 0xca: 2 x 2, 3 x 3, 4 x 4 */
+    static const uint32_t slab_masks[3] = {0x33, 0x777, 0xffff};
     for (int i = 0; i < world->preplaced_count; i++) {
         const PreplacedObject *object = &world->preplaced[i];
         int side = (int)(object->tile_data >> 16) & 7;
         int group = (int)(object->tile_data & 0xff);
         if (tile_data_is_building(object->tile_data)) {
-            if (object->tile_data >= 0x800000c8u && object->tile_data <= 0x800000cau) continue;
+            if (object->tile_data >= 0x800000c8u && object->tile_data <= 0x800000cau) {
+                uint32_t mask = slab_masks[object->tile_data - 0x800000c8u];
+                int concrete_group = world->data->templates.special_ids[SPECIAL_ID_CONCRETE_GROUP];
+                /* MyVersionOfBuilding answers template 0 for group 0xff */
+                int concrete = concrete_group == 0xff ? 0 : building_house_version(world, &world->sides[7], concrete_group);
+                if (concrete >= 0) building_lay_concrete(world, 7, concrete, mask, object->x, object->y);
+                continue;
+            }
             int template_index = building_house_version(world, &world->sides[side], group);
             if (template_index < 0) continue;
             building_spawn(world, side, template_index, object->x, object->y, true, false, true);

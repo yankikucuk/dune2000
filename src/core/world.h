@@ -39,6 +39,7 @@ typedef struct PreplacedObject {
 
 /* Special template ids of Templates.bin block 24 used by the world code. */
 enum SpecialId {
+    SPECIAL_ID_CONCRETE_GROUP = 13,     /* 0x6cec25 CONCRETE building group */
     SPECIAL_ID_SPICE_BULLET = 50,       /* 0x6cec4a SpiceExpl */
     SPECIAL_ID_BLOOM_EXPLOSION = 63     /* 0x6cec57 EX_SPICEBLOOM */
 };

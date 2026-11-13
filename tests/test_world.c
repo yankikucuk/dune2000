@@ -1,5 +1,6 @@
 /* World milestone: random numbers, the side pool, credits, shroud, the
    specials table, explosions and bullets (spec 6.3 .. 6.11, 8.3, 8.6). */
+#include "core/building.h"
 #include "core/bullet.h"
 #include "core/credits.h"
 #include "core/explosion.h"
@@ -405,10 +406,46 @@ static void test_map_objects_in_map_order(void)
     free(data);
 }
 
+/* SetupMission 0x452b32..0x452bae: with a TILEDATA.BIN entry other than
+   -1, the map values 60, 61 and 62 lay concrete slabs of side 7 (masks
+   0x33, 0x777, 0xffff) with side 7's CONCRETE version (0x6cec25). */
+static void test_map_concrete_slabs(void)
+{
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->building_count = 2;
+    t->buildings[1].type_id = 4;
+    t->buildings[1].house_mask = 0xff;
+    t->buildings[1].kind = BUILDING_KIND_CONCRETE;
+    t->special_ids[SPECIAL_ID_CONCRETE_GROUP] = 4;
+    for (int value = 60; value <= 62; value++) data->tile_data.entry[value] = 0;
+    World *world = make_world(data, 16);
+    map_cell(&world->map, 1, 1)->special = 60;
+    map_cell(&world->map, 6, 1)->special = 61;
+    map_cell(&world->map, 1, 8)->special = 62;
+    world_start(world, NULL, 0, GAME_CAMPAIGN, 1);
+    EXPECT(world->preplaced_count == 3);
+    for (int i = 0; i < 16 * 16; i++) world->map.cells[i].flags = CELL_BUILD_ON;
+    world_place_map_objects(world);
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            bool slab = (x >= 1 && x < 3 && y >= 1 && y < 3) || (x >= 6 && x < 9 && y >= 1 && y < 4)
+                        || (x >= 1 && x < 5 && y >= 8 && y < 12);
+            uint32_t flags = map_cell(&world->map, x, y)->flags;
+            EXPECT(((flags & CELL_CONCRETE) != 0) == slab);
+            if (slab) EXPECT(((flags >> CELL_CONCRETE_SIDE_SHIFT) & 7) == 7);
+        }
+    }
+    EXPECT(world->sides[7].lists[OBJECT_BUILDING].count == 0);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_model_tick_all_sides();
     test_map_objects_in_map_order();
+    test_map_concrete_slabs();
     test_rng();
     test_facing();
     test_trig();

@@ -563,11 +563,6 @@ or a port-only behaviour; the owner decides whether it stays),
   value up in `TILEDATA.BIN` and skips the cell when the entry is -1
   (`0x4529ae..0x4529b8`); the shipped `TILEDATA.BIN` has -1 at 60..62, so
   retail never lays them. The port skips them the same way.
-- **open — concrete slabs of modified data.** With a TILEDATA.BIN entry
-  other than -1 for the values 60..62 the original lays the slab through
-  `0x43dc40` (side 7, masks 0x33 / 0x777 / 0xffff, `0x452b32..0x452bae`);
-  the port keeps the code in the object list but lays nothing. Unreachable
-  with the shipped files.
 - **awaiting decision — fatal paths of the mission set-up (original
   defects, not reproduced).** SetupMission ends the program for a value 3
   cell ('SuperDense spice', `0x45278a`), a ninth start flag (`0x4527b3`),
