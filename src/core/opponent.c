@@ -1780,15 +1780,46 @@ static bool idle_and_manned(World *world, Opponent *opponent, int group)
     return group_has_units(world, opponent, group);
 }
 
+#define WAYPOINT_RADIUS 0x160     /* radius column of the facing tables: 0xb0000 = 11 cells (0x4076b4) */
+#define WAYPOINT_WRAP 0xc0        /* a coordinate above it wrapped below 0 (0x4076d6) */
+
+/* GetEnemyBaseWaypoint (0x407600): from (from_x, from_y) the point moves 11
+   cells back along the facing from it towards (*x, *y), turned two facing
+   steps (the 12-bit angle of 0x4863e0 plus 0x40, signed remainder, / 128);
+   a byte that wraps past 0 becomes 0, one past the map its last cell. A
+   random number is drawn and not used. The loop around the step ends at
+   once because NoHostileUnitsWithinRange (0x407740) always returns 1. */
+static void enemy_base_waypoint(World *world, int *x, int *y, int from_x, int from_y)
+{
+    int angle = trig_angle((*x & 0xff) - (from_x & 0xff), (from_y & 0xff) - (*y & 0xff));
+    int facing = ((angle + 0x40) % 0x1000) / 128;
+    (void)rng_next(&world->rng);                         /* line 0x1394, result not used */
+    int direction = (uint8_t)(facing - 2) & 0x1f;
+    int32_t step_x = world->trig.sine[direction][WAYPOINT_RADIUS] / 0x10000;
+    int32_t step_y = world->trig.cosine[direction][WAYPOINT_RADIUS] / 0x10000;
+    uint8_t point_x = (uint8_t)((uint8_t)from_x - (uint8_t)step_x);
+    uint8_t point_y = (uint8_t)((uint8_t)from_y - (uint8_t)step_y);
+    if (point_x > WAYPOINT_WRAP) point_x = 0;
+    else if ((int)point_x > world->map.width - 1) point_x = (uint8_t)(world->map.width - 1);
+    if (point_y > WAYPOINT_WRAP) point_y = 0;
+    else if ((int)point_y > world->map.height - 1) point_y = (uint8_t)(world->map.height - 1);
+    *x = point_x;
+    *y = point_y;
+}
+
 /* MonitorGroups, AttackBuilding / strike / saboteur (0x403eff): after 10
    passes DoStopStartStuff runs, and when a unit reacted to a hit an
    AttackBuilding group turns Rampaging unless rand & 63 is 0; a morale
-   failure sends the group home and the pass goes on. In stage 8 a stable
-   group attacks the best building again; in stage 4, after three idle
-   passes, the best building of its target side (a group detached from a
-   defend area first returns home when the area has another group, else
-   turns DefendArea). Stage 7 is never written (spec correction), so the
-   waypoint branch of 0x403fa9 is left out. */
+   failure sends the group home and the pass goes on. A gathered group in
+   stage 7, once stable and past 10 passes, attacks its own target side's
+   best building with directAttackPercent (+0xf47) + 1 in 100, else the
+   best building of GetBestSideToAttack's side and moves on to stage 8 by
+   way of GetEnemyBaseWaypoint. In stage 8 a stable group attacks the best
+   building again; in stage 4, after three idle passes, the best building
+   of its target side (a group detached from a defend area first returns
+   home when the area has another group, else turns DefendArea). Nothing
+   in the original writes stage 7, so its branch is a dead path kept as
+   transcribed. */
 static void monitor_attack_group(World *world, Opponent *opponent, int group, uint8_t purpose)
 {
     OpponentGroup *record = &opponent->groups[group];
@@ -1798,6 +1829,21 @@ static void monitor_attack_group(World *world, Opponent *opponent, int group, ui
     }
     if (!morale_holds(opponent, group)) return_to_base(world, opponent, group);
     int x, y;
+    if (record->stage == STAGE_ADVANCING) {
+        if (!group_stable(world, opponent, group) || record->passes <= PASSES_BEFORE_STOP_START) return;
+        if (rng_next(&world->rng) % 100u > opponent_param_u8(opponent, P_ATTACK_CHANCE)) {
+            group_average(world, opponent, group, &x, &y);
+            attack_best_building(world, opponent, group, best_side_to_attack(world, opponent), x, y);
+            record->passes = 0;
+            record->stage = STAGE_WAYPOINT_REACHED;
+            enemy_base_waypoint(world, &x, &y, record->point_x, record->point_y);
+            send_group_to_point(world, opponent, x, y, group);
+            return;
+        }
+        group_average(world, opponent, group, &x, &y);
+        attack_best_building(world, opponent, group, record->target_side, x, y);
+        return;
+    }
     if (record->stage == STAGE_WAYPOINT_REACHED) {
         if (!group_stable(world, opponent, group) || record->passes <= PASSES_BEFORE_STOP_START) return;
         group_average(world, opponent, group, &x, &y);
@@ -3235,6 +3281,33 @@ static int groups_with_purpose(const Opponent *opponent, int purpose)
     return count;
 }
 
+/* DoAttackApproachers (0x406fe0), called by DoAI only while GuardBuildings
+   (+0xf56) is set, which ActivateAI clears (a dead path in the retail
+   game): while fewer GuardBuilding groups than MaxGuardGroups exist, the
+   side of the tick (tick & 7) is asked for a hostile unit inside the base
+   (GetUnitInBase); guardSizePercent (+0xf40) of the base group splits off
+   as a GuardBuilding group with that unit as its target and the group,
+   busy units included, is ordered to attack it. */
+static void do_attack_approachers(World *world, Opponent *opponent)
+{
+    if (groups_with_purpose(opponent, PURPOSE_GUARD_BUILDING) >= opponent_param_u8(opponent, P_MAX_GUARD_GROUPS)) return;
+    int target_side = (int)(world->ticks & 7);
+    uint16_t intruder = unit_in_base(world, opponent, target_side);
+    if (intruder == NO_OBJECT) return;
+    int from = opponent->base_group;
+    int32_t amount = strength_share(opponent, from, opponent_param_u8(opponent, P_GUARD_PERCENT));
+    int group = free_group(opponent);
+    if (group < 0) return;
+    splinter_into(world, opponent, from, group, amount);
+    OpponentGroup *record = &opponent->groups[group];
+    record->purpose = PURPOSE_GUARD_BUILDING;
+    record->stage = STAGE_FORMING;
+    record->target_index = intruder;
+    record->target_side = (uint8_t)target_side;
+    mark_group(world, opponent, group, true);
+    queue_marked_order(world, opponent, ORDER_ATTACK_UNIT, 0, 0, target_side, intruder);
+}
+
 /* DoProtection (0x402b50): a unit on its own phase of ProtectTicks whose
    template is a ProtectUnit is looked at while fewer Protect groups
    (purpose 3) than MaxProtectGroups exist. Hit within ProtectTicks and not
@@ -3832,6 +3905,7 @@ void opponent_tick(World *world, Opponent *opponent)
     monitor_harvesters(world, opponent);
     do_build_units(world, opponent);
     do_overrides(world, opponent);
+    if (opponent_param_u8(opponent, P_GUARD_BUILDINGS)) do_attack_approachers(world, opponent);
     if (opponent_param_u8(opponent, P_REPAIR_UNITS) && opponent->repair_pad_group != NO_GROUP
         && side->buildings_of_type[opponent->repair_pad_group] != 0) {
         do_repair_units(world, opponent);

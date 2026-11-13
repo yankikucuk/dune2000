@@ -1107,6 +1107,89 @@ static void test_upgrade_ignores_the_price(void)
     free(data);
 }
 
+/* DoAttackApproachers (0x406fe0) runs only while GuardBuildings (+0xf56)
+   is set, which ActivateAI clears; set afterwards, a hostile unit within
+   BaseDefenceRadius of the base centre on its side's tick gets a
+   GuardBuilding group split off the base group with an attack order. */
+static void test_attack_approachers(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    opponent->params[0xf56] = 1;
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    for (int i = 0; i < 4; i++) unit_spawn(world, 1, TANK, 16 + i, 26, 16 + i, 26, 0, 0);
+    uint16_t intruder = unit_spawn(world, 0, TANK, 22, 22, 22, 22, 0, 0);
+    world_activate_opponent(world, 1);
+    EXPECT(opponent_param_u8(opponent, 0xf56) == 0);        /* cleared at activation (0x401fb2) */
+    opponent->params[0xf56] = 1;
+    opponent->params[0xf40] = 100;                          /* the whole base group */
+    world->ticks = 33;
+    opponent_tick(world, opponent);                         /* GroupNewUnits: the tanks join the base group */
+    world->orders.count = 0;
+    world->ticks = 40;                                      /* tick & 7 == 0: side 0 is looked at */
+    opponent_tick(world, opponent);
+    int guard = -1;
+    for (int g = 1; g < OPPONENT_GROUPS; g++) {
+        if (opponent->groups[g].active && opponent->groups[g].purpose == PURPOSE_GUARD_BUILDING) guard = g;
+    }
+    EXPECT(guard > 0 && opponent->groups[guard].target_index == intruder && opponent->groups[guard].target_side == 0);
+    EXPECT(queued_orders_of(world, 1, ORDER_ATTACK_UNIT) == 1);
+    free(world);
+    free(data);
+}
+
+/* The stage-7 branch of MonitorGroups' attack-building part (0x403fa9),
+   which nothing in the original enters: a stable group past 10 passes
+   attacks the best building of GetBestSideToAttack's side, goes to stage
+   8 and moves to GetEnemyBaseWaypoint's cell, 11 cells back from that
+   building along the line from the group (0x407600). */
+static void test_attack_stage_seven(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 5000);
+    Opponent *opponent = &world->opponents[1];
+    opponent->params[0x1d45] = 0;
+    opponent->params[0xf47] = 0;                            /* directAttackPercent: 1 in 100 direct */
+    building_spawn(world, 1, YARD, 30, 30, true, false, true);
+    building_spawn(world, 0, WINDTRAP, 4, 30, true, false, true);
+    uint16_t tank = unit_spawn(world, 1, TANK, 30, 25, 30, 25, 0, 0);
+    world_activate_opponent(world, 1);
+    OpponentGroup *group = &opponent->groups[7];
+    group->active = true;
+    group->purpose = PURPOSE_ATTACK_BUILDING;
+    group->stage = STAGE_ADVANCING;
+    group->passes = 11;
+    group->strength = group->initial_strength = 204;
+    Unit *unit = &side_object(&world->sides[1], tank)->as.unit;
+    unit->group = 7;
+    unit->ticks_stationary = 20;
+    unit->ticks_since_hit = 0xff;
+    unit->ticks_since_shot = 0xff;
+    world->orders.count = 0;
+    world->ticks = 7 + 64;                                  /* MonitorGroups visits group 7 */
+    opponent_tick(world, opponent);
+    EXPECT(group->stage == STAGE_WAYPOINT_REACHED && group->passes == 0 && group->target_side == 0);
+    /* from the windtrap's cell the point steps 11 cells back along the line
+       towards the group's mean cell (30, 25), turned two facings */
+    const Building *windtrap = &side_object(&world->sides[0], group->target_index)->as.building;
+    int bx = windtrap->x / 65536 / 32, by = windtrap->y / 65536 / 32;
+    int angle = trig_angle(30 - bx, by - 25);
+    int direction = (uint8_t)(((angle + 0x40) % 0x1000) / 128 - 2) & 0x1f;
+    int expect_x = (uint8_t)(bx - world->trig.sine[direction][0x160] / 0x10000);
+    int expect_y = (uint8_t)(by - world->trig.cosine[direction][0x160] / 0x10000);
+    if (expect_x > 0xc0) expect_x = 0;
+    if (expect_y > 0xc0) expect_y = 0;
+    EXPECT(group->point_x == expect_x && group->point_y == expect_y);
+    /* the last order is SendGroupToPoint's move (DoStopStartStuff's
+       CommenceOperation moved the group to its stage-7 point before) */
+    const Order *last = &world->orders.orders[world->orders.count - 1];
+    EXPECT(last->type == ORDER_MOVE && last->tile_x == expect_x && last->tile_y == expect_y);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -1137,5 +1220,7 @@ int main(void)
     test_best_unit_with_nan_priority();
     test_fremen_raid_takes_busy_units();
     test_upgrade_ignores_the_price();
+    test_attack_approachers();
+    test_attack_stage_seven();
     return 0;
 }
