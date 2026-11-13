@@ -807,6 +807,57 @@ bool audio_take_speech_instantly(Audio *audio, int *sound)
     return dequeue(audio, sound);
 }
 
+void audio_update_speech(Audio *audio)
+{
+    if (audio->instant_speech) {
+        int taken;
+        (void)audio_take_speech_instantly(audio, &taken);
+        return;
+    }
+    update_speech(audio);
+}
+
+/* Another UpdateSpeech call would hand Miles the next speech buffer: the
+   stream plays and AIL_sample_buffer_ready names a free buffer. */
+static bool speech_buffer_free(const Audio *audio)
+{
+    return !audio->speech_from_cache && audio->channels[0].streaming &&
+           stream_buffer_ready(&audio->speech_stream) != -1;
+}
+
+bool audio_wait_for_speech(Audio *audio)
+{
+    /* the original calls UpdateSpeech thousands of times a millisecond, so
+       it fills every free buffer at once; once both are loaded more calls
+       change nothing until the mixer has played one */
+    while (audio->speech_playing) {
+        audio_update_speech(audio);
+        if (audio->speech_playing && !speech_buffer_free(audio)) return true;
+    }
+    return false;
+}
+
+bool audio_begin_speech_drain(Audio *audio, SpeechDrainStage *stage)
+{
+    audio_update_speech(audio);    /* 0x431a37 / 0x431c38 */
+    *stage = SPEECH_DRAIN_FIRST_WAIT;
+    return audio_continue_speech_drain(audio, stage);
+}
+
+bool audio_continue_speech_drain(Audio *audio, SpeechDrainStage *stage)
+{
+    if (*stage == SPEECH_DRAIN_FIRST_WAIT) {
+        if (audio_wait_for_speech(audio)) return true;
+        audio_update_speech(audio);    /* 0x431a53 / 0x431c54: the next request starts */
+        *stage = SPEECH_DRAIN_SECOND_WAIT;
+    }
+    if (*stage == SPEECH_DRAIN_SECOND_WAIT) {
+        if (audio_wait_for_speech(audio)) return true;
+        *stage = SPEECH_DRAIN_IDLE;
+    }
+    return false;
+}
+
 /* TrackForHouse (0x469b10, names compared ignoring case): the house's own
    tracks for gSideId 0 / 1 / 2, plus the shared ones for every side. */
 static bool track_for_house(const char *name, int side)

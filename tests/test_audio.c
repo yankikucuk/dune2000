@@ -431,6 +431,57 @@ static void test_real_samples(void)
     free(data);
 }
 
+/* Mix `step` frames at a time while the drain holds; returns the frames mixed. */
+static int run_drain(Audio *audio, SpeechDrainStage *stage, int16_t *mix, int step)
+{
+    int frames = 0;
+    for (int i = 0; i < 1000 && audio_continue_speech_drain(audio, stage); i++) {
+        audio_mix(audio, mix, step);
+        frames += step;
+    }
+    return frames;
+}
+
+/* GameLoop's drain after the outcome voice (0x431a37..0x431a6d) and the
+   busy loop `while (gSpeechPlaying) UpdateSpeech();` it is made of. */
+static void test_speech_drain(void)
+{
+    GameData *data = make_data();
+    Audio *audio = make_audio(data);
+    static int16_t mix[2 * 4096];
+    SpeechDrainStage stage = SPEECH_DRAIN_IDLE;
+    /* nothing speaks: the first UpdateSpeech starts the outcome voice and
+       the spinning loop hands Miles both buffers at once */
+    audio_queue_voice(audio, 21, true, 0, 0);
+    EXPECT(audio_begin_speech_drain(audio, &stage) && stage == SPEECH_DRAIN_FIRST_WAIT);
+    EXPECT(audio->speech_playing && audio->speech_stream.loaded[0] && audio->speech_stream.loaded[1]);
+    /* the hold lasts as long as the voice: 3 x 0x400 samples */
+    int frames = run_drain(audio, &stage, mix, 256);
+    EXPECT(!audio->speech_playing && stage == SPEECH_DRAIN_IDLE && frames >= 3 * 0x400 && frames < 3 * 0x400 + 2 * 256);
+    /* a voice already speaking: the first wait lets it end, the second
+       UpdateSpeech starts the outcome voice and the second wait plays it */
+    audio_queue_voice(audio, 3, true, 0, 1);
+    audio_frame(audio);
+    EXPECT(audio->speech_playing && audio->speech_from_cache && audio->channels[0].sound == 3);
+    audio_queue_voice(audio, 21, true, 0, 0);
+    EXPECT(audio_begin_speech_drain(audio, &stage) && audio->channels[0].sound == 3);
+    while (audio->channels[0].sound == 3 && audio_continue_speech_drain(audio, &stage)) audio_mix(audio, mix, 16);
+    EXPECT(stage == SPEECH_DRAIN_SECOND_WAIT && audio->speech_playing && audio->channels[0].sound == 21);
+    frames = run_drain(audio, &stage, mix, 256);
+    EXPECT(!audio->speech_playing && audio_queue_length(&audio->queues[0]) == 0 && frames >= 3 * 0x400 - 256);
+    /* nothing to say: no hold at all */
+    EXPECT(!audio_begin_speech_drain(audio, &stage) && stage == SPEECH_DRAIN_IDLE);
+    /* the rig's instant speech: the requests are taken and the drain is over at once */
+    audio->instant_speech = true;
+    audio_queue_voice(audio, 21, true, 0, 0);
+    audio_queue_voice(audio, 22, true, 0, 1);
+    EXPECT(!audio_begin_speech_drain(audio, &stage) && stage == SPEECH_DRAIN_IDLE);
+    EXPECT(audio_queue_length(&audio->queues[0]) == 0 && audio_queue_length(&audio->queues[1]) == 0 && !audio->speech_playing);
+    audio_free(audio);
+    free(audio);
+    free(data);
+}
+
 int main(void)
 {
     test_enter_output_directory();
@@ -438,6 +489,7 @@ int main(void)
     test_sound_rs();
     test_cache_and_channels();
     test_speech();
+    test_speech_drain();
     test_music();
     test_music_reads_refilled_parts();
     test_real_samples();

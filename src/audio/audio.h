@@ -206,6 +206,48 @@ void audio_frame(Audio *audio);
    when a request was taken. */
 bool audio_take_speech_instantly(Audio *audio, int *sound);
 
+/* UpdateSpeech (0x4589e0) called on its own, outside the frame's sound
+   step: GameLoop's drain after the mission outcome voice (0x431a37,
+   0x431a53, 0x431c38, 0x431c54), the globe right after a region voice
+   (0x4149f4) and the busy-wait loops below. Under the rig's instant
+   speech it takes the next request at once and logs nothing: the rig's
+   hook replaces only the frame's two calls (0x430dcf, 0x430300), so these
+   calls run the original's own routine, whose speech then plays out while
+   no game time passes. */
+void audio_update_speech(Audio *audio);
+
+/* The busy-wait loop `while (gSpeechPlaying_78e16c) UpdateSpeech();` of
+   the original (GameLoop 0x431a45, 0x431a61, 0x431c46, 0x431c62; the
+   globe 0x414882, 0x414968, 0x414a48, 0x414a12), run for the moment:
+   UpdateSpeech is called until the speech has ended or only the mixer can
+   move it on (both Miles buffers hold data, or a SOUND.RS sample plays).
+   Nothing else of the program runs inside the loop: no frame, no input,
+   no music buffer, no timer. Returns true while the speech still plays,
+   i.e. while the original would still be spinning; the caller lets the
+   mixer play on and calls again. */
+bool audio_wait_for_speech(Audio *audio);
+
+/* GameLoop's drain after S_MISSIONWON / S_MISSIONFAILED was queued
+   (0x431a37..0x431a6d, 0x431c38..0x431c6e): UpdateSpeech, wait while
+   speech plays, UpdateSpeech, wait again. The first pair lets the voice
+   that was speaking end and starts the next request, the second plays
+   that one out, so the outcome voice is heard before the mission goes on;
+   the whole program, world included, stands still meanwhile. */
+typedef enum SpeechDrainStage {
+    SPEECH_DRAIN_IDLE = 0,
+    SPEECH_DRAIN_FIRST_WAIT,    /* 0x431a45 / 0x431c46 */
+    SPEECH_DRAIN_SECOND_WAIT    /* 0x431a61 / 0x431c62 */
+} SpeechDrainStage;
+
+/* The drain's first UpdateSpeech and as much of the waits as needs no
+   playing time. Returns true while the drain still holds the program
+   (then call audio_continue_speech_drain after mixing on). */
+bool audio_begin_speech_drain(Audio *audio, SpeechDrainStage *stage);
+
+/* The drain where it stopped, for the time mixed since. Returns true
+   while it still holds the program. */
+bool audio_continue_speech_drain(Audio *audio, SpeechDrainStage *stage);
+
 /* The music directory (gMusicDir_50c010). */
 void audio_set_music_directory(Audio *audio, const char *directory);
 
