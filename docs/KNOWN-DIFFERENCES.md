@@ -401,20 +401,36 @@ or a port-only behaviour; the owner decides whether it stays),
   What is modelled: covered animations do not step (`IsUncovered`
   `0x425150`), no animation steps during a transition, nothing is drawn
   before an animation's first step, the hideAtEnd blank.
-- **awaiting decision — Practice instead of Multiplayer Game (port
-  only, ADR 0004).** The CInterface constructor replaces the main
-  menu's `startMultiplayer` button ("Multiplayer Game", `MainMenu.uil`)
-  by a code-built `practice` button ("Practice", `SetValueS2To
-  gNetNetworkType 0`, `SetValueECTo gGameType GameTypeSkirmish`,
-  `JumpToMenu SKIRMISH`) only when `g_50ed74` is set (`0x41e676`).
-  `g_50ed74` is the result of `IsWindowsNTMachine` (`0x47a320`, stored at
-  `0x459a6e` by the CUIManager constructor): true only for
-  `dwPlatformId == 2` with `dwMajorVersion < 5`, that is Windows NT 4 and
+- **decided 2026-11-13 by Friday (overnight, for Yankı's review):
+  original non-NT4 branch — Multiplayer Game on the main menu.** The
+  CInterface constructor replaces the main menu's `startMultiplayer`
+  button ("Multiplayer Game", `MainMenu.uil`) by a code-built `practice`
+  button only when `g_50ed74` is set (`0x41e676`), the result of
+  `IsWindowsNTMachine` (`0x47a320`, stored at `0x459a6e`): true only for
+  `dwPlatformId == 2` with `dwMajorVersion < 5`, Windows NT 4 and
   earlier. On Windows 95/98/ME, 2000, XP and later, and under Wine (seen
   2026-11-13 with the retail v1.03 in Wine Staging 11.21), the main menu
-  shows "Multiplayer Game" and opens `MULTIPLAYERTYPE`. No .UIL, text,
-  registry or `dune2000.cfg` value is involved. The port, which has no
-  network play, always takes the NT 4 branch and shows Practice.
+  shows "Multiplayer Game" and opens `MULTIPLAYERTYPE`, whose "Practice"
+  button (`skirmish`) opens the skirmish set-up. The port now does the
+  same; the NT 4 branch stays one line away: `MENU_IS_WINDOWS_NT_MACHINE`
+  in `src/interface/menu.c` ("IsWindowsNTMachine result; the original is
+  false on every target system").
+- **no difference — MULTIPLAYERTYPE without network providers.** Off
+  NT 4 the CUIManager constructor probes WigNet's network types
+  (`0x459a89`: serial / modem `g_50ed78`, network `g_50ed7c`, internet
+  `g_50ed80`); the page constructor (`0x41e9f0`) then replaces
+  `serialModem` by a code-built "Null Modem" button (`CreateWigNet`,
+  `SetValueS2To gNetNetworkType 3`, `SetValueECTo gGameType
+  GameTypeSerial`, `JumpToMenu SERIALLOBBY`) when no serial / modem type
+  was found and removes `network` and `internet` when theirs were not.
+  The port has no network play and finds none, as the original on a
+  machine without them (`MENU_FOUND_SERIAL_MODEM`, `MENU_FOUND_NETWORK`,
+  `MENU_FOUND_INTERNET` in `src/interface/menu.c`): the page shows Null
+  Modem, Practice and Cancel.
+- **deferred — network: the Null Modem button.** It opens the serial
+  lobby (`SERIALLOBBY`) as the original does; the lobby's serial
+  connection needs network play, which is not ported, so nothing
+  connects there.
 - **awaiting decision — fatal errors of the widget constructors (not
   reproduced: they end the program).** A text box whose text has no
   space or break character and does not fit (`0x420798`, 'The string ...

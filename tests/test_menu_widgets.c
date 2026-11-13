@@ -164,6 +164,24 @@ static const char *const SAVES_PAGE =
     "GetGameSaves\n"
     "END_LISTBOX\n";
 
+/* The main menu's and the game type page's buttons the constructor edits
+   (0x41e612 ..), with the commands of MainMenu.uil and MPType.uil. */
+static const char *const MAIN_PAGE =
+    "BUTTON startNewGame\n250, 170\n140, 20\nNoText\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
+    "END_BUTTON\n"
+    "BUTTON startMultiplayer 0\n250, 220\n140, 20\nNoText\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
+    "JumpToMenu MULTIPLAYERTYPE\nEND_BUTTON\n";
+
+static const char *const GAME_TYPE_PAGE =
+    "BUTTON serialModem\n250, 245\n140, 20\nNoText\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
+    "JumpToMenu CONNECTION_TYPE\nEND_BUTTON\n"
+    "BUTTON skirmish\n250, 270\n140, 20\nNoText\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
+    "SetValueS2To gNetNetworkType 0\nSetValueECTo gGameType GameTypeSkirmish\nJumpToMenu SKIRMISH\nEND_BUTTON\n"
+    "BUTTON network\n250, 220\n140, 20\nNoText\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
+    "JumpToMenu IPXLOBBY\nEND_BUTTON\n"
+    "BUTTON internet\n250, 195\n140, 20\nNoText\nRed\nBlack\nRed\nBlack\nWhite\nYellow\nNONE\nNONE\n"
+    "JumpToMenu INETLOGON\nEND_BUTTON\n";
+
 /* ---- frames ---- */
 
 static unsigned now = 1000;
@@ -543,6 +561,30 @@ static void test_exact_colours(MenuSystem *menu, GameData *data, HudAssets *hud)
     free(buffer);
 }
 
+/* Off NT 4 (IsWindowsNTMachine 0x47a320 false) the main menu keeps
+   "Multiplayer Game" (0x41e676); with no network type found the game
+   type page gets Null Modem in Modem / Serial's slot and loses LAN and
+   Internet (0x41e9f0); Practice there leads to the skirmish set-up. */
+static void test_game_type_pages(MenuSystem *menu)
+{
+    EXPECT(menu_open(menu, "MAINMENU"));
+    MenuPage *main_page = menu_top(menu);
+    EXPECT(menu_find_widget(main_page, "startNewGame") == NULL && menu_find_widget(main_page, "practice") == NULL);
+    MenuWidget *multiplayer = menu_find_widget(main_page, "startMultiplayer");
+    EXPECT(multiplayer != NULL && multiplayer->command_count == 1);
+    EXPECT(menu_open(menu, "MULTIPLAYERTYPE"));
+    MenuPage *page = menu_top(menu);
+    EXPECT(page->widget_count == 2 && strcmp(page->widgets[0].name, "null") == 0 && strcmp(page->widgets[1].name, "skirmish") == 0);
+    const MenuWidget *null_modem = &page->widgets[0];
+    EXPECT(null_modem->x == 250 && null_modem->y == 245 && null_modem->width == 140 && null_modem->height == 20);
+    EXPECT(null_modem->command_count == 4 && null_modem->text_id == menu_text_id(menu, "NullModem"));
+    EXPECT(null_modem->colour[0] == menu_colour(menu, "LightRed") && null_modem->colour[5] == menu_colour(menu, "ButtonDownColour"));
+    EXPECT(menu_find_widget(page, "network") == NULL && menu_find_widget(page, "internet") == NULL);
+    EXPECT(page->widgets[1].command_count == 3);
+    menu_close_top(menu);
+    menu_close_top(menu);
+}
+
 static void test_page_index(MenuSystem *menu)
 {
     EXPECT(menu_open(menu, "NO_SUCH_PAGE"));
@@ -559,6 +601,8 @@ int main(void)
     write_file(TEST_ROOT "/UI_DATA/widgets.uil", WIDGETS_PAGE);
     write_file(TEST_ROOT "/UI_DATA/cover.uil", COVER_PAGE);
     write_file(TEST_ROOT "/UI_DATA/saves.uil", SAVES_PAGE);
+    write_file(TEST_ROOT "/UI_DATA/main.uil", MAIN_PAGE);
+    write_file(TEST_ROOT "/UI_DATA/mptype.uil", GAME_TYPE_PAGE);
     write_bmp(TEST_ROOT "/UI_GFX/pic.bmp", 12, 14);
     write_bmp(TEST_ROOT "/UI_GFX/strip.bmp", 40, 10);
 
@@ -568,10 +612,12 @@ int main(void)
         data.palette.green[i] = (uint8_t)(i / 2);
         data.palette.blue[i] = (uint8_t)(255 - i);
     }
-    static const char *const texts[][2] = {{"NoText", ""}, {"Long", "aaa bbb ccc ddd"}, {"EmptySlot", "Empty"}};
-    build_strings(&data.text, texts, 3);
-    static const char *const menus[][2] = {{"WIDGETS", "widgets.uid"}, {"COVER", "cover.uid"}, {"SAVES", "saves.uid"}};
-    build_menus(&data.menus, menus, 3);
+    static const char *const texts[][2] = {{"NoText", ""}, {"Long", "aaa bbb ccc ddd"}, {"EmptySlot", "Empty"},
+                                           {"NullModem", "Null Modem"}};
+    build_strings(&data.text, texts, 4);
+    static const char *const menus[][2] = {{"WIDGETS", "widgets.uid"}, {"COVER", "cover.uid"}, {"SAVES", "saves.uid"},
+                                           {"MAINMENU", "main.uid"}, {"MULTIPLAYERTYPE", "mptype.uid"}};
+    build_menus(&data.menus, menus, 5);
     build_colours(&data.colours);
 
     static Font font;
@@ -599,6 +645,7 @@ int main(void)
     test_saves_from_files(menu);
     test_page_index(menu);
     test_exact_colours(menu, &data, &hud);
+    test_game_type_pages(menu);
     menu_free(menu);
     free(menu);
     printf("menu widgets ok\n");

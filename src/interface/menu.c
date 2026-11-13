@@ -747,16 +747,69 @@ bool menu_set_background(MenuSystem *menu, MenuPage *page, const char *name)
     return true;
 }
 
-/* Changes the original makes in code after loading certain pages, with the
-   debug flag 0x794160 clear (retail): the globe loses its prev / next
-   buttons, the main menu its startNewGame shortcut. The original replaces
-   startMultiplayer by a "Practice" button that opens the skirmish page
-   only when IsWindowsNTMachine (0x47a320) is true, which is Windows NT 4
-   and earlier (g_50ed74, 0x459a6e); on Windows 9x, 2000 and later, and
-   under Wine, the main menu keeps "Multiplayer Game". The port, which has
-   no network play, always shows Practice (ADR 0004,
-   docs/KNOWN-DIFFERENCES.md). The new button takes the first free button
-   slot, the one startMultiplayer left (CInterface::AddButton 0x41fe10). */
+/* IsWindowsNTMachine (0x47a320) as the port answers it. The original asks
+   GetVersionEx at every start (CUIManager 0x459a65, g_50ed74): true only
+   on Windows NT 4 and earlier, false on Windows 9x, 2000 and later and
+   under Wine, so false on every system the port targets. Set it to true
+   to get the NT 4 main menu, "Practice" in place of "Multiplayer Game". */
+#define MENU_IS_WINDOWS_NT_MACHINE false
+
+/* The network types the original's probe finds when it is not on NT 4
+   (0x459a89: WigNet's list, g_50ed78 serial / modem, g_50ed7c network,
+   g_50ed80 internet). The port has no network play, so it finds none, as
+   the original does on a machine without them; on NT 4 the original
+   skips the probe and keeps all three 0 (0x459a6e). */
+#define MENU_FOUND_SERIAL_MODEM false
+#define MENU_FOUND_NETWORK false
+#define MENU_FOUND_INTERNET false
+
+/* A button the constructor builds by code in place of `old_name`
+   (CInterface::AddButton 0x41fe10): the old button's rectangle, else the
+   default one; the standard colours of those buttons; the pictures
+   `picture` + "_up" / "_dn"; the commands written straight into its list.
+   The old button is removed first and the new one takes its slot, the
+   first free one. */
+static void replace_button(MenuSystem *menu, MenuPage *page, const char *old_name, const char *name, const char *text,
+                           const char *picture, const ClipRect *fallback, const char *const commands[], int command_count)
+{
+    MenuWidget *old = menu_find_widget_of_type(page, old_name, WIDGET_BUTTON);
+    MenuWidget button;
+    memset(&button, 0, sizeof button);
+    button.type = WIDGET_BUTTON;
+    button.x = old != NULL ? old->x : fallback->left;
+    button.y = old != NULL ? old->y : fallback->top;
+    button.width = old != NULL ? old->width : fallback->right - fallback->left;
+    button.height = old != NULL ? old->height : fallback->bottom - fallback->top;
+    snprintf(button.name, sizeof button.name, "%s", name);
+    button.text_id = menu_find_text_id(menu, text);
+    button.text_id2 = -1;
+    static const char *const COLOURS[] = {"LightRed", "VDarkRed", "Red", "DarkRed", "ButtonUpColour", "ButtonDownColour"};
+    for (int i = 0; i < 6; i++) button.colour[i] = menu_colour(menu, COLOURS[i]);
+    char picture_name[MENU_NAME_LENGTH];
+    snprintf(picture_name, sizeof picture_name, "%s_up", picture);
+    button.image[0] = sized_picture(menu, page, &button, picture_name);
+    snprintf(picture_name, sizeof picture_name, "%s_dn", picture);
+    button.image[1] = sized_picture(menu, page, &button, picture_name);
+    button.distinct_pictures = true;
+    for (int i = 0; i < command_count; i++) menu_widget_add_command(&button, commands[i]);
+    if (old != NULL) {
+        menu_list_free_entries(old);
+        *old = button;
+    } else {
+        MenuWidget *added = append_widget(page, WIDGET_BUTTON, name, button.x, button.y, button.width, button.height);
+        if (added != NULL) *added = button;
+    }
+    grow_bounds(page, &button);
+}
+
+/* Changes the original makes in code after loading certain pages
+   (CInterface constructor 0x41e612 ..), with the debug flag 0x794160
+   clear (retail): the globe loses its prev / next buttons; the main menu
+   its startNewGame shortcut, and on NT 4 its startMultiplayer button
+   becomes "Practice" (0x41e676); the network types that were not found
+   change MULTIPLAYERTYPE (0x41e9f0): without serial / modem providers
+   serialModem becomes a "NullModem" button for the serial lobby, without
+   network or internet providers those buttons are removed. */
 static void post_process_page(MenuSystem *menu, MenuPage *page)
 {
     if (strcmp(page->name, "GLOBE") == 0) {
@@ -765,34 +818,22 @@ static void post_process_page(MenuSystem *menu, MenuPage *page)
     }
     if (strcmp(page->name, "MAINMENU") == 0) {
         remove_widget(page, "startNewGame", WIDGET_BUTTON);
-        /* the default box 250, 220, 140, 20 (0x41e676), else the old button's */
-        MenuWidget *multiplayer = menu_find_widget_of_type(page, "startMultiplayer", WIDGET_BUTTON);
-        MenuWidget practice;
-        memset(&practice, 0, sizeof practice);
-        practice.type = WIDGET_BUTTON;
-        practice.x = multiplayer != NULL ? multiplayer->x : 0xfa;
-        practice.y = multiplayer != NULL ? multiplayer->y : 0xdc;
-        practice.width = multiplayer != NULL ? multiplayer->width : 0x8c;
-        practice.height = multiplayer != NULL ? multiplayer->height : 0x14;
-        snprintf(practice.name, sizeof practice.name, "practice");
-        practice.text_id = menu_find_text_id(menu, "Practice");
-        practice.text_id2 = -1;
-        static const char *const COLOURS[] = {"LightRed", "VDarkRed", "Red", "DarkRed", "ButtonUpColour", "ButtonDownColour"};
-        for (int i = 0; i < 6; i++) practice.colour[i] = menu_colour(menu, COLOURS[i]);
-        practice.image[0] = sized_picture(menu, page, &practice, "but4_up");
-        practice.image[1] = sized_picture(menu, page, &practice, "but4_dn");
-        practice.distinct_pictures = true;
-        menu_widget_add_command(&practice, "SetValueS2To gNetNetworkType 0");
-        menu_widget_add_command(&practice, "SetValueECTo gGameType GameTypeSkirmish");
-        menu_widget_add_command(&practice, "JumpToMenu SKIRMISH");
-        if (multiplayer != NULL) {
-            *multiplayer = practice;
-        } else {
-            MenuWidget *added = append_widget(page, WIDGET_BUTTON, "practice", practice.x, practice.y, practice.width,
-                                              practice.height);
-            if (added != NULL) *added = practice;
+        if (MENU_IS_WINDOWS_NT_MACHINE) {
+            static const ClipRect DEFAULT_BOX = {0xfa, 0xdc, 0xfa + 0x8c, 0xdc + 0x14};
+            static const char *const COMMANDS[] = {"SetValueS2To gNetNetworkType 0", "SetValueECTo gGameType GameTypeSkirmish",
+                                                   "JumpToMenu SKIRMISH"};
+            replace_button(menu, page, "startMultiplayer", "practice", "Practice", "but4", &DEFAULT_BOX, COMMANDS, 3);
         }
-        grow_bounds(page, &practice);
+    }
+    if (strcmp(page->name, "MULTIPLAYERTYPE") == 0) {
+        if (!MENU_FOUND_SERIAL_MODEM) {
+            static const ClipRect DEFAULT_BOX = {0xfa, 0xc8, 0xfa + 0x8c, 0xc8 + 0x14};
+            static const char *const COMMANDS[] = {"CreateWigNet", "SetValueS2To gNetNetworkType 3",
+                                                   "SetValueECTo gGameType GameTypeSerial", "JumpToMenu SERIALLOBBY"};
+            replace_button(menu, page, "serialModem", "null", "NullModem", "but1", &DEFAULT_BOX, COMMANDS, 4);
+        }
+        if (!MENU_FOUND_NETWORK) remove_widget(page, "network", WIDGET_BUTTON);
+        if (!MENU_FOUND_INTERNET) remove_widget(page, "internet", WIDGET_BUTTON);
     }
 }
 

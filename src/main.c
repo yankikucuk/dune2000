@@ -1708,7 +1708,18 @@ static bool headless_click(Session *session, int x, int y, unsigned *now, int *f
     return headless_frame(session, &input, now, frame_count);
 }
 
-/* The skirmish as a player starts it: the main menu, the SKIRMISH page with
+/* Click the centre of a button of the top page; false when the page has
+   no such button or the loop ends. */
+static bool headless_click_button(Session *session, const char *name, unsigned *now, int *frame_count)
+{
+    MenuPage *page = menu_top(&session->menu);
+    MenuWidget *button = page != NULL ? menu_find_widget_of_type(page, name, WIDGET_BUTTON) : NULL;
+    if (button == NULL) return false;
+    return headless_click(session, button->x + button->width / 2, button->y + button->height / 2, now, frame_count);
+}
+
+/* The skirmish as a player starts it: the main menu's "Multiplayer Game",
+   "Practice" on MULTIPLAYERTYPE, the SKIRMISH page with
    the values of a new dune2000.cfg (or the opponents given on top), the
    first map of the list, Start, then the loop's own frames: LOADING, the
    deferred start and SKIRMISH_TEST_FRAMES frames of play. Passes when the
@@ -1719,14 +1730,15 @@ static int run_skirmish_test(Session *session)
     MenuSystem *menu = &session->menu;
     const char *wanted = session->options->skirmish_test;
     if (strcmp(wanted, "defaults") != 0) menu_set_int(menu, "gNetAIPlayers", wanted[0] - '0');
-    /* what the main menu's Practice button sets before it opens SKIRMISH;
-       StartGame (0x461fc0) starts only a skirmish */
-    menu_set_int(menu, "gNetNetworkType", 0);
-    menu_set_int(menu, "gGameType", GAME_TYPE_SKIRMISH);
     menu_open(menu, "MAINMENU");
-    if (!menu_open(menu, "SKIRMISH")) return 1;
     unsigned now = 0;
     int frame_count = 0;
+    /* StartGame (0x461fc0) starts only a skirmish: the Practice button of
+       MULTIPLAYERTYPE sets gNetNetworkType 0 and GameTypeSkirmish */
+    if (!headless_click_button(session, "startMultiplayer", &now, &frame_count)) return 1;
+    if (menu_top(menu) == NULL || strcmp(menu_top(menu)->name, "MULTIPLAYERTYPE") != 0) return 1;
+    if (!headless_click_button(session, "skirmish", &now, &frame_count)) return 1;
+    if (menu_top(menu) == NULL || strcmp(menu_top(menu)->name, "SKIRMISH") != 0) return 1;
     MenuPage *page = menu_top(menu);
     MenuWidget *map_list = menu_find_widget(page, "mapList");
     MenuWidget *start = menu_find_widget(page, "start");

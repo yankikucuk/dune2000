@@ -89,8 +89,8 @@ Commits `313db09` .. the documentation commit; new files
 
 The main menu was compared with the original under Wine (v1.03, Wine
 Staging 11.21): identical except "Multiplayer Game", which the original
-shows on every system but Windows NT 4 and earlier (KNOWN-DIFFERENCES,
-ADR 0004).
+shows on every system but Windows NT 4 and earlier; since the third pass
+the port shows it too (KNOWN-DIFFERENCES, ADR 0004).
 
 ## What changed in the first pass
 
@@ -144,8 +144,6 @@ DIFFERENT-kept):
 
 - the redraw model: the port draws every page completely each frame
   (0x424630, 0x45a560, 0x46aba0); what shows on screen is modelled;
-- Practice on the main menu (0x41db10, ADR 0004): the original shows it
-  only on Windows NT 4 and earlier;
 - fatal errors and out-of-bounds reads not reproduced: AnimateGlobe's
   empty reveal (0x414ad0), the animation's 0 fps (0x475240), the
   too-long text box, value bars with an empty range, the endless
@@ -229,7 +227,7 @@ First pass:
 | 0x00415140 | `GlobeHitTest_415140` | globe.md | globe.c | DIFFERENT-kept | even-odd ray cast for PtInRegion (edge pixels, KNOWN-DIFFERENCES) |
 | 0x00415200 | `GlobePrevMission_415200` | globe.md | menu_commands.c run_command | FIXED | navigates only above mission 1 |
 | 0x00415230 | `GlobeNextMission_415230` | globe.md | menu_commands.c run_command | FIXED | navigates only below mission 9 |
-| 0x0041db10 | `CInterface_ctor_41db10` | interface-constructor.md | menu.c menu_open, post_process_page | DIFFERENT-kept | PRECAP / RECAP take the file name, unknown page is row 0, bounds start (640, 400, 0, 0) fixed; Practice kept (IsWindowsNTMachine, ADR 0004) |
+| 0x0041db10 | `CInterface_ctor_41db10` | interface-constructor.md | menu.c menu_open, post_process_page | FIXED | PRECAP / RECAP take the file name, unknown page is row 0, bounds start (640, 400, 0, 0) fixed; third pass: the non-NT4 main menu keeps "Multiplayer Game" (`MENU_IS_WINDOWS_NT_MACHINE`, ADR 0004), MULTIPLAYERTYPE post-processed as with no network type found (0x41e9f0: Null Modem, no LAN / Internet) |
 | 0x0041f170 | `CInterface_dtor_41f170` | interface-page.md | menu.c destroy_page | FIXED | NONAME refill, leaving transition |
 | 0x0041f5b0 | `CInterface_OnLButtonDblClk_41f5b0` | interface-page.md | menu.c double_click | MISSING->ADDED | list boxes under the pointer, dbl 1; no button press for the second click |
 | 0x0041f600 | `CInterface_OnRButtonDblClk_41f600` | interface-page.md | menu.c double_click | MISSING->ADDED | list boxes under the pointer, dbl 0 |
@@ -616,7 +614,7 @@ First pass:
 | 0x00479e00 | `MapFileExists_479e00` | map-list.md | menu_commands.c map_file_exists | EXACT | the port's GetMapList uses the same test |
 | 0x00479e60 | `IsMapAvailable_479e60` | map-list.md | - | N/A-in-port | only the network player list calls it |
 | 0x00479ee0 | `SetGameBitsPerPixel_479ee0` | players-and-colours.md | menu_variables.c run_callback | FIXED | changed flag toggled (quirk kept) |
-| 0x0047a320 | `IsWindowsNTMachine` | player-slots.md | - | N/A-in-port | Windows version test; the port takes the no-DirectPlay main menu (ADR 0004) |
+| 0x0047a320 | `IsWindowsNTMachine` | player-slots.md | menu.c `MENU_IS_WINDOWS_NT_MACHINE` | N/A-in-port | Windows version test; the port answers false, the original's result on every target system (ADR 0004) |
 | 0x0047a430 | `DisableStartButton` | player-slots.md | - | N/A-in-port | returns at once on SKIRMISH; lobby pages only otherwise |
 | 0x0047aa70 | `HasSaveInSlot0_47aa70` | game-options.md | menu_commands.c menu_has_save_in_slot0 | FIXED | S0 / P0 file of the game type |
 | 0x0047ab60 | `RetryCDInDrive_47ab60` | game-options.md | menu_commands.c run_command | FIXED | the CD is always found: BackMenu queued |

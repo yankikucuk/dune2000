@@ -62,9 +62,17 @@ the port does not have, the substitution is explicit:
   0x459a6e): true for Windows NT 4 and earlier only (platform id 2,
   major version below 5). Windows 9x, 2000, XP and later, and Wine (seen
   2026-11-13), show "Multiplayer Game"; no .UIL, text, registry or
-  dune2000.cfg value decides it. Network play is deferred, so the port
-  always takes the Practice branch (awaiting decision,
-  docs/KNOWN-DIFFERENCES.md).
+  dune2000.cfg value decides it. Decided 2026-11-13 by Friday
+  (overnight, for Yankı's review): the port takes the original non-NT4
+  branch. The main menu shows "Multiplayer Game", which opens
+  MULTIPLAYERTYPE; the skirmish set-up is reached through its "Practice"
+  button, as on the original. The NT 4 branch stays behind one constant,
+  `MENU_IS_WINDOWS_NT_MACHINE` in `src/interface/menu.c` (false: the
+  original's result on every target system). MULTIPLAYERTYPE is
+  post-processed as the original does when its network probe (0x459a89)
+  finds no network type: Null Modem in place of Modem / Serial, no LAN
+  and no Internet button (`MENU_FOUND_*`). The serial lobby behind Null
+  Modem needs network play and is deferred (docs/KNOWN-DIFFERENCES.md).
 - **Network and CD checks.** Their commands parse and do nothing; the
   CD check always passes.
 - **Jukebox.** `GetCDTracks`, `PlayCDTrack`, `StopCDTrack` and
@@ -100,8 +108,8 @@ engine-spec-v2 is `docs/coverage-v2/menus-ui-engine.md`.
 | Code-built page parts | exact (0x427da0, 0x425dc0, 0x425380, 0x425630) |
 | Saved games | **awaiting decision**: the port's own save format (ADR 0002), the save list read from ten cached slots instead of the S<n> / P<n> files per game type (0x45db60), no header-only saves from the menus (0x45d386), no disk-space test (0x45d080) |
 | `PlaySample` | exact: code 0xd3 has no handler in any executor (case 116) |
-| Main menu without network | **awaiting decision**: the original replaces `startMultiplayer` by Practice only on Windows NT 4 and earlier (IsWindowsNTMachine 0x47a320 -> g_50ed74, 0x41e676); elsewhere, Wine included, it shows Multiplayer Game; with network play deferred the port always shows Practice |
+| Main menu without network | **decided 2026-11-13 by Friday (overnight, for Yankı's review)**: the original non-NT4 branch, "Multiplayer Game" to MULTIPLAYERTYPE and its Practice button (IsWindowsNTMachine 0x47a320 -> g_50ed74, 0x41e676; `MENU_IS_WINDOWS_NT_MACHINE` false); MULTIPLAYERTYPE as with no network type found (0x41e9f0); the serial lobby is deferred with network play |
 | Network and CD checks | **awaiting decision**: the CD is always found (CheckForCD 0x47af60, RetryCDInDrive queues BackMenu); network, modem and online commands do what their single-player path does, which for most is nothing |
 | Jukebox | **awaiting decision**: the list is sorted by file name, and a row plays its own file, where the original plays the n-th `.aud` of all files (0x45e610, 0x45e8d0) |
-| Tooltip colours in 16-bit mode | **awaiting decision** (in-game interface, area 9) |
+| Tooltip and menu colours in 16-bit mode | exact: the `0x00RRGGBB` colours as ColourToPixel16 words (area 9 `HudPen`, area 8 `menu_pen`) |
 | Page music | moved to the application: `main.c` follows the top page as OpenPage / ClosePage do (0x45b88b, 0x45b2e2) |
