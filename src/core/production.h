@@ -113,9 +113,6 @@ typedef struct FactoryExit {
     int waypoint_x, waypoint_y;
 } FactoryExit;
 
-/* 0x42ab00: the factory that builds a unit template (NO_OBJECT when none);
-   with `spawn` the unit is created at the exit tile when it is free. */
-uint16_t production_factory_for(struct World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit);
 
 /* The factory search of 0x42ab00 alone, without creating a unit: returns
    the serving factory (NO_OBJECT when none) and fills `exit` with its exit

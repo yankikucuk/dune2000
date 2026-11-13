@@ -363,87 +363,105 @@ void production_forget_new_options(Side *side)
 
 /* ---- the production records ---- */
 
-static void clear_record(ProductionRecord *record)
+/* A pick fills a record (0x43da36, 0x43cffe, 0x43edb6): the type, the
+   progress, the previous progress, both paid totals and the hold mark;
+   the building pick also clears its pending-placement byte +0x2652d.
+   Byte +0x11 of a unit entry (the launch mark) is not touched. */
+static void start_record(ProductionRecord *record, int type)
 {
-    record->type = -1;
+    record->type = (int16_t)type;
     record->progress = 0;
-    record->drawn_progress = 0;
+    record->previous_progress = 0;
     record->paid_running_total = 0;
     record->paid = 0;
     record->on_hold = 0;
-    record->placement_pending = 0;
 }
 
-/* The float at 0x4c6378, about 1 / 0x5a00: a slice costs step x scale x cost. */
+static uint16_t record_progress(const ProductionRecord *record)
+{
+    return (uint16_t)record->progress;
+}
+
+/* The float at 0x4c6378 (0x38360b61), 1 / 0x5a00 rounded to float. */
 #define SLICE_SCALE 4.340277882874943e-05f
 
-/* Advance a record by `step` and pay the slice (ProductionTick 0x42e6ff,
-   0x42e897, 0x42eaad): the running total of the exact slices is kept as
-   a float32, the slice due is the truncated new total minus what was
-   paid, the last slice the rest of the cost. A refused payment only
-   stops the record this tick. Returns false when the side could not pay. */
-static bool advance_record(Side *side, ProductionRecord *record, int step, int32_t cost)
+/* The money of one production step (0x42e6ad..0x42e75f, 0x42e84a..0x42e8e5,
+   0x42ea52..0x42eb09): x = step x scale x cost in x87 extended precision
+   (exact in a double for every step and price that fits the records), the
+   charge is the truncated x plus the float total minus the whole credits
+   paid, and the step that reaches 0x5a00 (a 32-bit sum) pays the rest.
+   On a paid step the float total becomes (float)((float)x + total).
+   Returns false (nothing changed) when Spend refuses. */
+static bool pay_step(Side *side, ProductionRecord *record, uint32_t step, int32_t cost, int32_t *charge_out)
 {
-    if (record->on_hold || record->progress >= PROGRESS_COMPLETE || step <= 0) return true;
-    double slice = (double)step * (double)SLICE_SCALE * (double)cost;    /* x87 extended in the original */
-    int32_t due = (int32_t)(slice + (double)record->paid_running_total) - record->paid;
-    int next = record->progress + step;
-    if (next >= PROGRESS_COMPLETE) {
-        next = PROGRESS_COMPLETE;
-        due = cost - record->paid;
-    }
-    if (!credits_take(side, due)) return false;
-    record->paid_running_total = (float)((double)(float)slice + (double)record->paid_running_total);
-    record->paid += due;
-    record->progress = (int16_t)next;
+    double x = (double)step * (double)SLICE_SCALE * (double)cost;
+    float slice = (float)x;
+    int32_t charge = (int32_t)(x + (double)record->paid_running_total) - record->paid;
+    if (step + record_progress(record) >= PROGRESS_COMPLETE) charge = cost - record->paid;
+    if (!credits_take(side, charge)) return false;
+    record->paid_running_total = (float)((double)slice + (double)record->paid_running_total);
+    *charge_out = charge;
     return true;
 }
 
+/* A cancel's refund (0x43dbc6, 0x43d25c, 0x43eee2, 0x4551ea, 0x455289,
+   0x42e9dc): price x progress / 0x5a00 in unsigned 32 bits, to the cash
+   drip, whatever was really charged. */
+static void refund_by_progress(Side *side, int32_t price, const ProductionRecord *record)
+{
+    uint32_t product = (uint32_t)record_progress(record) * (uint32_t)price;
+    credits_add_cash(side, (int32_t)(product / (uint32_t)PROGRESS_COMPLETE));
+}
+
+/* The building record keeps the building type (the group); the original
+   keeps the side's template of it, MyVersionOfBuilding's answer. */
+static int building_record_template(const World *world, const Side *side, const ProductionRecord *record)
+{
+    return building_house_version(world, side, record->type);
+}
+
+/* ModelBuildBuildingPick (0x43da00): an empty record starts with the
+   type, on hold with LOWMONEY (urgent) when the real pools are empty,
+   else BUILDING; a busy record of any type is only resumed from hold,
+   and only with money. */
 bool production_pick_building(World *world, Side *side, int type_id)
 {
     ProductionRecord *record = &side->building_build;
-    if (type_id < 0 || type_id >= TYPE_COUNT || side->buildable_building[type_id] < 0) return false;
-    if (record->type != -1) {
-        /* 0x43dac8: a click on any building icon resumes the held record,
-           but only with money; a running one is left alone */
-        if (!record->on_hold || credits_real(side) == 0) return false;
-        record->on_hold = 0;
+    /* 'buildingType >= kMaxAllowableBuildingTypes' ends the program */
+    if (type_id < 0 || type_id >= TYPE_COUNT) return false;
+    if (record->type < 0) {
+        start_record(record, type_id);
+        record->placement_pending = 0;    /* +0x2652d */
+        if (credits_real(side) == 0) {
+            record->on_hold = 1;
+            world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
+            return true;
+        }
         world_announce(world, side->index, MESSAGE_BUILDING);
         return true;
     }
-    clear_record(record);
-    record->type = (int16_t)type_id;
-    if (credits_real(side) == 0) {
-        /* 0x43da82 .. 0x43da97: the record waits on hold and the house says
-           LOWMONEY through 0x458840(..., 1, 0, 0), without the interval */
-        record->on_hold = 1;
-        world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
-    } else {
-        world_announce(world, side->index, MESSAGE_BUILDING);
-    }
+    if (!record->on_hold || credits_real(side) == 0) return false;    /* 0x43dac8 */
+    record->on_hold = 0;
+    world_announce(world, side->index, MESSAGE_BUILDING);
     return true;
 }
 
-static void refund_record(World *world, Side *side, ProductionRecord *record, int32_t cost)
-{
-    (void)world;
-    credits_add_cash(side, (int32_t)((int64_t)cost * record->progress / PROGRESS_COMPLETE));
-}
-
+/* ModelBuildBuildingCancel (0x43db30): a running, unfinished record goes
+   on hold (ONHOLD); a held or finished one is refunded by progress at the
+   record's own price and emptied (only its type), CANCELLED. */
 void production_cancel_building(World *world, Side *side, int type_id)
 {
     ProductionRecord *record = &side->building_build;
-    if (record->type == -1 || record->type != type_id) return;    /* 0x43db52 */
-    if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
+    if (type_id != record->type) return;    /* 0x43db52 */
+    if (!record->on_hold && record_progress(record) < PROGRESS_COMPLETE) {
         record->on_hold = 1;
         world_announce(world, side->index, MESSAGE_ON_HOLD);
         return;
     }
-    int template_index = side->buildable_building[record->type];
-    if (template_index >= 0) {
-        refund_record(world, side, record, production_building_cost(world, side, template_index, 0));
-    }
-    clear_record(record);
+    if (record->type < 0) return;    /* 'Invalid index' ends the program */
+    int template_index = building_record_template(world, side, record);
+    if (template_index >= 0) refund_by_progress(side, production_building_cost(world, side, template_index, 0), record);
+    record->type = -1;
     world_announce(world, side->index, MESSAGE_CANCELLED);
 }
 
@@ -510,114 +528,111 @@ void production_charge_palace_items(World *world, Side *side)
     }
 }
 
+/* ModelBuildUnitPick (0x43cf80): a template already in one of the ten
+   entries is only resumed (from hold, with money unless the unit is free;
+   TRAINING or BUILDING for any class); a new one needs CanUnitBeBuilt and
+   the first entry whose type is -1, starts on hold without money
+   (LOWMONEY) and is announced, palace items silently. */
 bool production_pick_unit(World *world, Side *side, int template_index)
 {
-    /* order 39 (0x43cf80) */
     if (template_index < 0 || template_index >= templates_of(world)->unit_count) return false;
     const UnitTemplate *template = &templates_of(world)->units[template_index];
-    if (side->buildable_unit[template->type_id] != template_index) return false;
     for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
         ProductionRecord *record = &side->unit_queue[i];
         if (record->type != template_index) continue;
-        /* already queued: a click resumes it when it is on hold (not without
-           money for a unit that costs something, 0x43d154), else nothing */
+        /* 0x43d13f */
         if (!record->on_hold) return false;
         if (credits_real(side) == 0 && template->cost != 0) return false;
         record->on_hold = 0;
-        /* 0x43d182: the resume voice has no kind test, palace items too */
         world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
         return true;
     }
     if (!production_can_build_unit(world, side, template_index)) return false;
-    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
-        ProductionRecord *record = &side->unit_queue[i];
-        if (record->type != -1) continue;
-        clear_record(record);
-        record->type = (int16_t)template_index;
-        /* without money the record waits on hold with LOWMONEY, queued as
-           0x458840(..., 1, 0, 0) without the interval (0x43d08b); palace
-           items start without a word (0x43d06b, 0x43d0c8) */
-        bool silent = is_palace_item(template->special_kind);
-        if (credits_real(side) == 0) {
-            record->on_hold = 1;
-            if (!silent) world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
-        } else if (!silent) {
-            world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
-        }
+    int free_entry = 0;
+    while (free_entry < UNIT_QUEUE_SLOTS && side->unit_queue[free_entry].type != -1) free_entry++;
+    if (free_entry >= UNIT_QUEUE_SLOTS) return false;    /* 'MAX_BUILDABLE_UNITS exceeded' ends the program */
+    ProductionRecord *record = &side->unit_queue[free_entry];
+    start_record(record, template_index);
+    bool silent = is_palace_item(template->special_kind);
+    if (credits_real(side) == 0) {
+        record->on_hold = 1;
+        if (!silent) world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
         return true;
     }
-    return false;    /* "MAX_BUILDABLE_UNITS exceeded" */
+    if (!silent) world_announce(world, side->index, template->infantry ? MESSAGE_TRAINING : MESSAGE_BUILDING);
+    return true;
 }
 
+/* ModelBuildUnitCancel (0x43d1c0): only entries 0..7 are searched; a
+   running entry short of 0x5a00 goes on hold, a held or finished one is
+   refunded by progress and emptied (only its type). */
 void production_cancel_unit(World *world, Side *side, int template_index)
 {
     for (int i = 0; i < 8; i++) {
         ProductionRecord *record = &side->unit_queue[i];
         if (record->type != template_index) continue;
-        if (!record->on_hold && record->progress < PROGRESS_COMPLETE) {
+        if (!record->on_hold && record_progress(record) != PROGRESS_COMPLETE) {
             record->on_hold = 1;
             world_announce(world, side->index, MESSAGE_ON_HOLD);
             return;
         }
-        refund_record(world, side, record, production_unit_cost(world, side, template_index));
-        clear_record(record);
+        refund_by_progress(side, production_unit_cost(world, side, template_index), record);
+        record->type = -1;
         world_announce(world, side->index, MESSAGE_CANCELLED);
         return;
     }
 }
 
+/* ModelUpgradePick (0x43ed70): refused unless CanUpgrade; an empty
+   record starts (on hold with LOWMONEY without money), a busy one is only
+   resumed from hold with money; BUILDUPGRADE. The original keeps the
+   side's template of the group in the record (0x43edc4); the port keeps
+   the group, which names it. */
 bool production_pick_upgrade(World *world, Side *side, int type_id)
 {
-    /* ModelUpgradePick (0x43ed70): a new upgrade starts with S_BUILDUPGRADE,
-       or waits on hold with S_LOWMONEY when the side has no money, queued
-       as 0x458760(id, 1, 0, 0) without the 2000-tick interval (0x43ee19);
-       a click while one is on hold resumes it (with money) and says
-       S_BUILDUPGRADE. The original keeps the template of the side's version
-       in the record (0x43edc4); the port keeps the type, which names it. */
     ProductionRecord *record = &side->upgrade_build;
-    if (!production_can_upgrade(world, side, type_id)) return false;    /* 0x42b0b0 */
-    if (record->type != -1) {
-        if (!record->on_hold || credits_real(side) == 0) return false;
-        record->on_hold = 0;
+    if (type_id >= TYPE_COUNT) return false;    /* 'buildingGroupType >= ...' ends the program */
+    if (!production_can_upgrade(world, side, type_id)) return false;
+    if (record->type < 0) {
+        start_record(record, type_id);
+        if (credits_real(side) == 0) {
+            record->on_hold = 1;
+            world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
+            return true;
+        }
         world_announce(world, side->index, MESSAGE_BUILD_UPGRADE);
         return true;
     }
-    clear_record(record);
-    record->type = (int16_t)type_id;
-    if (credits_real(side) == 0) {
-        record->on_hold = 1;
-        world_announce(world, side->index, MESSAGE_LOW_MONEY_AT_ONCE);
-    } else {
-        world_announce(world, side->index, MESSAGE_BUILD_UPGRADE);
-    }
+    if (!record->on_hold || credits_real(side) == 0) return false;    /* 0x43ee4a */
+    record->on_hold = 0;
+    world_announce(world, side->index, MESSAGE_BUILD_UPGRADE);
     return true;
 }
 
+/* ModelUpgradeCancel (0x43eeb0): no progress test; a held upgrade is
+   refunded and emptied (only its type, CANCELLED), a running one goes on
+   hold (ONHOLD). */
 void production_cancel_upgrade(World *world, Side *side, int type_id)
 {
-    /* order 46 (0x43eeb0): a running upgrade goes on hold (S_ONHOLD), a
-       held one is refunded cost x progress / 0x5a00 and dropped
-       (S_CANCELLED); an upgrade never waits finished, so the original has
-       no progress test */
     ProductionRecord *record = &side->upgrade_build;
-    if (record->type == -1 || record->type != type_id) return;    /* 0x43eecd */
-    if (!record->on_hold) {
-        record->on_hold = 1;
-        world_announce(world, side->index, MESSAGE_ON_HOLD);
+    if (type_id != record->type) return;    /* 0x43eecd */
+    if (record->on_hold) {
+        int template_index = building_house_version(world, side, record->type);
+        if (template_index >= 0) {
+            /* 0x43eee2: the order's parameter is the slot's template index
+               (0x42e1a4), and the level is read with it as if it were the
+               group, so the price is that of the level after
+               upgrade_level[template index] (original defect, kept as
+               original, docs/KNOWN-DIFFERENCES.md) */
+            int level = side->upgrade_level[template_index] + 1;
+            refund_by_progress(side, production_building_cost(world, side, template_index, level), record);
+        }
+        record->type = -1;
+        world_announce(world, side->index, MESSAGE_CANCELLED);
         return;
     }
-    int template_index = building_house_version(world, side, record->type);
-    if (template_index >= 0) {
-        /* 0x43eee2: the order's parameter is the slot's template index
-           (0x42e1a4), and the level is read with it as if it were the type
-           id, so the price is that of the level after
-           upgrade_level[template index] (original defect, kept as original,
-           docs/KNOWN-DIFFERENCES.md) */
-        int level = side->upgrade_level[template_index] + 1;
-        refund_record(world, side, record, production_building_cost(world, side, template_index, level));
-    }
-    clear_record(record);
-    world_announce(world, side->index, MESSAGE_CANCELLED);
+    record->on_hold = 1;
+    world_announce(world, side->index, MESSAGE_ON_HOLD);
 }
 
 /* The primary factories 0x42ab00 tries for a unit's factory type id
@@ -713,106 +728,145 @@ uint16_t production_find_factory(World *world, Side *side, int template_index, b
     return NO_OBJECT;
 }
 
-uint16_t production_factory_for(World *world, Side *side, int template_index, bool spawn, uint16_t *out_unit)
+/* The building record of DoIconBuild (0x42e670..0x42e7d4). */
+static void tick_building_record(World *world, Side *side)
 {
-    if (out_unit) *out_unit = NO_OBJECT;
-    FactoryExit exit;
-    uint16_t chosen = production_find_factory(world, side, template_index, spawn, &exit);
-    if (!spawn) return chosen;
-    /* every exit blocked: retried next tick; the caller still gets the
-       factory that animates, for its busy flag */
-    if (chosen == NO_OBJECT) return production_find_factory(world, side, template_index, false, NULL);
-    uint16_t unit = unit_spawn(world, side->index, template_index, exit.exit_x, exit.exit_y, exit.waypoint_x,
-                               exit.waypoint_y, 0, 0);
-    if (out_unit) *out_unit = unit;
-    return chosen;
+    ProductionRecord *record = &side->building_build;
+    if (record->type < 0 || record_progress(record) >= PROGRESS_COMPLETE || record->on_hold) return;
+    int template_index = building_record_template(world, side, record);
+    if (template_index < 0) return;    /* MyVersionOfBuilding's error ends the program */
+    uint32_t speed = (uint32_t)production_building_factor(world, side);
+    uint32_t step = (uint32_t)templates_of(world)->buildings[template_index].build_step[0] * speed / 100u;
+    int32_t cost = production_building_cost(world, side, template_index, 0);
+    int32_t charge;
+    if (!pay_step(side, record, step, cost, &charge)) return;
+    uint16_t old = record_progress(record);
+    record->paid += charge;
+    record->previous_progress = (int16_t)old;
+    uint16_t next = (uint16_t)(old + step);
+    record->progress = (int16_t)next;
+    if (next >= PROGRESS_COMPLETE) {
+        record->progress = PROGRESS_COMPLETE;
+        world_announce(world, side->index, MESSAGE_BUILD_READY);
+    }
 }
 
+/* A finished unit leaves its factory (0x42ee56, 0x42ed72): FindExitBuilding
+   with the exit test; ModelAddUnit's answer is not looked at, the entry is
+   emptied and UNITREADY said whenever a factory was found. Returns false
+   when every exit is blocked. */
+static bool place_finished_unit(World *world, Side *side, ProductionRecord *record)
+{
+    FactoryExit exit;
+    if (production_find_factory(world, side, record->type, true, &exit) == NO_OBJECT) return false;
+    unit_spawn(world, side->index, record->type, exit.exit_x, exit.exit_y, exit.waypoint_x, exit.waypoint_y, 0, 0);
+    record->type = -1;
+    world_announce(world, side->index, MESSAGE_UNIT_READY);
+    return true;
+}
+
+/* The local side's text line for a charged palace item (0x42e921..0x42e98d). */
+static void announce_palace_text(World *world, const Side *side, const char *key)
+{
+    if (side->index != world->local_side) return;
+    int text = uib_find_key_nocase(&world->data->text, key);
+    if (text >= 0) world_announce_text(world, text);
+}
+
+/* One unit entry of DoIconBuild (0x42e7e8..0x42e995, 0x42ed1d..0x42ef05). */
+static void tick_unit_record(World *world, Side *side, ProductionRecord *record)
+{
+    if (record->type < 0) return;
+    const UnitTemplate *template = &templates_of(world)->units[record->type];
+    uint16_t factory_index = production_find_factory(world, side, record->type, false, NULL);
+    if (factory_index == NO_OBJECT) {
+        record->type = -1;    /* 0x42eeff: dropped without a refund */
+        return;
+    }
+    Building *factory = &side_object(side, factory_index)->as.building;
+    if (record->on_hold) {
+        factory->flags &= ~(uint32_t)BUILDING_FACTORY_BUSY;    /* 0x42eef6 */
+        return;
+    }
+    int kind = template->special_kind;
+    if (record_progress(record) >= PROGRESS_COMPLETE) {
+        /* 0x42ee16: finished on an earlier tick */
+        if (record_progress(record) != PROGRESS_COMPLETE) {
+            factory->flags &= ~(uint32_t)BUILDING_FACTORY_BUSY;
+            return;
+        }
+        if (is_palace_item(kind)) return;    /* charged, waits for its launch */
+        place_finished_unit(world, side, record);    /* the busy flag stays */
+        return;
+    }
+    if (kind != KIND_DEATH_HAND) factory->flags |= BUILDING_FACTORY_BUSY;    /* 0x42e846 */
+    uint32_t speed = (uint32_t)production_unit_factor(world, side, record->type);
+    uint32_t step = (uint32_t)template->build_step * speed / 100u;
+    int32_t cost = production_unit_cost(world, side, record->type);
+    int32_t charge;
+    if (!pay_step(side, record, step, cost, &charge)) return;
+    record->paid += charge;
+    record->previous_progress = record->progress;
+    uint16_t next = (uint16_t)(record_progress(record) + step);
+    record->progress = (int16_t)next;
+    if (next < PROGRESS_COMPLETE) return;
+    record->progress = PROGRESS_COMPLETE;
+    if (kind == KIND_ORNITHOPTER) {
+        announce_palace_text(world, side, "AirStrikeReady");
+    } else if (kind == KIND_SABOTEUR) {
+        announce_palace_text(world, side, "SaboteurReady");
+    } else if (kind == KIND_FREMEN) {
+        announce_palace_text(world, side, "FremenReady");
+    } else if (kind == KIND_DEATH_HAND) {
+        world_announce(world, side->index, MESSAGE_DEATH_READY);
+    } else {
+        place_finished_unit(world, side, record);
+        factory->flags &= ~(uint32_t)BUILDING_FACTORY_BUSY;    /* 0x42ee09, placed or not */
+    }
+}
+
+/* The upgrade record of DoIconBuild (0x42e9ab..0x42eb5e). */
+static void tick_upgrade_record(World *world, Side *side)
+{
+    ProductionRecord *record = &side->upgrade_build;
+    if (record->type < 0) return;
+    int group = record->type;
+    int template_index = building_house_version(world, side, group);
+    if (template_index < 0) return;    /* MyVersionOfBuilding's error ends the program */
+    if (side->buildings_of_type[group] == 0) {
+        /* every building of the group is gone: refunded by progress, dropped */
+        int32_t price = production_building_cost(world, side, template_index, side->upgrade_level[group] + 1);
+        refund_by_progress(side, price, record);
+        record->type = -1;
+        return;
+    }
+    if (record_progress(record) >= PROGRESS_COMPLETE || record->on_hold) return;
+    int level = side->upgrade_level[group];
+    /* the step is the template dword +0x30 + level * 4, not scaled */
+    const BuildingTemplate *template = &templates_of(world)->buildings[template_index];
+    uint32_t step = (uint32_t)building_price_dword(template, 5 + level);
+    int32_t cost = production_building_cost(world, side, template_index, level + 1);
+    int32_t charge;
+    if (!pay_step(side, record, step, cost, &charge)) return;
+    uint16_t old = record_progress(record);
+    record->previous_progress = (int16_t)old;
+    record->paid += charge & 0xffff;    /* 0x42eb19: only the low 16 bits */
+    uint16_t next = (uint16_t)(old + step);
+    record->progress = (int16_t)next;    /* not clamped */
+    if (next >= PROGRESS_COMPLETE) {
+        side->upgrade_level[group]++;
+        record->type = -1;
+        production_recompute_buildable(world, side);
+    }
+}
+
+/* DoIconBuild (0x42e650) for one side: the building record, the ten unit
+   entries in order, then the upgrade record. */
 void production_tick(World *world, Side *side)
 {
-    const Templates *templates = templates_of(world);
-    /* building */
-    ProductionRecord *record = &side->building_build;
-    if (record->type != -1 && record->progress < PROGRESS_COMPLETE) {
-        /* BuildableSet drops a record whose icon went away, so the type
-           is always buildable here */
-        int template_index = side->buildable_building[record->type];
-        if (template_index >= 0) {
-            const BuildingTemplate *template = &templates->buildings[template_index];
-            int step = template->build_step[0] * production_building_factor(world, side) / 100;
-            bool was_incomplete = record->progress < PROGRESS_COMPLETE;
-            advance_record(side, record, step, production_building_cost(world, side, template_index, 0));
-            if (was_incomplete && record->progress >= PROGRESS_COMPLETE) {
-                world_announce(world, side->index, MESSAGE_BUILD_READY);
-            }
-        }
-    }
-    /* unit queue */
-    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) {
-        record = &side->unit_queue[i];
-        if (record->type == -1) continue;
-        int template_index = record->type;
-        const UnitTemplate *template = &templates->units[template_index];
-        uint16_t factory = production_factory_for(world, side, template_index, false, NULL);
-        if (factory == NO_OBJECT) {
-            clear_record(record);    /* no factory: dropped without refund */
-            continue;
-        }
-        if (record->progress < PROGRESS_COMPLETE) {
-            /* the factory animates while it builds, except for the Death Hand (0x42e83d) */
-            if (template->special_kind != KIND_DEATH_HAND) side_object(side, factory)->as.building.flags |= BUILDING_FACTORY_BUSY;
-            int step = template->build_step * production_unit_factor(world, side, template_index) / 100;
-            advance_record(side, record, step, production_unit_cost(world, side, template_index));
-            if (record->progress < PROGRESS_COMPLETE) continue;
-        }
-        int kind = template->special_kind;
-        if (kind == KIND_ORNITHOPTER || kind == KIND_SABOTEUR || kind == KIND_FREMEN || kind == KIND_DEATH_HAND) {
-            /* a palace item stays in the queue once charged and waits for
-               order 48 (0x42ee36); the moment it is ready the local side is
-               told: a text line for the air strike, saboteur and Fremen
-               (0x42e921 .. 0x42e98d), the voice for the Death Hand (0x42ed35) */
-            if (!record->placement_pending) {
-                record->placement_pending = 1;
-                if (kind == KIND_DEATH_HAND) {
-                    world_announce(world, side->index, MESSAGE_DEATH_READY);
-                } else if (side->index == world->local_side) {
-                    const char *key = kind == KIND_ORNITHOPTER ? "AirStrikeReady" : kind == KIND_SABOTEUR ? "SaboteurReady" : "FremenReady";
-                    int text = uib_find_key_nocase(&world->data->text, key);
-                    if (text >= 0) world_announce_text(world, text);
-                }
-            }
-            continue;
-        }
-        uint16_t unit;
-        production_factory_for(world, side, template_index, true, &unit);
-        /* the busy flag goes after every attempt, blocked or not (0x42ee09) */
-        side_object(side, factory)->as.building.flags &= ~(uint32_t)BUILDING_FACTORY_BUSY;
-        if (unit != NO_OBJECT) {
-            clear_record(record);
-            world_announce(world, side->index, MESSAGE_UNIT_READY);
-        }
-    }
-    /* upgrade */
-    record = &side->upgrade_build;
-    if (record->type != -1) {
-        int type = record->type;
-        int template_index = building_house_version(world, side, type);
-        if (side->buildings_of_type[type] == 0 || template_index < 0) {
-            if (template_index >= 0) {
-                refund_record(world, side, record, production_building_cost(world, side, template_index, side->upgrade_level[type] + 1));
-            }
-            clear_record(record);
-        } else if (record->progress < PROGRESS_COMPLETE) {
-            int level = side->upgrade_level[type] + 1;
-            int step = templates->buildings[template_index].build_step[level > 3 ? 3 : level];
-            advance_record(side, record, step, production_building_cost(world, side, template_index, level));
-            if (record->progress >= PROGRESS_COMPLETE) {
-                side->upgrade_level[type]++;
-                clear_record(record);
-                production_recompute_buildable(world, side);
-            }
-        }
-    }
+    tick_building_record(world, side);
+    for (int i = 0; i < UNIT_QUEUE_SLOTS; i++) tick_unit_record(world, side, &side->unit_queue[i]);
+    tick_upgrade_record(world, side);
 }
 
 void production_repairs(World *world, Side *side)

@@ -262,6 +262,80 @@ static void test_spend_paths(void)
     EXPECT(!credits_take(&side, 21) && credits_take(&side, 20));
 }
 
+/* ---- DoIconBuild 0x42e650 and the production orders ---- */
+
+/* 0x42e6ad: a step of 0 is not skipped; the charge is the truncated float
+   total minus the whole credits paid, here negative, and is booked. */
+static void test_building_step_zero_pays(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 0);
+    Side *side = &world->sides[1];
+    side->cash = 1000;
+    EXPECT(production_pick_building(world, side, TYPE_WINDTRAP));    /* no yard: speed 0 */
+    ProductionRecord *record = &side->building_build;
+    record->paid = 5;
+    record->paid_running_total = 3.5f;
+    production_tick(world, side);
+    EXPECT(record->paid == 3 && side->spice_drip == 2 && record->progress == 0);
+    release(world, data);
+}
+
+/* 0x42eef6: a held entry clears its factory's busy flag; a finished unit
+   whose exit is blocked keeps its entry and, on the later ticks, leaves
+   the busy flag alone (0x42ee56). */
+static void test_unit_entry_flags(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 0);
+    Side *side = &world->sides[1];
+    building_spawn(world, 1, YARD, 2, 2, true, false, true);
+    uint16_t factory_index = building_spawn(world, 1, LIGHT_FACTORY, 8, 8, true, false, true);
+    Building *factory = &side_object(side, factory_index)->as.building;
+    EXPECT(production_pick_unit(world, side, TRIKE));    /* no money: on hold */
+    ProductionRecord *record = &side->unit_queue[0];
+    EXPECT(record->type == TRIKE && record->on_hold);
+    factory->flags |= BUILDING_FACTORY_BUSY;
+    production_tick(world, side);
+    EXPECT(!(factory->flags & BUILDING_FACTORY_BUSY));
+    /* block the exit (tile + exit 1, 2) and finish the unit */
+    map_cell(&world->map, 9, 10)->flags |= CELL_VEHICLE_OR_BUILDING;
+    side->cash = 5000;
+    record->on_hold = 0;
+    record->progress = PROGRESS_COMPLETE - 1;
+    production_tick(world, side);
+    EXPECT(record->type == TRIKE && record->progress == PROGRESS_COMPLETE);
+    EXPECT(!(factory->flags & BUILDING_FACTORY_BUSY));    /* cleared on the finishing tick */
+    factory->flags |= BUILDING_FACTORY_BUSY;
+    production_tick(world, side);
+    EXPECT(record->type == TRIKE && (factory->flags & BUILDING_FACTORY_BUSY));
+    map_cell(&world->map, 9, 10)->flags &= ~(uint32_t)CELL_VEHICLE_OR_BUILDING;
+    production_tick(world, side);
+    EXPECT(record->type == -1 && side_first(side, OBJECT_UNIT) != NO_OBJECT);
+    release(world, data);
+}
+
+/* 0x42eaed: the upgrade's integer total adds the low 16 bits of the
+   charge, the progress is not clamped, and only the type is cleared. */
+static void test_upgrade_record(void)
+{
+    GameData *data = make_data();
+    data->templates.buildings[LIGHT_FACTORY].tech_level[1] = 1;
+    data->templates.buildings[LIGHT_FACTORY].build_step[1] = 0x6000;    /* one step past 0x5a00 */
+    World *world = make_world(data, 24, 0);
+    Side *side = &world->sides[1];
+    side->cash = 5000;
+    side->tech_level = 9;
+    building_spawn(world, 1, LIGHT_FACTORY, 8, 8, true, false, true);
+    EXPECT(production_pick_upgrade(world, side, TYPE_LIGHT_FACTORY));
+    ProductionRecord *record = &side->upgrade_build;
+    production_tick(world, side);
+    EXPECT(record->type == -1 && side->upgrade_level[TYPE_LIGHT_FACTORY] == 1);
+    EXPECT((uint16_t)record->progress == 0x6000);
+    EXPECT(record->paid == production_building_cost(world, side, LIGHT_FACTORY, 1));
+    release(world, data);
+}
+
 int main(void)
 {
     test_smoke_uses_full_height();
@@ -270,5 +344,8 @@ int main(void)
     test_unit_speed_high_tech_one_way();
     test_building_cost_dword();
     test_spend_paths();
+    test_building_step_zero_pays();
+    test_unit_entry_flags();
+    test_upgrade_record();
     return 0;
 }
