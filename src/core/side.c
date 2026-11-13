@@ -22,6 +22,10 @@ void side_create(Side *side, uint8_t index, uint8_t house)
     side->index = index;
     side->house = house;
     side->last_unit_added = NO_OBJECT;
+    /* the icon lists hold -1 when empty (sub_455560, called by GameLoop
+       before the first BuildableSet, 0x4309f0) */
+    memset(side->building_icons, 0xff, sizeof side->building_icons);
+    memset(side->unit_icons, 0xff, sizeof side->unit_icons);
     for (int i = 0; i < PRIMARY_KIND_COUNT; i++) {
         side->primary[i] = NO_OBJECT;
     }

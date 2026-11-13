@@ -76,22 +76,79 @@ static const SDL_Scancode KEY_SCANCODES[KEY_COUNT] = {
     [KEY_DIGIT_6] = SDL_SCANCODE_6, [KEY_DIGIT_7] = SDL_SCANCODE_7, [KEY_DIGIT_8] = SDL_SCANCODE_8,
     [KEY_DIGIT_9] = SDL_SCANCODE_9, [KEY_BACKSPACE] = SDL_SCANCODE_BACKSPACE, [KEY_TAB] = SDL_SCANCODE_TAB,
     [KEY_DELETE] = SDL_SCANCODE_DELETE, [KEY_LEFT] = SDL_SCANCODE_LEFT, [KEY_RIGHT] = SDL_SCANCODE_RIGHT,
+    [KEY_UP] = SDL_SCANCODE_UP, [KEY_DOWN] = SDL_SCANCODE_DOWN,
+    [KEY_SHIFT] = SDL_SCANCODE_LSHIFT, [KEY_CONTROL] = SDL_SCANCODE_LCTRL, [KEY_ALT] = SDL_SCANCODE_LALT,
+    [KEY_COMMAND] = SDL_SCANCODE_LGUI,
 };
 
 static GameKey key_of(SDL_Scancode scancode)
 {
     if (scancode == SDL_SCANCODE_UNKNOWN) return KEY_NONE;
-    /* Windows reports both Enter keys as VK_RETURN */
-    if (scancode == SDL_SCANCODE_KP_ENTER) return KEY_RETURN;
+    /* Windows reports both Enter keys as VK_RETURN and both keys of a
+       modifier as one virtual key (VK_SHIFT, VK_CONTROL, VK_MENU) */
+    switch (scancode) {
+    case SDL_SCANCODE_KP_ENTER: return KEY_RETURN;
+    case SDL_SCANCODE_RSHIFT: return KEY_SHIFT;
+    case SDL_SCANCODE_RCTRL: return KEY_CONTROL;
+    case SDL_SCANCODE_RALT: return KEY_ALT;
+    case SDL_SCANCODE_RGUI: return KEY_COMMAND;
+    default: break;
+    }
     for (int key = 1; key < KEY_COUNT; key++) {
         if (KEY_SCANCODES[key] == scancode) return (GameKey)key;
     }
     return KEY_NONE;
 }
 
+/* A window point in the 640 x 400 screen. The pointer itself is clamped
+   to the last column and row like WM_MOUSEMOVE (0x49fc56 / 0x49fc6e); the
+   button positions are taken as they come (0x49fcf5). */
+static void screen_point(Platform *platform, float window_x, float window_y, int *x, int *y)
+{
+    float logical_x, logical_y;
+    SDL_RenderCoordinatesFromWindow(platform->renderer, window_x, window_y, &logical_x, &logical_y);
+    *x = (int)logical_x;
+    *y = (int)logical_y;
+}
+
+static int clamp_to(int value, int last)
+{
+    if (value < 0) return 0;
+    return value > last ? last : value;
+}
+
+/* The key-down handler (0x49fa9e): every key-down event, the keyboard's
+   repeats included, sets both tables; the key-up handler clears the held one. */
+static void take_key(InputState *input, const SDL_KeyboardEvent *key_event, bool down)
+{
+    GameKey key = key_of(key_event->scancode);
+    if (key == KEY_NONE) return;
+    input->held[key] = down;
+    if (down) input->pressed[key] = true;
+}
+
+static void take_button(Platform *platform, InputState *input, const SDL_MouseButtonEvent *button, bool down)
+{
+    if (button->button == SDL_BUTTON_LEFT) {
+        input->left_held = down;
+        if (down) {
+            input->left_pressed = true;
+            screen_point(platform, button->x, button->y, &input->left_press_x, &input->left_press_y);
+        } else {
+            input->left_released = true;
+            screen_point(platform, button->x, button->y, &input->left_release_x, &input->left_release_y);
+        }
+    } else if (button->button == SDL_BUTTON_RIGHT) {
+        input->right_held = down;
+        if (down) input->right_pressed = true; else input->right_released = true;
+    }
+}
+
 void platform_poll(Platform *platform, InputState *input)
 {
     SDL_Event event;
+    /* the game takes every latch it reads in the frame it is set, so the
+       latches start each frame empty */
     for (int i = 0; i < KEY_COUNT; i++) input->pressed[i] = false;
     input->left_pressed = input->left_released = false;
     input->right_pressed = input->right_released = false;
@@ -99,47 +156,47 @@ void platform_poll(Platform *platform, InputState *input)
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT) {
             input->quit = true;
-        } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-            GameKey key = key_of(event.key.scancode);
-            if (key != KEY_NONE) input->pressed[key] = true;
+        } else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
+            take_key(input, &event.key, event.type == SDL_EVENT_KEY_DOWN);
         } else if (event.type == SDL_EVENT_TEXT_INPUT) {
             size_t length = strlen(input->text);
             snprintf(input->text + length, sizeof input->text - length, "%s", event.text.text);
         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-            bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-            if (event.button.button == SDL_BUTTON_LEFT) {
-                input->left_held = down;
-                if (down) input->left_pressed = true; else input->left_released = true;
-            } else if (event.button.button == SDL_BUTTON_RIGHT) {
-                input->right_held = down;
-                if (down) input->right_pressed = true; else input->right_released = true;
-            }
+            take_button(platform, input, &event.button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
         }
     }
     float mouse_x, mouse_y;
     SDL_GetMouseState(&mouse_x, &mouse_y);
-    float logical_x, logical_y;
-    SDL_RenderCoordinatesFromWindow(platform->renderer, mouse_x, mouse_y, &logical_x, &logical_y);
-    input->mouse_x = (int)logical_x;
-    input->mouse_y = (int)logical_y;
-    const bool *keys = SDL_GetKeyboardState(NULL);
-    input->key_left = keys[SDL_SCANCODE_LEFT];
-    input->key_right = keys[SDL_SCANCODE_RIGHT];
-    input->key_up = keys[SDL_SCANCODE_UP];
-    input->key_down = keys[SDL_SCANCODE_DOWN];
-    input->key_escape = keys[SDL_SCANCODE_ESCAPE];
-    for (int key = 1; key < KEY_COUNT; key++) input->held[key] = keys[KEY_SCANCODES[key]];
-    input->held[KEY_RETURN] = input->held[KEY_RETURN] || keys[SDL_SCANCODE_KP_ENTER];
-    input->ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+    screen_point(platform, mouse_x, mouse_y, &input->mouse_x, &input->mouse_y);
+    input->mouse_x = clamp_to(input->mouse_x, SCREEN_WIDTH - 1);
+    input->mouse_y = clamp_to(input->mouse_y, SCREEN_HEIGHT - 1);
+    input->key_left = input->held[KEY_LEFT];
+    input->key_right = input->held[KEY_RIGHT];
+    input->key_up = input->held[KEY_UP];
+    input->key_down = input->held[KEY_DOWN];
+    input->key_escape = input->held[KEY_ESCAPE];
+    input->ctrl = input->held[KEY_CONTROL];
 #ifdef __APPLE__
     /* macOS reserves Control + digits and Control + arrows for Mission
        Control, and Control + click is the context click; Command plays the
        part of the original's Ctrl key there (group assignment, forced
        attack, view bookmarks). Control keeps working where macOS lets it. */
-    input->ctrl = input->ctrl || keys[SDL_SCANCODE_LGUI] || keys[SDL_SCANCODE_RGUI];
+    input->ctrl = input->ctrl || input->held[KEY_COMMAND];
 #endif
-    input->shift = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
-    input->alt = keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
+    input->shift = input->held[KEY_SHIFT];
+    input->alt = input->held[KEY_ALT];
+}
+
+void platform_clear_input(InputState *input)
+{
+    for (int i = 0; i < KEY_COUNT; i++) {
+        input->pressed[i] = false;
+        input->held[i] = false;
+    }
+    input->right_held = input->right_pressed = input->right_released = false;
+    input->left_held = input->left_pressed = input->left_released = false;
+    input->key_left = input->key_right = input->key_up = input->key_down = input->key_escape = false;
+    input->ctrl = input->shift = input->alt = false;
 }
 
 void platform_present(Platform *platform, const Framebuffer *buffer, const Palette *palette)

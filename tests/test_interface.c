@@ -6,6 +6,7 @@
 #include "core/unit.h"
 #include "interface/interface.h"
 #include "interface/tooltip.h"
+#include "interface_support.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -168,68 +169,82 @@ static void test_selection_and_clicks(void)
     input.mouse_x = 3 * 32 + 16;
     input.mouse_y = VIEW_TOP + 3 * 32 + 16;
     input.left_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.left_pressed = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
-    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == trike);
+    step_interface(interface, world, &input, ui);
+    EXPECT(only_selected(world, trike));
     EXPECT(side_object(&world->sides[0], trike)->as.unit.selected == 1);
     input.left_released = false;
     input.mouse_x = 6 * 32 + 16;
     input.mouse_y = VIEW_TOP + 3 * 32 + 16;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     /* under the shroud the cursor hides the enemy: move (0x42b3e4) */
     EXPECT(interface->cursor_id == CURSOR_MOVE);
     map_cell(&world->map, 6, 3)->shroud = 0;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     /* the fixture's trike carries no weapon: the "no action" cursor (0x4a24f0) */
     EXPECT(interface->cursor_id == CURSOR_NO_ACTION);
     input.left_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.left_pressed = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
+    /* the attack generator takes armed units only (0x441138): nothing queued */
+    EXPECT(world->orders.count == 0 && side_object(&world->sides[1], enemy)->as.unit.flash_countdown == 7);
+    data->templates.units[TRIKE].primary_weapon = 0;
+    input.left_released = false;
+    input.left_pressed = true;
+    step_interface(interface, world, &input, ui);
+    input.left_pressed = false;
+    input.left_released = true;
+    step_interface(interface, world, &input, ui);
+    data->templates.units[TRIKE].primary_weapon = 0xff;
     EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_ATTACK_UNIT
            && world->orders.orders[0].target_index == enemy && world->orders.orders[0].target_side == 1);
     input.left_released = false;
     input.mouse_x = 10 * 32;
     input.mouse_y = VIEW_TOP + 10 * 32;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_id == CURSOR_MOVE);
     input.left_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.left_pressed = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(world->orders.count == 2 && world->orders.orders[1].type == ORDER_MOVE && world->orders.orders[1].tile_x == 10);
     /* a drag box over both units selects only the own one */
     input.left_released = false;
     input.mouse_x = 0; input.mouse_y = VIEW_TOP + 2 * 32; input.left_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.left_pressed = false;
     input.mouse_x = 8 * 32; input.mouse_y = VIEW_TOP + 5 * 32; input.left_released = true;
-    interface_update(interface, world, &input, ui);
-    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == trike);
+    step_interface(interface, world, &input, ui);
+    EXPECT(only_selected(world, trike));
     /* control groups and the stop key */
     input.left_released = false;
     input.ctrl = true;
     input.pressed[KEY_DIGIT_1] = input.held[KEY_DIGIT_1] = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(side_object(&world->sides[0], trike)->as.unit.group == 1);
     input.ctrl = false;
     input.pressed[KEY_DIGIT_1] = input.held[KEY_DIGIT_1] = false;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     /* a plain digit (held, 0x42dc0a) selects the group again */
     input.right_pressed = true;    /* deselect */
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.right_pressed = false;
     input.held[KEY_DIGIT_1] = true;
-    interface_update(interface, world, &input, ui);
-    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == trike);
+    step_interface(interface, world, &input, ui);
+    EXPECT(only_selected(world, trike));
     input.held[KEY_DIGIT_1] = false;
     input.pressed[KEY_S] = true;
-    interface_update(interface, world, &input, ui);
-    EXPECT(world->orders.orders[world->orders.count - 1].type == ORDER_STOP_UNITS);
+    step_interface(interface, world, &input, ui);
+    /* 0x4415e0 quirk: the unit record, then the building record from the
+       same counter, so a selected unit alone gives orders 0x1c and 0x1d */
+    const Order *stop = &world->orders.orders[world->orders.count - 2];
+    EXPECT(stop[0].type == ORDER_STOP_UNITS && stop[0].count == 1 && stop[0].list[0] == (int16_t)trike);
+    EXPECT(stop[1].type == ORDER_STOP_BUILDINGS && stop[1].count == 1 && stop[1].list[0] == (int16_t)trike);
     free(interface);
     free(ui);
     free(world);
@@ -242,6 +257,7 @@ static void test_sidebar(void)
     World *world = make_world(data);
     UiResource *ui = make_ui();
     building_spawn(world, 0, YARD, 2, 2, true, false, true);
+    production_recompute_buildable(world, &world->sides[0]);    /* the icon lists the input reads */
     Interface *interface = calloc(1, sizeof *interface);
     interface_init(interface, world, 0);
     EXPECT(interface_button_hit(interface, ui, UI_BUTTON_REPAIR, 500, 150));
@@ -263,11 +279,11 @@ static void test_sidebar(void)
     input.mouse_x = BUILDING_COLUMN_X + 10;
     input.mouse_y = ICON_COLUMN_Y + ICON_PITCH + 10;
     input.left_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(world->orders.count == 0);
     input.left_pressed = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.left_released = false;
     EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_BUILD_PICK && world->orders.orders[0].list[0] == 3);
     run(world, ORDER_LATENCY_SINGLE + 1);
@@ -278,52 +294,52 @@ static void test_sidebar(void)
     input.mouse_x = 500;
     input.mouse_y = 150;
     input.left_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.left_pressed = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_mode == CURSOR_MODE_REPAIR);
     input.left_released = false;
     input.pressed[KEY_ESCAPE] = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_mode == CURSOR_MODE_REPAIR && interface->menu_requested);
     interface->menu_requested = false;
     input.pressed[KEY_ESCAPE] = false;
     input.right_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.right_pressed = false;
     EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL);
     /* T switches repair mode on without toggling (0x42db2d); Space opens the menu too */
     input.pressed[KEY_T] = true;
-    interface_update(interface, world, &input, ui);
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.pressed[KEY_T] = false;
     EXPECT(interface->cursor_mode == CURSOR_MODE_REPAIR);
     input.pressed[KEY_SPACE] = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     input.pressed[KEY_SPACE] = false;
     EXPECT(interface->menu_requested);
     interface->menu_requested = false;
     interface->cursor_mode = CURSOR_MODE_NORMAL;
-    /* the building column scrolls when it holds more than four icons */
+    /* the building column scrolls when it holds more than four icons
+       (the count +0x260b4 against the scroll row, 0x42c3b0) */
     for (int t = 2; t < 7; t++) {
-        world->sides[0].buildable_building[t] = WINDTRAP;
+        world->sides[0].building_icons[t] = WINDTRAP;
     }
-    int listed = interface_buildable_buildings(world, 0, types, TYPE_COUNT);
-    EXPECT(listed > ICON_COLUMN_SIZE);
+    world->sides[0].building_icon_count = 7;
     input = (InputState){0};
     input.mouse_x = ui->buttons[UI_BUTTON_SCROLL_BUILDINGS_DOWN].x + 2;
     input.mouse_y = ui->buttons[UI_BUTTON_SCROLL_BUILDINGS_DOWN].y + 2;
     input.left_pressed = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     /* it scrolls on the press (0x42c391) and shows held down until the release */
     EXPECT(interface->building_scroll == 1 && interface->building_scroll_drawn == 0);    /* drawn half-way this frame (0x40e6e2) */
-    EXPECT(interface->ui_sample_count == 1 && strcmp(interface->ui_samples[0], "S_ICONSCROLL") == 0);
+    EXPECT(interface->speech_count == 1 && sample_played(interface, "S_ICONSCROLL"));
     EXPECT(interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 2);
     input.left_pressed = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
-    EXPECT(interface->building_scroll == 1 && interface->ui_sample_count == 0);
+    step_interface(interface, world, &input, ui);
+    EXPECT(interface->building_scroll == 1 && interface->speech_count == 0);
     EXPECT(interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 1);
     input.left_released = false;
     /* placement: adjacent to the yard only */
@@ -463,31 +479,31 @@ static void test_edge_scroll(void)
     InputState input = {0};
     input.mouse_x = 0;
     input.mouse_y = 200;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->view.scroll_x == 0 && interface->cursor_id == CURSOR_END_LEFT);
     input.mouse_x = SCREEN_WIDTH - 1;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->view.scroll_x == SCROLL_STEP && interface->cursor_id == CURSOR_SCROLL_RIGHT);
     input.mouse_y = SCREEN_HEIGHT - 1;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_id == CURSOR_SCROLL_DOWN_RIGHT);
     input.mouse_x = 0;
     input.mouse_y = 0;
     interface->view.scroll_x = 0;
     interface->view.scroll_y = 0;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_id == CURSOR_END_UP_LEFT);
     /* the view stops at the far end too */
     input.mouse_x = SCREEN_WIDTH - 1;
     input.mouse_y = 200;
-    for (int i = 0; i < 64; i++) interface_update(interface, world, &input, ui);
+    for (int i = 0; i < 64; i++) step_interface(interface, world, &input, ui);
     EXPECT(interface->view.scroll_x == 32 * TILE_PIXELS - VIEW_WIDTH && interface->cursor_id == CURSOR_END_RIGHT);
     /* arrow keys: no map scroll */
     input.mouse_x = 300;
     input.mouse_y = 200;
     int before_x = interface->view.scroll_x, before_y = interface->view.scroll_y;
     input.key_left = input.key_down = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->view.scroll_x == before_x && interface->view.scroll_y == before_y);
     free(interface);
     free(ui);
@@ -506,8 +522,8 @@ static void test_ground_cursor(void)
     uint16_t harvester = unit_spawn(world, 0, HARVESTER, 4, 3, 4, 3, 0, 0);
     Interface *interface = calloc(1, sizeof *interface);
     interface_init(interface, world, 0);
-    interface->selection.unit_count = 1;
-    interface->selection.units[0] = trike;
+    Side *mine = &world->sides[0];
+    side_object(mine, trike)->as.unit.selected = 1;
     const uint32_t both = CELL_WALK_ON | CELL_DRIVE_ON;
     EXPECT(interface_ground_cursor(interface, world, both, false) == CURSOR_MOVE);
     EXPECT(interface_ground_cursor(interface, world, CELL_DRIVE_ON, false) == CURSOR_NO_ACTION);
@@ -520,11 +536,11 @@ static void test_ground_cursor(void)
     EXPECT(interface_ground_cursor(interface, world, 0, true) == CURSOR_ATTACK);
     data->templates.units[TRIKE].primary_weapon = 0xff;
     /* spice with only harvesters selected: the attack (harvest) cursor */
-    interface->selection.units[0] = harvester;
+    side_object(mine, trike)->as.unit.selected = 0;
+    side_object(mine, harvester)->as.unit.selected = 1;
     EXPECT(interface_ground_cursor(interface, world, both | 0x100000, false) == CURSOR_ATTACK);
     EXPECT(interface_ground_cursor(interface, world, both, false) == CURSOR_MOVE);
-    interface->selection.unit_count = 2;
-    interface->selection.units[1] = trike;
+    side_object(mine, trike)->as.unit.selected = 1;
     EXPECT(interface_ground_cursor(interface, world, both | 0x100000, false) == CURSOR_MOVE);
     /* any infantry in the selection turns the infantry-only cell grey */
     data->templates.units[TRIKE].infantry = 1;
@@ -533,22 +549,21 @@ static void test_ground_cursor(void)
     EXPECT(interface_ground_cursor(interface, world, 0, false) == CURSOR_NO_ACTION);
     data->templates.units[TRIKE].infantry = 0;
     /* through the frame update: a revealed cliff refuses a vehicle, the shroud hides it */
-    interface->selection.unit_count = 1;
-    interface->selection.units[0] = trike;
+    side_object(mine, harvester)->as.unit.selected = 0;
     MapCell *cliff = map_cell(&world->map, 9, 9);
     cliff->flags &= ~(uint32_t)(CELL_WALK_ON | CELL_DRIVE_ON);
     InputState input = {0};
     input.mouse_x = 9 * 32 + 16;
     input.mouse_y = VIEW_TOP + 9 * 32 + 16;
     cliff->shroud = SHROUD_INITIAL;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_id == CURSOR_MOVE);
     cliff->shroud = 0;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_id == CURSOR_NO_ACTION);
-    interface->selection.unit_count = 0;
+    side_object(mine, trike)->as.unit.selected = 0;
     cliff->shroud = SHROUD_INITIAL;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->cursor_id == CURSOR_ARROW);
     free(interface);
     free(ui);
@@ -577,26 +592,26 @@ static void test_map_toggle(void)
 
     /* campaign: nothing happens */
     input.left_pressed = input.left_held = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(!interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 1);
     input.left_pressed = input.left_held = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(!interface->map_toggle);
 
     /* skirmish: the press itself flips it; the release only shows the button up */
     world->game_type = GAME_SKIRMISH;
     input.left_released = false;
     input.left_pressed = input.left_held = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 2);
     input.left_pressed = false;
-    interface_update(interface, world, &input, ui);    /* held: still down */
+    step_interface(interface, world, &input, ui);    /* held: still down */
     EXPECT(interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 2);
     input.mouse_x = 300;                               /* released away from it: up again, no second flip */
     input.left_held = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 1);
 
     /* the right button coming up shows only the four scroll buttons up
@@ -605,16 +620,16 @@ static void test_map_toggle(void)
     input.mouse_x = ui->buttons[UI_BUTTON_MAP].x + 5;
     input.left_released = false;
     input.left_pressed = input.left_held = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(!interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 2);
     input.left_pressed = false;
     input.right_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->button_state[UI_BUTTON_MAP] == 2);
     input.right_released = false;
     input.left_held = false;
     input.left_released = true;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(!interface->map_toggle && interface->button_state[UI_BUTTON_MAP] == 1);
 
     /* the held button moves the view on the map, not on the score panel */
@@ -625,10 +640,10 @@ static void test_map_toggle(void)
     input.left_pressed = input.left_held = true;
     interface->map_toggle = true;
     interface->view.scroll_x = interface->view.scroll_y = 0;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->view.scroll_x == 0 && interface->view.scroll_y == 0);
     interface->map_toggle = false;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
     EXPECT(interface->view.scroll_x != 0 || interface->view.scroll_y != 0);
     free(interface);
     free(ui);

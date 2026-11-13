@@ -8,6 +8,7 @@
 #include "core/shroud.h"
 #include "interface/hud.h"
 #include "interface/interface.h"
+#include "interface_support.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -141,7 +142,7 @@ static void frame(Interface *interface, World *world, const UiResource *ui, int 
     input.left_pressed = left_down;
     input.left_released = left_up;
     input.right_pressed = right_down;
-    interface_update(interface, world, &input, ui);
+    step_interface(interface, world, &input, ui);
 }
 
 /* A left click: the press frame, then the release frame. */
@@ -299,11 +300,11 @@ static void test_tabs_and_clicks(void)
     /* ... over an empty slot for 0xff, anywhere else the selection goes */
     frame(interface, world, ui, 590, 300, false, false, true);
     EXPECT(last_order(world)->type == ORDER_UPGRADE_CANCEL && last_order(world)->list[0] == 0xff);
-    interface->selection.building = side_first(side, OBJECT_BUILDING);
+    side_object(side, side_first(side, OBJECT_BUILDING))->as.building.selected = 1;
     interface->cursor_mode = CURSOR_MODE_REPAIR;
     orders = world->orders.count;
     frame(interface, world, ui, 200, 200, false, false, true);
-    EXPECT(interface->selection.building == NO_OBJECT && interface->cursor_mode == CURSOR_MODE_NORMAL && world->orders.count == orders);
+    EXPECT(selected_building(world) == NO_OBJECT && interface->cursor_mode == CURSOR_MODE_NORMAL && world->orders.count == orders);
 
     /* nothing left to upgrade: the page stays open */
     side->tech_level = 1;

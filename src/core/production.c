@@ -349,8 +349,10 @@ void production_recompute_buildable(World *world, Side *side)
     int old_building_count = side->building_icon_count, old_unit_count = side->unit_icon_count;
     memcpy(old_buildings, side->building_icons, sizeof old_buildings);
     memcpy(old_units, side->unit_icons, sizeof old_units);
-    side->building_icon_count = 0;    /* 0x455560 */
+    side->building_icon_count = 0;    /* 0x455560: both lists emptied, every entry -1 */
     side->unit_icon_count = 0;
+    memset(side->building_icons, 0xff, sizeof side->building_icons);
+    memset(side->unit_icons, 0xff, sizeof side->unit_icons);
     memset(side->buildable_building, -1, sizeof side->buildable_building);
     memset(side->buildable_unit, -1, sizeof side->buildable_unit);
     uint8_t masks[TYPE_COUNT];

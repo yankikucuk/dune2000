@@ -292,6 +292,7 @@ typedef struct Session {
     Font font, font_colour;
     HudAssets hud;
     Interface interface;
+    bool clear_input;          /* ClearInputState (0x42a420) is due before the next poll */
     HudRadarPicture radar_picture;    /* the radar area carried between frames */
     Audio audio;
     int applied_music_volume;  /* GameLoop's last applied gCDVolume (lastMusic, 0x430ba1) */
@@ -460,22 +461,14 @@ static bool start_mission(Session *session)
     interface_init(&session->interface, &session->world, local_side);
     hud_forget_radar_picture(&session->radar_picture);
     tooltip_init(&session->tooltip);
-    /* the initial view: the primary construction yard, else the first unit (0x455e30) */
-    Side *mine = &session->world.sides[local_side];
-    uint16_t yard = mine->primary[building_primary_slot(BUILDING_KIND_CONSTRUCTION_YARD)];
-    int centre_x = session->world.map.width * 16, centre_y = session->world.map.height * 16;
-    if (yard != NO_OBJECT) {
-        const Building *building = &side_object(mine, yard)->as.building;
-        centre_x = (building->x >> 16) + 48;
-        centre_y = (building->y >> 16) - 48;
-    } else if (side_first(mine, OBJECT_UNIT) != NO_OBJECT) {
-        const Unit *unit = &side_object(mine, side_first(mine, OBJECT_UNIT))->as.unit;
-        centre_x = unit->x >> 16;
-        centre_y = unit->y >> 16;
+    /* 0x43088c: the initial view is the side's home (GetSideViewOrigin
+       0x455e30, nothing selected), and the four view bookmarks start on it
+       (0x4308bd) */
+    interface_home_view(&session->interface, &session->world, false);
+    for (int slot = 0; slot < VIEW_BOOKMARKS; slot++) {
+        session->interface.bookmark_x[slot] = session->interface.view.scroll_x;
+        session->interface.bookmark_y[slot] = session->interface.view.scroll_y;
     }
-    session->interface.view.scroll_x = centre_x - VIEW_WIDTH / 2;
-    session->interface.view.scroll_y = centre_y - VIEW_HEIGHT / 2;
-    map_view_clamp(&session->interface.view, &session->world.map);
     world_begin_mission(&session->world);
     return true;
 }
@@ -786,15 +779,11 @@ static int run_dump(Session *session, const char *path)
             /* every unit of the player and the first building, to check the selection boxes
                (the boxes follow the objects' own selected bytes) */
             Side *side = &session->world.sides[session->world.local_side];
-            Selection *selection = &session->interface.selection;
-            selection->unit_count = 0;
-            for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT && selection->unit_count < SELECTION_MAX;
-                 i = side_object_const(side, i)->next) {
-                selection->units[selection->unit_count++] = i;
+            for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(side, i)->next) {
                 side_object(side, i)->as.unit.selected = 1;
             }
-            selection->building = side_first(side, OBJECT_BUILDING);
-            if (selection->building != NO_OBJECT) side_object(side, selection->building)->as.building.selected = 1;
+            uint16_t building = side_first(side, OBJECT_BUILDING);
+            if (building != NO_OBJECT) side_object(side, building)->as.building.selected = 1;
         }
         for (int click = 0; click < session->options->dump_clicks; click++) dump_click(frame, session, click);
         if (session->options->dump_mouse_x >= 0) {
@@ -985,6 +974,7 @@ static bool load_from_slot(Session *session, int slot)
 static void enter_game(Session *session, bool loaded)
 {
     session->in_game = true;
+    session->clear_input = true;    /* 0x430a64: GameLoop clears the input after the mission set-up */
     menu_close_all(&session->menu);
     session->menu.over_game = false;
     /* the mission start rebuilds the schedule from the stored speed (0x42ef6d) */
@@ -1068,6 +1058,7 @@ static void enter_menu_loop(Session *session)
 {
     MenuSystem *menu = &session->menu;
     session->aborting_shown = false;
+    session->clear_input = true;    /* 0x42a4dc: MenuState clears the input */
     menu_close_all(menu);
     if (menu->pending == NAV_NONE) open_start_pages(session);
 }
@@ -1411,6 +1402,39 @@ static void save_config(Session *session)
     }
 }
 
+/* The interface pass's speech calls, in the order the original makes
+   them: sample keys and ids through the voice queue (PlaySpeech 0x458760),
+   house voices through audio_announce (0x458840) and unit responses over
+   the units selected at the call (PlayUnitResponse 0x4874a0). Each
+   request is played once. */
+static void play_interface_speech(Session *session)
+{
+    static uint16_t units[SIDE_POOL_SIZE];
+    Interface *interface = &session->interface;
+    for (int i = 0; i < interface->speech_count; i++) {
+        const SpeechRequest *request = &interface->speech[i];
+        switch (request->kind) {
+        case SPEECH_SAMPLE_KEY:
+            audio_queue_voice(&session->audio, audio_sound_id(&session->audio, request->key), false, 0, 0);
+            break;
+        case SPEECH_SAMPLE_ID:
+            audio_queue_voice(&session->audio, request->sample, false, 0, 0);
+            break;
+        case SPEECH_HOUSE:
+            audio_announce(&session->audio, request->message);
+            break;
+        case SPEECH_UNIT_RESPONSE: {
+            int count = interface_response_units(request, units, SIDE_POOL_SIZE);
+            audio_unit_response(&session->audio, &session->world, units, count, request->confirm);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    interface->speech_count = 0;
+}
+
 /* One frame of the loop's logic, without drawing, sound or the film:
    a deferred start or the frame after ABORTING, then the menus with
    their requests, or the game's interface and tick. Returns whether
@@ -1561,25 +1585,17 @@ static int run_game(Session *session)
         }
         bool menus_open = step_frame(session, &input, now, &quit);
         follow_page_music(session);
+        if (session->clear_input) {
+            platform_clear_input(&input);
+            session->clear_input = false;
+        }
         /* the game palette while a world is shown, the menus colour table otherwise */
         bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
         const Palette *shown = game_shown ? &session->game_palette : &menu->palette;
         begin_frame(buffer, session, shown, game_shown);
         if (session->in_game) {
             draw_frame(buffer, session, !menus_open);
-            for (int i = 0; i < session->interface.new_message_count; i++) {
-                audio_announce(&session->audio, session->interface.new_messages[i]);
-            }
-            for (int i = 0; i < session->interface.ui_sample_count; i++) {
-                /* sidebar clicks and scrolls go through the voice queue like 0x458760 */
-                audio_queue_voice(&session->audio, audio_sound_id(&session->audio, session->interface.ui_samples[i]), false, 0, 0);
-            }
-            if (session->interface.response_count > 0) {
-                bool alone = session->interface.response_unit != NO_OBJECT;
-                audio_unit_response(&session->audio, &session->world,
-                                    alone ? &session->interface.response_unit : session->interface.selection.units,
-                                    alone ? 1 : session->interface.selection.unit_count, session->interface.response_confirm);
-            }
+            play_interface_speech(session);
             audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y,
                          VIEW_WIDTH, VIEW_HEIGHT);
         } else {

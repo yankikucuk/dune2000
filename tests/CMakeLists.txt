@@ -145,3 +145,7 @@ add_test(NAME order_generators COMMAND test_order_generators)
 add_executable(test_selection test_selection.c)
 target_link_libraries(test_selection PRIVATE dune2000_core)
 add_test(NAME selection COMMAND test_selection)
+
+add_executable(test_input_pass test_input_pass.c)
+target_link_libraries(test_input_pass PRIVATE dune2000_core)
+add_test(NAME input_pass COMMAND test_input_pass)

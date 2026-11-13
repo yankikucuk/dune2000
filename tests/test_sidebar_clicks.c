@@ -13,6 +13,7 @@
 #include "data/game_data.h"
 #include "data/ui_resource.h"
 #include "interface/interface.h"
+#include "interface_support.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -97,6 +98,13 @@ static void set_lists(World *world, int buildings)
     for (int type = 0; type < TYPE_COUNT; type++) side->buildable_building[type] = side->buildable_unit[type] = -1;
     for (int type = 0; type < buildings; type++) side->buildable_building[type] = type == 0 ? YARD : WINDTRAP;
     for (int i = 0; i < UNIT_TEMPLATES; i++) side->buildable_unit[i] = (int8_t)i;
+    /* the icon lists the input reads (+0x260bc / +0x261b4, -1 past the count) */
+    memset(side->building_icons, 0xff, sizeof side->building_icons);
+    memset(side->unit_icons, 0xff, sizeof side->unit_icons);
+    for (int i = 0; i < buildings; i++) side->building_icons[i] = i == 0 ? YARD : WINDTRAP;
+    for (int i = 0; i < UNIT_TEMPLATES; i++) side->unit_icons[i] = (uint8_t)i;
+    side->building_icon_count = buildings;
+    side->unit_icon_count = UNIT_TEMPLATES;
 }
 
 static uint8_t solid[122 * 26];
@@ -162,20 +170,12 @@ static void frame(Fixture *f, int x, int y, int mouse)
     input.left_released = (mouse & LEFT_UP) != 0;
     input.right_pressed = (mouse & RIGHT_DOWN) != 0;
     input.right_released = (mouse & RIGHT_UP) != 0;
-    interface_update(f->interface, f->world, &input, f->ui);
+    step_interface(f->interface, f->world, &input, f->ui);
 }
 
 static const Order *last_order(const World *world)
 {
     return world->orders.count > 0 ? &world->orders.orders[world->orders.count - 1] : NULL;
-}
-
-static bool interface_said(const Interface *interface, GameMessage message)
-{
-    for (int i = 0; i < interface->new_message_count; i++) {
-        if (interface->new_messages[i] == message) return true;
-    }
-    return false;
 }
 
 /* The point at the middle of a button. */
@@ -210,7 +210,7 @@ static void test_button_hit(void)
        shows it up again while the mode stays on */
     frame(&f, repair->x + 5, repair->y + 5, LEFT_DOWN);
     EXPECT(f.interface->cursor_mode == CURSOR_MODE_REPAIR && f.interface->button_state[UI_BUTTON_REPAIR] == 2);
-    EXPECT(f.interface->ui_sample_count == 1 && strcmp(f.interface->ui_samples[0], "BUTTON") == 0);
+    EXPECT(f.interface->speech_count == 1 && sample_played(f.interface, "BUTTON"));
     EXPECT(!interface_button_hit(f.interface, f.ui, UI_BUTTON_REPAIR, repair->x + 5, repair->y + 5));    /* held: no hit */
     frame(&f, 300, 300, LEFT_HELD);
     EXPECT(f.interface->button_state[UI_BUTTON_REPAIR] == 2);
@@ -276,8 +276,7 @@ static void test_build_page_release(void)
     /* a press on the sidebar and a release in the view is a map click */
     f.interface->cursor_mode = CURSOR_MODE_NORMAL;
     unit_spawn(f.world, 0, TRIKE, 10, 10, 10, 10, 0, 0);
-    f.interface->selection.units[0] = side_first(side, OBJECT_UNIT);
-    f.interface->selection.unit_count = 1;
+    side_object(side, side_first(side, OBJECT_UNIT))->as.unit.selected = 1;
     frame(&f, 490, 300, LEFT_DOWN);
     EXPECT(!f.interface->dragging);
     frame(&f, 300, 300, LEFT_UP);
@@ -299,16 +298,16 @@ static void test_build_page_right_click(void)
     /* the cursor mode and a drag end first, then the selection goes in the view */
     f.interface->cursor_mode = CURSOR_MODE_SELL;
     f.interface->dragging = true;
-    f.interface->selection.building = yard;
+    side_object(side, yard)->as.building.selected = 1;
     frame(&f, 300, 300, RIGHT_DOWN);
-    EXPECT(f.interface->cursor_mode == CURSOR_MODE_NORMAL && !f.interface->dragging && f.interface->selection.building == NO_OBJECT);
+    EXPECT(f.interface->cursor_mode == CURSOR_MODE_NORMAL && !f.interface->dragging && selected_building(f.world) == NO_OBJECT);
     /* elsewhere on the sidebar the selection stays */
-    f.interface->selection.building = yard;
+    side_object(side, yard)->as.building.selected = 1;
     frame(&f, 490, 300, RIGHT_DOWN);
-    EXPECT(f.interface->selection.building == yard && f.world->orders.count == 0);
+    EXPECT(selected_building(f.world) == yard && f.world->orders.count == 0);
     /* the gap between the columns is neither column */
     frame(&f, BUILDING_COLUMN_X + ICON_WIDTH + 1, ICON_COLUMN_Y + 10, RIGHT_DOWN);
-    EXPECT(f.interface->selection.building == yard && f.world->orders.count == 0);
+    EXPECT(selected_building(f.world) == yard && f.world->orders.count == 0);
     /* a building icon: order 37 for its type; a unit icon: order 40, not for a palace item */
     frame(&f, BUILDING_COLUMN_X + 10, ICON_COLUMN_Y + ICON_PITCH + 10, RIGHT_DOWN);
     EXPECT(last_order(f.world)->type == ORDER_BUILD_CANCEL && last_order(f.world)->list[0] == 1);
@@ -323,19 +322,19 @@ static void test_build_page_right_click(void)
     int x, y;
     button_middle(&f, UI_BUTTON_SCROLL_BUILDINGS_DOWN, &x, &y);
     frame(&f, x, y, RIGHT_DOWN);
-    EXPECT(f.interface->building_scroll == 5 && strcmp(f.interface->ui_samples[0], "S_ICONSCROLL") == 0);
+    EXPECT(f.interface->building_scroll == 5 && sample_played(f.interface, "S_ICONSCROLL"));
     EXPECT(f.interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 2);
     frame(&f, x, y, RIGHT_UP);
     EXPECT(f.interface->button_state[UI_BUTTON_SCROLL_BUILDINGS_DOWN] == 1);
     frame(&f, x, y, LEFT_DOWN | LEFT_UP);    /* one more with the left button: the end */
-    EXPECT(f.interface->building_scroll == 5 && strcmp(f.interface->ui_samples[0], "S_ENDSCROLL") == 0);
+    EXPECT(f.interface->building_scroll == 5 && sample_played(f.interface, "S_ENDSCROLL"));
     button_middle(&f, UI_BUTTON_SCROLL_BUILDINGS_UP, &x, &y);
     frame(&f, x, y, RIGHT_DOWN | RIGHT_UP);
     EXPECT(f.interface->building_scroll == 1);
     frame(&f, x, y, RIGHT_DOWN | RIGHT_UP);
     EXPECT(f.interface->building_scroll == 0);
     frame(&f, x, y, RIGHT_DOWN | RIGHT_UP);
-    EXPECT(f.interface->building_scroll == 0 && strcmp(f.interface->ui_samples[0], "S_ENDSCROLL") == 0);
+    EXPECT(f.interface->building_scroll == 0 && sample_played(f.interface, "S_ENDSCROLL"));
     /* ten icons: four at a time */
     set_lists(f.world, 10);
     button_middle(&f, UI_BUTTON_SCROLL_BUILDINGS_DOWN, &x, &y);
@@ -405,9 +404,9 @@ static void test_starport_page(void)
     frame(&f, BUILDING_COLUMN_X + 10, ICON_COLUMN_Y + 10, LEFT_DOWN | LEFT_UP);
     frame(&f, BUILDING_COLUMN_X + 10, ICON_COLUMN_Y + 10, RIGHT_DOWN);
     EXPECT(f.world->orders.count == orders);
-    f.interface->selection.building = side_first(side, OBJECT_BUILDING);
+    side_object(side, side_first(side, OBJECT_BUILDING))->as.building.selected = 1;
     frame(&f, 490, 300, RIGHT_DOWN);
-    EXPECT(f.interface->selection.building == NO_OBJECT && f.interface->sidebar_page == PAGE_STARPORT);
+    EXPECT(selected_building(f.world) == NO_OBJECT && f.interface->sidebar_page == PAGE_STARPORT);
     release_fixture(&f);
 }
 
@@ -445,14 +444,13 @@ static void test_radar(void)
     f.interface->view.scroll_x = 100;
     /* units selected: no view move; the release orders them to the cell */
     unit_spawn(f.world, 0, TRIKE, 3, 3, 3, 3, 0, 0);
-    f.interface->selection.units[0] = side_first(side, OBJECT_UNIT);
-    f.interface->selection.unit_count = 1;
+    side_object(side, side_first(side, OBJECT_UNIT))->as.unit.selected = 1;
     int orders = f.world->orders.count;
     frame(&f, x, y, LEFT_DOWN);
     EXPECT(f.interface->view.scroll_x == 100 && f.world->orders.count == orders);
     frame(&f, x, y, LEFT_UP);
     EXPECT(last_order(f.world)->type == ORDER_MOVE && last_order(f.world)->tile_x == 20 && last_order(f.world)->tile_y == 15);
-    EXPECT(f.interface->response_count == 1 && f.interface->response_confirm);
+    EXPECT(speech_of_kind(f.interface, SPEECH_UNIT_RESPONSE) == 1 && f.interface->speech[f.interface->speech_count - 1].confirm);
     /* the score panel takes neither */
     f.world->game_type = GAME_SKIRMISH;
     f.interface->map_toggle = true;

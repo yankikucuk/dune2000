@@ -1,6 +1,9 @@
-/* In-game interface state and input mapping (spec 7.2.3, 11.4): selection,
-   cursor modes, sidebar pages and the orders they generate. Sits between
-   the platform layer and the deterministic core; it only queues orders. */
+/* In-game interface state and input (engine-spec-v2/09-interface-ingame/):
+   the pointer mode, command modes, sidebar pages and buttons, view
+   bookmarks, group keys, message lines and the orders the input generates.
+   Sits between the platform layer and the deterministic core; it queues
+   orders through core/order_generators.h and keeps the selection in the
+   objects (interface/selection.h). */
 #ifndef DUNE2000_INTERFACE_INTERFACE_H
 #define DUNE2000_INTERFACE_INTERFACE_H
 
@@ -12,7 +15,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SELECTION_MAX 64
 #define CONTROL_GROUPS 10
 #define VIEW_BOOKMARKS 4
 #define SCROLL_STEP 20                 /* 0x4e6cf0 */
@@ -79,24 +81,40 @@ typedef struct MessageLines {
     int head, tail, count;
 } MessageLines;
 
-typedef struct Selection {
-    uint16_t units[SELECTION_MAX];
-    int unit_count;
-    uint16_t building;          /* NO_OBJECT none */
-} Selection;
+/* What the interface asks the audio layer to say, in the order the
+   original's PlaySpeech_458760 calls happen during one pass. */
+typedef enum SpeechKind {
+    SPEECH_SAMPLE_KEY = 0,     /* PlaySpeech(FindSampleId(key), 0, 0, 0): BUTTON, S_ICONSCROLL, S_ENDSCROLL */
+    SPEECH_SAMPLE_ID,          /* PlaySpeech(sample, 0, 0, 0) with a sample id (the repair click's unit voice, 0x42ce8c) */
+    SPEECH_HOUSE,              /* PlayHouseSpeech_458840: a house voice, or a world announcement drained this frame */
+    SPEECH_UNIT_RESPONSE       /* PlayUnitResponse_4874a0 over the units selected at the call */
+} SpeechKind;
 
+#define SPEECH_REQUESTS 16
+#define SELECTION_BITS ((SIDE_POOL_SIZE + 7) / 8)
+
+typedef struct SpeechRequest {
+    uint8_t kind;              /* SpeechKind */
+    bool confirm;              /* unit response: 1 an order was given (template +0x80), 0 a selection (+0x5c) */
+    GameMessage message;       /* SPEECH_HOUSE */
+    int sample;                /* SPEECH_SAMPLE_ID */
+    const char *key;           /* SPEECH_SAMPLE_KEY */
+    uint8_t selected[SELECTION_BITS];   /* SPEECH_UNIT_RESPONSE: the local side's unit +0x19 bytes at the call, one bit per slot */
+} SpeechRequest;
+
+/* The in-game interface. The selection itself is not kept here: it lives
+   in the objects (unit +0x19, building +0x35, interface/selection.h). */
 typedef struct Interface {
     int local_side;
-    MapView view;
-    int cursor_mode;
-    int sidebar_page;
+    MapView view;                           /* gViewX_7941c8 / gViewY_7941cc */
+    int cursor_mode;                        /* gCommandMode_50efa8: CURSOR_MODE_* */
+    int sidebar_page;                       /* gSidebarPage_50efa0 */
     int building_scroll, unit_scroll;       /* first visible icon of each column (0x50efb0 / 0x50efb4) */
     int building_scroll_drawn, unit_scroll_drawn;   /* the positions drawn last frame (0x50efb8 / 0x50efbc) */
-    int place_type;                         /* building type being placed in mode 1 */
-    Selection selection;
-    bool dragging;
+    int place_type;                         /* the building type of the side's building record (+0x2651c), drawn in mode 1 */
+    bool dragging;                          /* gBoxDrag_50efc8 */
     int drag_x, drag_y;                     /* drag anchor in map pixels (0x50efc0 / 0x50efc4) */
-    int cursor_id;
+    int cursor_id;                          /* gPointerMode_7941d0, kept from frame to frame */
     int cursor_frame;
     int frame;
     bool map_toggle;                        /* 0x50efac: the radar area shows the score panel (MapToggle, outside the campaign) */
@@ -113,22 +131,24 @@ typedef struct Interface {
     int build_blink;                        /* 0x50b7c8: the build page's 0..40 counter for "HOLD" / "READY" and the ready frame */
     int upgrade_blink;                      /* 0x50b7cc: the upgrade page's own 0..40 counter for "HOLD" */
     bool group_key_latched[CONTROL_GROUPS]; /* 0x50f120: the digit was acted on and is still held */
-    int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];
+    int bookmark_x[VIEW_BOOKMARKS], bookmark_y[VIEW_BOOKMARKS];   /* 0x50efcc + slot * 8 */
     MessageLines message_lines;
     bool continue_requested;                /* the wait after the mission's end is over (0x431b37) */
-    bool placement_valid;
+    bool placement_valid;                   /* gPlacementFits_50efad, as the last frame's footprint showed it */
     int hover_x, hover_y;
-    bool menu_requested;                    /* Escape or the Options button: open the in-game menu */
-    GameMessage new_messages[16];           /* announcements drained this frame, for the audio layer */
-    const char *ui_samples[8];              /* interface sounds of this frame (samples.uib keys), queued like 0x458760 */
-    int ui_sample_count;
-    int new_message_count;
-    int response_count;                     /* unit responses requested this frame */
-    bool response_confirm;                  /* confirmation (order) rather than selection */
-    uint16_t response_unit;                 /* answers alone instead of the selection (repair click), NO_OBJECT */
+    bool menu_requested;                    /* Escape, Space or the Options button: open the in-game menu */
+    SpeechRequest speech[SPEECH_REQUESTS];  /* this pass's speech calls, in call order */
+    int speech_count;
     int puff_type;                          /* byte 0x6cec51: the EX_PUFF explosion type, -1 when missing */
     MoveMarker move_markers[MOVE_MARKER_COUNT];
 } Interface;
+
+/** Whether a speech request of this pass is the house voice `message`. */
+bool interface_said(const Interface *interface, GameMessage message);
+
+/** The local side's units a unit response speaks for (the units selected
+    when PlayUnitResponse was called), in slot order; returns the count. */
+int interface_response_units(const SpeechRequest *request, uint16_t *units, int capacity);
 
 void interface_init(Interface *interface, const World *world, int local_side);
 
@@ -159,15 +179,20 @@ void interface_add_message_line(Interface *interface, const char *text, uint32_t
     drawn frame. */
 void interface_expire_message_line(Interface *interface, uint32_t tick);
 
-/** 0x455e30: puts the view on the side's home - the primary construction
-    yard, else its building of the lowest type id (the first of equals, 0x455e7d), else its last MCV (or
-    first unit) - and, with select_mcv (the H key), selects that MCV. The
-    view is left alone when the side owns nothing. */
+/** GetSideViewOrigin 0x455e30: puts the view on the side's home - the
+    primary construction yard, else its building of the lowest group (the
+    first of equals, 0x455e7d), else its last MCV (or first unit) - clamped
+    to [0, map * 32 - view - 1]; with select_mcv (the H key) an MCV found
+    there becomes the side's only selected object. The view is left alone
+    when the side owns nothing. */
 void interface_home_view(Interface *interface, World *world, bool select_mcv);
 
-/* Handle one frame of input (HandleGameLoopEvents 0x42b280 + 0x4333a0):
-   scrolling, sidebar buttons, icon clicks, map clicks, keys. Orders go to
-   the world's queue. */
+/* One frame of the interface: GameLoop's steps around the input (the
+   tabs 0x431309, the radar fade, the drained announcements, Escape and
+   Space 0x431567), then HandleGameLoopEvents 0x42b280 part by part: the
+   pointer mode, edge scrolling, the sidebar arrow keys, the radar, the
+   right and left buttons, the order keys, the view bookmarks and the group
+   keys. Orders go to the world's queue; speech requests to `speech`. */
 void interface_update(Interface *interface, World *world, const InputState *input, const UiResource *ui);
 
 /* Whether a sidebar button is shown (its state byte is not 0). */
@@ -199,7 +224,9 @@ int interface_upgrade_slot_at(int x, int y);
    itself has no terrain test (0x42d8c2), so this only changes the cursor. */
 int interface_ground_cursor(const Interface *interface, const World *world, uint32_t cell_flags, bool ctrl);
 
-/* The unit or building under a map pixel (screen coordinates), kind OBJECT_FREE when none. */
+/* The unit or building under a map pixel (screen coordinates) by the
+   units' selection boxes, kind OBJECT_FREE when none; used by the tool
+   tips (port helper, not an original function). */
 ObjectKind interface_object_at(const World *world, const MapView *view, int screen_x, int screen_y, int *side,
                                uint16_t *index);
 

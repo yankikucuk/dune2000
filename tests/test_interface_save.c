@@ -5,6 +5,7 @@
 #include "core/save_game.h"
 #include "interface/interface.h"
 #include "interface/interface_save.h"
+#include "interface_support.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -41,7 +42,7 @@ static void interface_frame(Interface *interface, World *world)
     InputState input = {0};
     input.mouse_x = 200;
     input.mouse_y = 200;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
 }
 
 /* Every saved variable of the block comes back as written, through the

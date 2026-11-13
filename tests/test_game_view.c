@@ -7,6 +7,7 @@
 #include "interface/hud.h"
 #include "interface/interface.h"
 #include "render/map_view.h"
+#include "interface_support.h"
 #include "test_support.h"
 
 #include <stdlib.h>
@@ -139,38 +140,38 @@ static void test_box_select(void)
     InputState input = {0};
     /* select the far trike with a box around it */
     input.mouse_x = 9 * 32; input.mouse_y = VIEW_TOP + 9 * 32; input.left_pressed = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     input.left_pressed = false;
     input.mouse_x = 10 * 32; input.mouse_y = VIEW_TOP + 10 * 32; input.left_released = true;
-    interface_update(interface, world, &input, &ui);
-    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == other);
-    EXPECT(interface->response_count == 1 && !interface->response_confirm);
+    step_interface(interface, world, &input, &ui);
+    EXPECT(only_selected(world, other));
+    EXPECT(speech_of_kind(interface, SPEECH_UNIT_RESPONSE) == 1 && !interface->speech[0].confirm);
     /* an empty box keeps it, and ends the sell mode */
     interface->cursor_mode = CURSOR_MODE_SELL;
     input.left_released = false;
     input.mouse_x = 12 * 32; input.mouse_y = VIEW_TOP + 5 * 32; input.left_pressed = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     input.left_pressed = false;
     input.mouse_x = 14 * 32; input.mouse_y = VIEW_TOP + 8 * 32; input.left_released = true;
-    interface_update(interface, world, &input, &ui);
-    EXPECT(interface->selection.unit_count == 1 && interface->selection.units[0] == other);
-    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && interface->response_count == 0);
+    step_interface(interface, world, &input, &ui);
+    EXPECT(only_selected(world, other));
+    EXPECT(interface->cursor_mode == CURSOR_MODE_NORMAL && speech_of_kind(interface, SPEECH_UNIT_RESPONSE) == 0);
     /* a box whose edge passes through the unit's centre does not take it */
     input.left_released = false;
     input.mouse_x = 3 * 32 + 16; input.mouse_y = VIEW_TOP + 2 * 32; input.left_pressed = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     input.left_pressed = false;
     input.mouse_x = 5 * 32; input.mouse_y = VIEW_TOP + 5 * 32; input.left_released = true;
-    interface_update(interface, world, &input, &ui);
-    EXPECT(interface->selection.units[0] == other);
+    step_interface(interface, world, &input, &ui);
+    EXPECT(only_selected(world, other));
     /* a drag of 3 pixels or less in either axis is a click, not a box */
     input.left_released = false;
     input.mouse_x = 2 * 32; input.mouse_y = VIEW_TOP + 2 * 32; input.left_pressed = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     input.left_pressed = false;
     input.mouse_x = 6 * 32; input.mouse_y = VIEW_TOP + 2 * 32 + 3; input.left_released = true;
-    interface_update(interface, world, &input, &ui);
-    EXPECT(interface->selection.units[0] == other);
+    step_interface(interface, world, &input, &ui);
+    EXPECT(only_selected(world, other));
     EXPECT(side_object(&world->sides[0], trike)->as.unit.selected == 0);
     free(interface);
     free(world);
@@ -187,21 +188,19 @@ static void test_ground_click_marker(void)
     uint16_t trike = unit_spawn(world, 0, TRIKE, 3, 3, 3, 3, 0, 0);
     Interface *interface = calloc(1, sizeof *interface);
     interface_init(interface, world, 0);
-    interface->selection.unit_count = 1;
-    interface->selection.units[0] = trike;
     side_object(&world->sides[0], trike)->as.unit.selected = 1;
     interface->view.scroll_x = 32;
     InputState input = {0};
     input.ctrl = true;
     input.mouse_x = 200; input.mouse_y = VIEW_TOP + 150; input.left_pressed = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     input.left_pressed = false; input.left_released = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     EXPECT(world->orders.count == 0 && interface->move_markers[0].frame == PUFF_FRAMES);
     input.ctrl = false; input.left_released = false; input.left_pressed = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     input.left_pressed = false; input.left_released = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_MOVE);
     EXPECT(interface->move_markers[0].x == 232 && interface->move_markers[0].y == 150 && interface->move_markers[0].frame == 0);
     free(interface);
@@ -286,10 +285,10 @@ static void click_at(Interface *interface, World *world, InputState *input, int 
     input->mouse_y = y;
     input->left_pressed = true;
     input->left_released = false;
-    interface_update(interface, world, input, &ui);
+    step_interface(interface, world, input, &ui);
     input->left_pressed = false;
     input->left_released = true;
-    interface_update(interface, world, input, &ui);
+    step_interface(interface, world, input, &ui);
     input->left_released = false;
 }
 
@@ -315,16 +314,16 @@ static void test_primary_and_viewing(void)
     InputState input = {0};
     int yard_x = 6 * 32 + 16, yard_y = VIEW_TOP + 2 * 32 + 16;
     click_at(interface, world, &input, yard_x, yard_y);
-    EXPECT(interface->selection.building == second && world->orders.count == 0);
+    EXPECT(selected_building(world) == second && world->orders.count == 0);
     /* over it the primary cursor while 0x42b1d0 allows (0x42b8ff), the select cursor over the other yard */
     static UiResource cursor_ui;
-    interface_update(interface, world, &input, &cursor_ui);
+    step_interface(interface, world, &input, &cursor_ui);
     EXPECT(interface->cursor_id == CURSOR_DEPLOY);
     input.mouse_x = 2 * 32 + 16;
-    interface_update(interface, world, &input, &cursor_ui);
+    step_interface(interface, world, &input, &cursor_ui);
     EXPECT(interface->cursor_id == CURSOR_SELECT);
     interface->cursor_mode = CURSOR_MODE_SELL;
-    interface_update(interface, world, &input, &cursor_ui);
+    step_interface(interface, world, &input, &cursor_ui);
     EXPECT(interface->cursor_id == CURSOR_SELL_OK);
     interface->cursor_mode = CURSOR_MODE_NORMAL;
     world->sides[0].buildings_of_type[0] = 1;
@@ -333,18 +332,19 @@ static void test_primary_and_viewing(void)
     world->sides[0].buildings_of_type[0] = 2;
     click_at(interface, world, &input, yard_x, yard_y);
     EXPECT(world->orders.count == 1 && world->orders.orders[0].type == ORDER_SET_PRIMARY);
-    EXPECT(interface->new_message_count == 1 && interface->new_messages[0] == MESSAGE_PRIMARY);
+    EXPECT(interface->speech_count == 1 && interface_said(interface, MESSAGE_PRIMARY));
     side_object(&world->sides[0], second)->as.building.flags |= BUILDING_PRIMARY;
     click_at(interface, world, &input, yard_x, yard_y);
     EXPECT(world->orders.count == 1);                          /* already primary */
     /* right click clears; then the enemy trike is selected for viewing */
     static UiResource ui;
     input.right_pressed = true;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     input.right_pressed = false;
     click_at(interface, world, &input, 10 * 32 + 16, VIEW_TOP + 8 * 32 + 16);
     Unit *viewed = &side_object(&world->sides[1], enemy)->as.unit;
-    EXPECT(viewed->selected == 1 && interface->selection.unit_count == 0 && interface->selection.building == NO_OBJECT);
+    uint16_t none[1];
+    EXPECT(viewed->selected == 1 && selected_units(world, none, 1) == 0 && selected_building(world) == NO_OBJECT);
     EXPECT(side_object(&world->sides[0], second)->as.building.selected == 0);
     /* the box of a viewed unit draws (without the own side's marks) */
     data->sprite_index.health_bar[1] = SPRITE_NONE;
@@ -372,16 +372,16 @@ static void test_radar_fade_counter(void)
     InputState input = {0};
     input.mouse_x = 200;
     input.mouse_y = 200;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     EXPECT(interface->radar_fade_step == 1 && interface->radar_fade_next == 2);    /* starts at 1 (0x429bc2) */
-    for (int i = 0; i < 70; i++) interface_update(interface, world, &input, &ui);
+    for (int i = 0; i < 70; i++) step_interface(interface, world, &input, &ui);
     EXPECT(interface->radar_fade_step == -1 && interface->radar_fade_next == 65);
     interface->map_toggle = true;
     world->ticks = 0x10;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     EXPECT(interface->radar_fade_next == 65);
     world->ticks = 0x20;
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     EXPECT(interface->radar_fade_next == 1);
     free(interface);
     free(world);
@@ -396,7 +396,7 @@ static void radar_frame(Framebuffer *buffer, Interface *interface, World *world,
     InputState input = {0};
     input.mouse_x = 200;
     input.mouse_y = 200;
-    interface_update(interface, world, &input, &buttons);
+    step_interface(interface, world, &input, &buttons);
     hud_draw_radar(buffer, interface, world, data, assets, picture);
 }
 
@@ -557,9 +557,9 @@ static void test_neutral_message_line(void)
     Interface *interface = calloc(1, sizeof *interface);
     interface_init(interface, world, 0);
     InputState input = {0};
-    interface_update(interface, world, &input, &ui);
+    step_interface(interface, world, &input, &ui);
     EXPECT(interface->message_lines.count == 1 && strcmp(interface->message_lines.text[0], "They are hostile now") == 0);
-    EXPECT(interface->new_message_count == 2);
+    EXPECT(speech_of_kind(interface, SPEECH_HOUSE) == 2);
     free(interface);
     free(world);
     free(data);
