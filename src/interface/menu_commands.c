@@ -775,7 +775,12 @@ static bool list_track(const char *name, void *context)
 /* GetCDTracks (0x45e6f0): one row per .aud file in the music directory whose
    music_<stem> text exists, showing that text; the track playing is
    selected. The retail build lists in FindFirstFile order (alphabetical on
-   NTFS); the port sorts the names so every file system gives that order. */
+   NTFS); the port sorts the names so every file system gives that order.
+   The row's file for PlayCDTrack is GetMusicFileName's (0x45e8d0): the
+   row-th file of the same walk without the music_ filter. With the shipped
+   music folder OPTIONS.AUD and SCORE.AUD have no music_ text, so the rows
+   from "Plotting" on play an earlier file than their title (owner decision 24,
+   2026-11-13: the port no longer plays the row's own file). */
 static void fill_track_list(MenuSystem *menu, MenuPage *page, MenuWidget *list)
 {
     /* 0x45e6f9: nothing without the sound system; the port has no music without a music directory */
@@ -792,8 +797,10 @@ static void fill_track_list(MenuSystem *menu, MenuPage *page, MenuWidget *list)
         int id = menu_find_text_id(menu, key);
         if (id == 0) continue;
         menu_list_add(menu, page, list, menu_text(menu, id), MENU_COLOUR_TRANSPARENT);
-        if (list->entry_count - 1 < MENU_LIST_ENTRIES) {
-            text_copy(menu->track_stems[list->entry_count - 1], sizeof menu->track_stems[0], listing->stems[i]);
+        int row = list->entry_count - 1;
+        if (row >= 0 && row < MENU_LIST_ENTRIES) {
+            /* the row-th file of the unfiltered walk; row <= i, so it exists */
+            text_copy(menu->track_stems[row], sizeof menu->track_stems[0], listing->stems[row]);
         }
         if (menu->playing_track != NULL && text_compare_nocase(menu->playing_track, listing->stems[i]) == 0) {
             playing = list->entry_count;
@@ -1424,7 +1431,8 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
         delete_game(menu, a0);
         return true;
     case CMD_PLAY_CD_TRACK: {
-        /* 0x45e610: play the list's selected row and remember its stem */
+        /* 0x45e610: play the selected row's file (GetMusicFileName 0x45e8d0,
+           see fill_track_list) and remember its stem */
         MenuWidget *list = find_widget_of_type(page, a0, WIDGET_LISTBOX);
         if (list == NULL || list->selected <= 0) return true;
         menu_request(menu, MENU_REQUEST_PLAY_TRACK, menu->track_stems[list->selected - 1], 0);

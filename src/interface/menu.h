@@ -232,7 +232,10 @@ typedef struct MenuSystem {
     char player_name[MENU_STRING_LENGTH];
     char chosen_stem[16];        /* the globe's pick */
     char music_directory[1024];  /* the .aud music tracks (set by the application), "" none */
-    char track_stems[MENU_LIST_ENTRIES][16]; /* GetCDTracks rows -> music file stems */
+    /* The file a jukebox row plays: row n plays the n-th .aud file of the
+       music directory, music_ text or not (GetMusicFileName 0x45e8d0), so
+       a row can play another file than its title names, as in the original. */
+    char track_stems[MENU_LIST_ENTRIES][16];
     const char *playing_track;   /* stem of the music playing (gCurrentCDTrack's name, 0x790568), may be NULL */
     bool mission_failed;         /* byte 0x510410: set by a lost campaign mission, cleared when the globe opens again */
     bool cd_check_passed;

@@ -113,6 +113,12 @@ int main(void)
         MenuWidget *tracks = menu_find_widget(menu_top(menu), "musicList");
         EXPECT(tracks != NULL && tracks->entry_count == 15 && strcmp(tracks->entries[0], "The Ambush") == 0);
         EXPECT(strcmp(menu->track_stems[0], "ambush") == 0);
+        /* row 8 is "Plotting", but the row-th file of the folder is OPTIONS.AUD,
+           which has no music_ text (GetMusicFileName 0x45e8d0); the last row
+           (WAITGAME's title) plays SPICESCT.AUD */
+        EXPECT(strcmp(menu->track_stems[7], "landsand") == 0);
+        EXPECT(strcmp(menu->track_stems[8], "options") == 0);
+        EXPECT(strcmp(menu->track_stems[14], "spicesct") == 0);
         menu_close_top(menu);
     }
     menu_free(menu);
