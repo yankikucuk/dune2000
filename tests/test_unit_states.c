@@ -219,7 +219,11 @@ static void test_carryall_drop_state_from_target_side(void)
     GameObject *tank = spawn(world, 0, TRIKE, 6, 6);
     tank->as.unit.destination_x = 9;
     tank->as.unit.destination_y = 9;
-    EXPECT(transport_request(world, side, tank, UNIT_STATE_TRAVEL));
+    /* the opponent's airlift (0x402c7f) books byte 1 and leaves the unit's
+       state alone (rig, O9V1 tick 1466) */
+    tank->as.unit.state = UNIT_STATE_TRAVEL;
+    EXPECT(transport_request(world, side, tank, UNIT_STATE_TRAVEL, TRANSPORT_KIND_AIRLIFT));
+    EXPECT(side->requests[0].kind == 1 && tank->as.unit.state == UNIT_STATE_TRAVEL);
     Unit *unit = &carrier->as.unit;
     EXPECT(!transport_carryall_idle(world, side, carrier));
     EXPECT(unit->target_side == UNIT_STATE_TRAVEL && unit->state == UNIT_STATE_TRAVEL);

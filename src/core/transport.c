@@ -45,8 +45,9 @@ int transport_free_request_slot(const Side *side, const Unit *unit)
     return free_request_slot(side, unit);
 }
 
-bool transport_request(World *world, Side *side, GameObject *object, int state)
+bool transport_request(World *world, Side *side, GameObject *object, int state, uint8_t kind)
 {
+    (void)world;
     Unit *unit = &object->as.unit;
     /* the slot is chosen first (0x455bc0); AddToQueue (0x455c20) then
        frees this unit's pending entries and gives up when one of them is
@@ -68,8 +69,7 @@ bool transport_request(World *world, Side *side, GameObject *object, int state)
     request->drop_x = unit->destination_x;
     request->drop_y = unit->destination_y;
     request->unit = object->index;
-    request->kind = 100;
-    unit_set_state(world, object, UNIT_STATE_WAIT_CARRYALL);
+    request->kind = kind;    /* AddToQueue's byte argument (0x455d04) */
     return true;
 }
 

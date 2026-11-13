@@ -1347,8 +1347,9 @@ static void maybe_request_lift(World *world, Side *side, GameObject *object)
     /* 0x481cdd: not mid-step, not with a reserved next tile */
     if (unit->steps_left > 0 || (unit->flags & UNIT_BLOCK_TO_MARKED)) return;
     int64_t dx = unit->destination_x - unit->tile_x, dy = unit->destination_y - unit->tile_y;
-    if (dx * dx + dy * dy > world->data->vars.harvester_drive_distance) {
-        transport_request(world, side, object, unit->state);
+    if (dx * dx + dy * dy > world->data->vars.harvester_drive_distance
+        && transport_request(world, side, object, unit->state, TRANSPORT_KIND_UNIT)) {
+        unit_set_state(world, object, UNIT_STATE_WAIT_CARRYALL);    /* 0x482a49 */
     }
 }
 
@@ -1634,8 +1635,9 @@ static void state_go_to_repair(World *world, Side *side, GameObject *object)
     }
     if (unit->steps_left > 0 || (unit->flags & UNIT_BLOCK_TO_MARKED)) return;
     int64_t dx = unit->tile_x - unit->destination_x, dy = unit->tile_y - unit->destination_y;
-    if (dx * dx + dy * dy > world->data->vars.repair_drive_distance) {
-        transport_request(world, side, object, unit->state);
+    if (dx * dx + dy * dy > world->data->vars.repair_drive_distance
+        && transport_request(world, side, object, unit->state, TRANSPORT_KIND_UNIT)) {
+        unit_set_state(world, object, UNIT_STATE_WAIT_CARRYALL);    /* 0x482a49 */
     }
 }
 

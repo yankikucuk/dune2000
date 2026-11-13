@@ -3403,7 +3403,8 @@ static void do_protection(World *world, Opponent *opponent)
             base_position(world, opponent, &x, &y);
             unit->destination_x = (uint8_t)x;
             unit->destination_y = (uint8_t)y;
-            airlifted = transport_request(world, side, object, unit->state);
+            /* 0x402c7f: byte 1, and the unit keeps its state */
+            airlifted = transport_request(world, side, object, unit->state, TRANSPORT_KIND_AIRLIFT);
         }
         if (airlifted && opponent_param_u8(opponent, P_AIRLIFT_AND_ATTACK) == 0) continue;
         int32_t strength = strength_share(opponent, opponent->base_group, opponent_param_u8(opponent, P_PROTECT_STRENGTH));

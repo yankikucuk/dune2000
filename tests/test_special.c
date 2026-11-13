@@ -729,7 +729,8 @@ static void test_carryall_edges_and_requests(void)
     GameObject *tank_object = side_object(side, tank);
     tank_object->as.unit.destination_x = 28;
     tank_object->as.unit.destination_y = 28;
-    EXPECT(transport_request(world, side, tank_object, UNIT_STATE_TRAVEL));
+    EXPECT(transport_request(world, side, tank_object, UNIT_STATE_TRAVEL, TRANSPORT_KIND_UNIT));
+    unit_set_state(world, tank_object, UNIT_STATE_WAIT_CARRYALL);    /* as UpdateUnit does (0x482a49) */
     CarryallRequest *request = NULL;
     for (int i = 0; i < side->request_count; i++) {
         if (side->requests[i].unit == tank && side->requests[i].status == REQUEST_PENDING) request = &side->requests[i];

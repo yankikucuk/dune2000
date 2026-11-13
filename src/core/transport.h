@@ -18,11 +18,17 @@ struct Side;
 #define REQUEST_PICKED_UP 4     /* set at the pick-up (0x480d72); neither aged nor called off by the manager */
 #define REQUEST_TIMEOUT_PASSES 80
 #define NO_REQUEST 0xff
+/* The byte +0x4 of a request entry, as AddToQueue's callers pass it. */
+#define TRANSPORT_KIND_UNIT 100      /* UpdateUnit 0x482a3d: a unit's own lift */
+#define TRANSPORT_KIND_AIRLIFT 1     /* DoProtection 0x402c7f: the opponent's airlift */
 
 /* 0x455bc0 + 0x455c20: book a lift for a unit that is not already waiting;
-   false when the side has no carryall or no free slot. The unit enters
-   state 18 and keeps `state` for its return. */
-bool transport_request(struct World *world, struct Side *side, GameObject *object, int state);
+   false when the side has no carryall or no free slot. The entry keeps
+   `state` for the unit's return and `kind` (AddToQueue's byte argument:
+   100 from UpdateUnit 0x482a3d, 1 from the opponent's DoProtection
+   0x402c7f). The unit's state is the caller's business: UpdateUnit puts
+   it into state 18 (0x482a49), the opponent leaves it as it is. */
+bool transport_request(struct World *world, struct Side *side, GameObject *object, int state, uint8_t kind);
 
 /* FindFreePickupEntry (0x455bc0): the request slot transport_request
    would take for the unit, NO_REQUEST when it already waits, the side has
