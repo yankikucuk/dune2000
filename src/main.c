@@ -1403,6 +1403,20 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
     return menus_open;
 }
 
+/* GameLoop's frame count for the tick pacing (word 0x6b23a0): a frame
+   with a menu page over the game clears it (0x430dbb), a frame that draws
+   the game view counts (0x430e2e); the menu loop counts nothing, so the
+   second's hand-over (0x443880) then ignores the zero. */
+static void count_game_frame(Session *session)
+{
+    if (!session->in_game) return;
+    if (session->menu.page_count > 0) {
+        session->clock.frames_this_second = 0;
+        return;
+    }
+    game_clock_frame_drawn(&session->clock);
+}
+
 static int run_game(Session *session)
 {
     Platform *platform = platform_create("Dune 2000", 2);
@@ -1471,6 +1485,7 @@ static int run_game(Session *session)
         if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
         else platform_present(platform, buffer, shown);
         menu_remember_screen(menu, buffer);
+        count_game_frame(session);
         if (sound) {
             int wanted = AUDIO_RATE / 10 - platform_audio_queued_frames(platform);
             if (wanted > 0) {
@@ -1502,6 +1517,7 @@ static bool headless_frame(Session *session, const InputState *input, unsigned *
     bool quit = false;
     *now += FRAME_MILLISECONDS;
     if (step_frame(session, input, *now, &quit)) step_menu_cursor(session);
+    count_game_frame(session);
     if (++*frame_count % 60 == 0) game_clock_second_elapsed(&session->clock);
     return !quit;
 }

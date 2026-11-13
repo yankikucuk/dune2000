@@ -9,8 +9,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Word 0x4ddccc, set to 100 by the pacing reset 0x442ae0. */
+/* The length of the pacing pattern (0x6b2130, 100 bytes). */
 #define GAME_CLOCK_CYCLE_FRAMES 100
+
+/* Word 0x4ddccc after the pacing reset 0x442ae0 (0x442bea stores 100):
+   the frame rate the pattern assumes until the first measured second. */
+#define GAME_CLOCK_INITIAL_FRAME_RATE 100
 
 typedef struct GameClock {
     uint32_t game_ticks;        /* gGameTicks */
@@ -22,14 +26,18 @@ typedef struct GameClock {
     int ticks_this_second;      /* word 0x6b239c: ticks run in the current second */
     int measured_ticks_per_second;  /* MTPS word 0x6b2398: ticks run in the last second */
     int target_ticks_per_second;    /* 0x6b23d0: the cap on the ticks of one second */
+    int frame_rate;                 /* word 0x4ddccc: frames drawn in the last second (0x443880) */
+    int frames_this_second;         /* word 0x6b23a0: frames drawn in the current second */
 } GameClock;
 
 void game_clock_init(GameClock *clock);
 
 /* 0x443920: the tick limit from the speed option (capped by
    ticks_per_second_limit, less the network slowdown) and the pattern
-   marking frame 0 and every frame trunc(k * 100 / limit) below 100. Runs
-   at the mission start (SetModelLatency 0x42ef6d) and on a speed change. */
+   marking frame 0 and every frame trunc(k * frame_rate / limit) below
+   100, so the limit is reached at the measured frame rate. Runs at the
+   mission start (SetModelLatency 0x42ef6d), on a speed change and when
+   the measured frame rate changes (0x443880). */
 void game_clock_rebuild_schedule(GameClock *clock);
 
 /* Called once per frame; returns true when a model tick must run: the
@@ -37,9 +45,15 @@ void game_clock_rebuild_schedule(GameClock *clock);
    limit ran this second (0x431826). */
 bool game_clock_should_tick(GameClock *clock);
 
+/* Called once per drawn frame: counts it for the frame rate (word
+   0x6b23a0). */
+void game_clock_frame_drawn(GameClock *clock);
+
 /* Called once per second by the platform timer (the WM_TIMER case of the
-   window procedure, 0x49ff81): stores the ticks of the second as MTPS and
-   restarts the count. The pattern is left as it is. */
+   window procedure, 0x49ff62..0x49ff97): stores the ticks of the second as
+   MTPS, hands the frames of the second to 0x443880 (which rebuilds the
+   pattern when the count is non-zero and changed) and restarts both
+   counts. */
 void game_clock_second_elapsed(GameClock *clock);
 
 /* The rate bin of the speed option in 0x443920, 0 when the option is above

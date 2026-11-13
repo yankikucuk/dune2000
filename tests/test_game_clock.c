@@ -54,5 +54,27 @@ int main(void)
     clock.latency_slowdown = 20;
     game_clock_rebuild_schedule(&clock);
     EXPECT(clock.target_ticks_per_second == 0 && count_marked(&clock) == 0);
+
+    /* the measured frame rate (word 0x4ddccc via 0x443880): after a second
+       of 60 drawn frames the default speed 75 (bin 20) marks every third
+       frame, so 60 frames run the full 20 ticks */
+    game_clock_init(&clock);
+    EXPECT(clock.frame_rate == GAME_CLOCK_INITIAL_FRAME_RATE);
+    for (int frame = 0; frame < 60; frame++) game_clock_frame_drawn(&clock);
+    game_clock_second_elapsed(&clock);
+    EXPECT(clock.frame_rate == 60 && clock.frames_this_second == 0 && clock.cursor == 0);
+    EXPECT(clock.target_ticks_per_second == 20 && count_marked(&clock) == 34);
+    ticks = 0;
+    for (int frame = 0; frame < 60; frame++) {
+        if (game_clock_should_tick(&clock)) ticks++;
+    }
+    EXPECT(ticks == 20);
+    /* a second with no counted frame, or the same count, keeps the pattern */
+    clock.cursor = 7;
+    game_clock_second_elapsed(&clock);
+    EXPECT(clock.frame_rate == 60 && clock.cursor == 7);
+    for (int frame = 0; frame < 60; frame++) game_clock_frame_drawn(&clock);
+    game_clock_second_elapsed(&clock);
+    EXPECT(clock.cursor == 7);
     return 0;
 }

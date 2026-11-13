@@ -201,14 +201,12 @@ or a port-only behaviour; the owner decides whether it stays),
 - **awaiting decision — the frame pacing (port only).** The original's
   loops are paced by `Flip(DDFLIP_WAIT)`; the port runs a fixed 60 frames
   per second, which the tick schedule, the score count (one point per
-  frame) and the transitions follow. Since 2026-11-13 the tick pattern is
-  the original's (`0x443920`): it marks `100 / limit` frames of a
-  100-frame cycle, so below the per-second limit the model runs with the
-  frame rate. At 60 frames per second the default speed 75 (limit 20)
-  runs 12 ticks per second, speed 100 (limit 60) 36; the port used to
-  stretch the pattern over the measured frames of a second and reached
-  the limit itself. A display refreshing at 100 Hz or more would reach
-  the limits in the original too.
+  frame) and the transitions follow. The tick pattern is the original's
+  (`0x443920`): it spreads the speed's limit over the frames GameLoop
+  drew in the last second (word `0x4ddccc`, handed over by the timer at
+  `0x49ff8f` through `0x443880`; 100 until the first measured second), so
+  the default speed 75 runs 20 ticks per second at 60 frames per second,
+  as the original does at any frame rate.
 - **awaiting decision — where dune2000.cfg lives (port only).** The
   original keeps it in the working directory; the port does the same
   unless it runs from the macOS bundle, where it uses the per-user

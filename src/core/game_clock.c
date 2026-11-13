@@ -14,6 +14,7 @@ void game_clock_init(GameClock *clock)
     memset(clock, 0, sizeof *clock);
     clock->ticks_per_second_limit = DEFAULT_TICK_RATE_LIMIT;
     clock->speed_percent = DEFAULT_SPEED_PERCENT;
+    clock->frame_rate = GAME_CLOCK_INITIAL_FRAME_RATE;
     game_clock_rebuild_schedule(clock);
 }
 
@@ -44,7 +45,7 @@ void game_clock_rebuild_schedule(GameClock *clock)
         double ticks = rate - (double)clock->latency_slowdown;            /* fisub 0x6b23c4 */
         clock->target_ticks_per_second = (int)ticks;                      /* 0x4439d8 */
         if (clock->target_ticks_per_second < 0) clock->target_ticks_per_second = 0;
-        if (ticks > 0.0) step = (double)GAME_CLOCK_CYCLE_FRAMES / ticks;  /* 0x443a07: frames per tick */
+        if (ticks > 0.0) step = (double)(uint16_t)clock->frame_rate / ticks;  /* 0x443a07: frames per tick */
     }
     memset(clock->schedule, 0, sizeof clock->schedule);                   /* 0x443a2f */
     if (step <= 0.0) return;    /* 0x443a8f: no tick on any frame; the cycle position stays */
@@ -77,8 +78,24 @@ bool game_clock_should_tick(GameClock *clock)
     return true;
 }
 
+void game_clock_frame_drawn(GameClock *clock)
+{
+    clock->frames_this_second++;
+}
+
+/* 0x443880: a non-zero frame count that differs from word 0x4ddccc
+   replaces it and rebuilds the pattern (jmp 0x443920). */
+static void set_frame_rate(GameClock *clock, int frames)
+{
+    if ((uint16_t)frames == 0 || (uint16_t)frames == (uint16_t)clock->frame_rate) return;
+    clock->frame_rate = (uint16_t)frames;
+    game_clock_rebuild_schedule(clock);
+}
+
 void game_clock_second_elapsed(GameClock *clock)
 {
-    clock->measured_ticks_per_second = clock->ticks_this_second;
-    clock->ticks_this_second = 0;
+    clock->measured_ticks_per_second = clock->ticks_this_second;    /* 0x49ff81 */
+    clock->ticks_this_second = 0;                                   /* 0x49ff88 */
+    set_frame_rate(clock, clock->frames_this_second);               /* 0x49ff8f */
+    clock->frames_this_second = 0;                                  /* 0x49ff97 */
 }
