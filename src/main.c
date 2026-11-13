@@ -327,16 +327,14 @@ static int house_index(char house)
 static void use_palette(Session *session, const Palette *palette);
 static void start_movie(Session *session, const char *stem);
 
-/* Resolve a campaign mission by stem: "<MISSIONS>/_<STEM>.MIS" (or without the underscore) and "<MISSIONS>/<STEM>.MAP". */
+/* LoadMission 0x45d5e4..0x45d70c for a campaign stem: the compiled
+   mission "<MISSIONS>/_<STEM>.MIS" (byte 0x4e6cc0 is 1, so retail never
+   reads the text form) and the map "<MISSIONS>/<STEM>.MAP". */
 static bool campaign_paths_for_stem(const Options *options, const char *stem, Session *session)
 {
     if (options->missions_directory == NULL) return false;
     snprintf(session->mission_path, sizeof session->mission_path, "%s/_%s.MIS", options->missions_directory, stem);
     FILE *probe = fopen(session->mission_path, "rb");
-    if (probe == NULL) {
-        snprintf(session->mission_path, sizeof session->mission_path, "%s/%s.MIS", options->missions_directory, stem);
-        probe = fopen(session->mission_path, "rb");
-    }
     if (probe == NULL) return false;
     fclose(probe);
     snprintf(session->map_path, sizeof session->map_path, "%s/%s.MAP", options->missions_directory, stem);
@@ -994,8 +992,11 @@ static bool start_from_menu(Session *session, const MenuRequest *request)
             snprintf(stem, sizeof stem, "%c%dV1", "AHO"[menu_get_int(menu, "gSideId") % 3], menu_get_int(menu, "gMissionNumber"));
         }
         for (char *p = stem; *p; p++) *p = (char)toupper((unsigned char)*p);
-        session->house = stem[0];
-        session->mission_number = stem[1] - '0';
+        /* LoadMission 0x45d7a5: the mission number is atoi(name + 1) as a
+           byte; the first letter A / H / O sets gSideId, any other keeps it */
+        session->mission_number = (uint8_t)atoi(stem + 1);
+        bool known_house = stem[0] == 'A' || stem[0] == 'H' || stem[0] == 'O';
+        session->house = known_house ? stem[0] : "AHO"[menu_get_int(menu, "gSideId") % 3];
         session->campaign_difficulty = menu_get_int(menu, "gDifficultyLevel");    /* chosen on the DIFFICULTY page */
         menu_set_int(menu, "gSideId", house_index(session->house));
         menu_set_int(menu, "gMissionNumber", session->mission_number);
