@@ -48,4 +48,30 @@
 #define DUMP_OPPONENT_STRIDE 0x1db8u
 #define DUMP_HOSTILITY_ADDRESS 0x7944d8u   /* byte[8][8] */
 
+/* Round 2 (reports/ROUND-2.md). */
+#define DUMP_EVENTS_ADDRESS 0x6afbb8u      /* 64 mission events of 0x48 bytes (06 mission-file.md) */
+#define DUMP_EVENT_SIZE 0x48u
+#define DUMP_EVENT_COUNT 64u
+#define DUMP_CONDITIONS_ADDRESS 0x6b0de0u  /* 48 mission conditions of 0x1c bytes */
+#define DUMP_CONDITION_SIZE 0x1cu
+#define DUMP_CONDITION_COUNT 48u
+#define DUMP_PARTICLES_ADDRESS 0x6b2460u   /* 0x1000 sand particles of 0x18 bytes (10-render particles.md) */
+#define DUMP_PARTICLE_SIZE 0x18u
+#define DUMP_PARTICLE_COUNT 0x1000u
+/* The order queue is a linked list of heap nodes (01-foundations/order-queue.md):
+   the chunk "order_queue" holds the records (the first 0xa8 bytes of each
+   node) in queue order from the head 0x6b1d94, DUMP_ORDER_COUNT of them,
+   unused records zero. */
+#define DUMP_ORDER_QUEUE_ADDRESS 0x6b1d94u
+#define DUMP_ORDER_SIZE 0xa8u
+#define DUMP_ORDER_COUNT 64u
+
+/* The measured ticks per second (MTPS word 0x6b2398) both sides run with.
+   The original measures it from the frames drawn each second (the window
+   procedure's timer, 0x49ff81), so under Wine it follows the host's speed;
+   the hook pins it, and the port's harness uses the same value. It enters
+   the model only through the end countdown (SinglePlayerDelay x MTPS,
+   0x43191d). */
+#define DUMP_TICKS_PER_SECOND 20u
+
 #endif

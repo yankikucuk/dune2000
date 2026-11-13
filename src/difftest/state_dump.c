@@ -454,82 +454,275 @@ static void write_region(FILE *file, const Region *region)
     fwrite(region->mask, 1, region->size, file);
 }
 
-enum { REGION_COUNT = 20 };
+/* The regions of one dump, in the order the original side writes them
+   (difftest/original/src/difftest_hook.c, DUMP_REGIONS, then the order
+   queue and the radar images). */
+enum {
+    R_SIDES, R_CELLS, R_CRATES, R_OPPONENTS, R_HOSTILITY, R_MAP_SIZE, R_RNG, R_TICKS, R_MISSION_TIMER, R_WON,
+    R_LOST, R_MAX_CRATES, R_REVEAL_COUNTER, R_SHAKE_TICKS, R_SHAKE_OFFSET, R_SIDE_HOUSE, R_SPICE_PATTERN,
+    R_CRATER_X, R_CRATER_Y, R_FLAGS,
+    R_EVENTS, R_EVENT_COUNT, R_CONDITIONS, R_CONDITION_COUNT, R_MISSION_HEADER, R_HAS_BASE, R_HAS_UNITS,
+    R_SIDE_FORCE, R_DECIDED, R_HUMAN_ALIVE, R_OUTCOME_SAID, R_END_COUNTDOWN, R_ELIMINATION, R_ELIMINATED,
+    R_PARTICLES, R_PARTICLE_COUNT, R_SIDE_COLOUR, R_INTERFACE_FLAGS, R_ORDER_SEQUENCE, R_ORDER_LATENCY,
+    R_TICK_RANDOM, R_LOCAL_SIDE, R_GAME_TYPE, R_DIFFICULTY, R_WORMS_OPTION, R_MTPS,
+    R_ORDER_QUEUE, R_RADAR_FULL8, R_RADAR_FULL16, R_RADAR_SHOWN8, R_RADAR_SHOWN16,
+    REGION_COUNT
+};
+
+static const struct {
+    const char *name;
+    uint32_t address;
+    uint32_t size;
+} REGION_TABLE[REGION_COUNT] = {
+    [R_SIDES] = {"sides", DUMP_SIDES_ADDRESS, DUMP_SIDE_STRIDE * DUMP_SIDE_COUNT},
+    [R_CELLS] = {"cells", DUMP_CELLS_ADDRESS, DUMP_CELL_SIZE * DUMP_CELL_COUNT},
+    [R_CRATES] = {"crates", DUMP_CRATES_ADDRESS, DUMP_CRATE_SIZE * DUMP_CRATE_COUNT},
+    [R_OPPONENTS] = {"opponents", DUMP_OPPONENTS_ADDRESS, DUMP_OPPONENT_STRIDE * 8},
+    [R_HOSTILITY] = {"hostility", DUMP_HOSTILITY_ADDRESS, 64},
+    [R_MAP_SIZE] = {"map_size", DUMP_MAP_SIZE_ADDRESS, 8},
+    [R_RNG] = {"rng", 0x4e9640, 4},
+    [R_TICKS] = {"ticks", 0x50ff64, 4},
+    [R_MISSION_TIMER] = {"mission_timer", 0x6b0dd0, 4},
+    [R_WON] = {"won", 0x6b0dd4, 1},
+    [R_LOST] = {"lost", 0x6b0dd8, 1},
+    [R_MAX_CRATES] = {"max_crates", 0x540ba8, 1},
+    [R_REVEAL_COUNTER] = {"reveal_counter", 0x540bac, 4},
+    [R_SHAKE_TICKS] = {"shake_ticks", 0x510440, 2},
+    [R_SHAKE_OFFSET] = {"shake_offset", 0x51043c, 2},
+    [R_SIDE_HOUSE] = {"side_house", 0x8c9198, 8},
+    [R_SPICE_PATTERN] = {"spice_pattern", 0x789050, 64},
+    [R_CRATER_X] = {"crater_x", 0x4fc9e0, 64},
+    [R_CRATER_Y] = {"crater_y", 0x4fb930, 64},
+    [R_FLAGS] = {"flags", 0x6d06e8, 64},
+    [R_EVENTS] = {"events", DUMP_EVENTS_ADDRESS, DUMP_EVENT_SIZE * DUMP_EVENT_COUNT},
+    [R_EVENT_COUNT] = {"event_count", 0x6aef2c, 1},
+    [R_CONDITIONS] = {"conditions", DUMP_CONDITIONS_ADDRESS, DUMP_CONDITION_SIZE * DUMP_CONDITION_COUNT},
+    [R_CONDITION_COUNT] = {"condition_count", 0x6b0dc0, 1},
+    [R_MISSION_HEADER] = {"mission_header", 0x6b1328, 0x28},
+    [R_HAS_BASE] = {"has_base", 0x6b1320, 8},
+    [R_HAS_UNITS] = {"has_units", 0x6b0dc8, 8},
+    [R_SIDE_FORCE] = {"side_force", 0x6b0db8, 8},
+    [R_DECIDED] = {"decided", 0x6aef28, 1},
+    [R_HUMAN_ALIVE] = {"human_alive", 0x6afbb0, 1},
+    [R_OUTCOME_SAID] = {"outcome_said", 0x50ff70, 1},
+    [R_END_COUNTDOWN] = {"end_countdown", 0x50f0b0, 4},
+    [R_ELIMINATION] = {"elimination", 0x790640, 8},
+    [R_ELIMINATED] = {"eliminated", 0x790908, 1},
+    [R_PARTICLES] = {"particles", DUMP_PARTICLES_ADDRESS, DUMP_PARTICLE_SIZE * DUMP_PARTICLE_COUNT},
+    [R_PARTICLE_COUNT] = {"particle_count", 0x6ca460, 4},
+    [R_SIDE_COLOUR] = {"side_colour", 0x510140, 8},
+    [R_INTERFACE_FLAGS] = {"interface_flags", 0x50eff0, 2},
+    [R_ORDER_SEQUENCE] = {"order_sequence", 0x6b1da0, 4},
+    [R_ORDER_LATENCY] = {"order_latency", 0x4ddca0, 4},
+    [R_TICK_RANDOM] = {"tick_random", 0x510528, 2},
+    [R_LOCAL_SIDE] = {"local_side", 0x7941d4, 1},
+    [R_GAME_TYPE] = {"game_type", 0x790904, 4},
+    [R_DIFFICULTY] = {"difficulty", 0x4e3084, 2},
+    [R_WORMS_OPTION] = {"worms_option", 0x6b2378, 1},
+    [R_MTPS] = {"mtps", 0x6b2398, 2},
+    [R_ORDER_QUEUE] = {"order_queue", DUMP_ORDER_QUEUE_ADDRESS, DUMP_ORDER_SIZE * DUMP_ORDER_COUNT},
+    /* the radar chunks are sized to the map when written */
+    [R_RADAR_FULL8] = {"radar_full8", 0x77a994, 0},
+    [R_RADAR_FULL16] = {"radar_full16", 0x77a994, 0},
+    [R_RADAR_SHOWN8] = {"radar_shown8", 0x6d06e0, 0},
+    [R_RADAR_SHOWN16] = {"radar_shown16", 0x6d06e0, 0},
+};
+
+/* Mission event record (06-mission-script-campaign/mission-file.md). */
+static void put_event(Region *r, uint32_t at, const MissionEvent *e)
+{
+    put(r, at + 0x00, 4, (uint32_t)e->x);
+    put(r, at + 0x04, 4, (uint32_t)e->y);
+    put(r, at + 0x08, 4, (uint32_t)e->value);
+    put(r, at + 0x0c, 1, e->condition_count);
+    put(r, at + 0x0d, 1, e->action);
+    put(r, at + 0x0e, 1, e->unit_count);
+    put(r, at + 0x0f, 1, e->side);
+    put(r, at + 0x10, 1, e->second_side);
+    put(r, at + 0x11, 1, e->allegiance);
+    put(r, at + 0x12, 1, e->deploy_action);
+    for (uint32_t k = 0; k < EVENT_CONDITION_SLOTS; k++) {
+        put(r, at + 0x13 + k, 1, (uint8_t)e->condition[k]);
+        put(r, at + 0x21 + k, 1, e->negate[k]);
+    }
+    put_bytes(r, at + 0x2f, e->unit, EVENT_UNIT_SLOTS);
+    put(r, at + 0x44, 4, (uint32_t)e->message_id);
+}
+
+/* Mission condition record (mission-file.md). */
+static void put_condition(Region *r, uint32_t at, const MissionCondition *c)
+{
+    put(r, at + 0x00, 4, (uint32_t)c->timer);
+    put(r, at + 0x04, 4, (uint32_t)c->timer_copy);
+    put(r, at + 0x08, 4, (uint32_t)c->value);
+    put(r, at + 0x0c, 4, (uint32_t)c->x);
+    put(r, at + 0x10, 4, (uint32_t)c->y);
+    put_float(r, at + 0x14, c->percentage);
+    put(r, at + 0x18, 1, c->side);
+    put(r, at + 0x19, 1, c->type);
+    put(r, at + 0x1a, 1, c->building);
+    put(r, at + 0x1b, 1, c->unit_or_operator);
+}
+
+/* Sand particle (10-render particles.md): the colour word +0x14 is the
+   tile pixel the original reads at the spawn; the port keeps the tile and
+   reads the pixel when it draws, so +0x14 stays unmarked. */
+static void put_particle(Region *r, uint32_t at, const Particle *p)
+{
+    put_float(r, at + 0x00, p->x);
+    put_float(r, at + 0x04, p->y);
+    put_float(r, at + 0x08, p->velocity_x);
+    put_float(r, at + 0x0c, p->velocity_y);
+    put(r, at + 0x10, 4, (uint32_t)p->life);
+    put(r, at + 0x16, 1, p->active);
+}
+
+/* An order record as the original's queue node holds it
+   (01-foundations/order-queue.md; the fields the hook and the Generate*
+   functions fill). */
+static void put_order(Region *r, uint32_t at, const Order *o)
+{
+    put(r, at + 0x08, 4, o->execute_tick);
+    put(r, at + 0x0c, 4, o->sequence);
+    put(r, at + 0x14, 4, o->building_x);
+    put(r, at + 0x18, 2, o->building_y);
+    put(r, at + 0x1a, 2, o->tile_x);
+    put(r, at + 0x1c, 2, o->tile_y);
+    put(r, at + 0x1e, 2, o->target_index);
+    put(r, at + 0x20, 2, o->count);
+    put(r, at + 0x22, 1, o->target_side);
+    put(r, at + 0x23, 1, o->type);
+    put(r, at + 0x24, 1, o->side);
+    for (uint32_t i = 0; i < o->count && i < ORDER_MAX_ENTRIES; i++) put(r, at + 0x26 + 2 * i, 2, (uint16_t)o->list[i]);
+}
+
+/* The mission script, the side status and the outcome (core/campaign.h). */
+static void fill_mission(const World *world, Region *regions)
+{
+    const Campaign *campaign = &world->campaign;
+    for (uint32_t i = 0; i < MAX_EVENTS; i++) put_event(&regions[R_EVENTS], i * DUMP_EVENT_SIZE, &campaign->events[i]);
+    for (uint32_t i = 0; i < MAX_CONDITIONS; i++) {
+        put_condition(&regions[R_CONDITIONS], i * DUMP_CONDITION_SIZE, &campaign->conditions[i]);
+    }
+    put(&regions[R_EVENT_COUNT], 0, 1, (uint32_t)campaign->event_count);
+    put(&regions[R_CONDITION_COUNT], 0, 1, (uint32_t)campaign->condition_count);
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) {
+        put(&regions[R_MISSION_HEADER], s, 1, world->sides[s].tech_level);
+        put(&regions[R_MISSION_HEADER], 8 + 4 * s, 4, (uint32_t)world->sides[s].starting_cash);
+        put(&regions[R_HAS_BASE], s, 1, campaign->has_base[s]);
+        put(&regions[R_HAS_UNITS], s, 1, campaign->has_units[s]);
+        put(&regions[R_SIDE_FORCE], s, 1, campaign->category[s]);
+        put(&regions[R_ELIMINATION], s, 1, campaign->elimination_order[s]);
+        put(&regions[R_SIDE_COLOUR], s, 1, world->sides[s].colour);
+    }
+    put(&regions[R_DECIDED], 0, 1, campaign->decided);
+    put(&regions[R_HUMAN_ALIVE], 0, 1, campaign->human_alive);
+    put(&regions[R_OUTCOME_SAID], 0, 1, campaign->outcome_announced);
+    put(&regions[R_END_COUNTDOWN], 0, 4, (uint32_t)campaign->end_countdown);
+    put(&regions[R_ELIMINATED], 0, 1, campaign->eliminated_count);
+}
+
+/* Particles, orders, radar and the single globals of round 2. */
+static void fill_round_two(const World *world, Region *regions)
+{
+    for (uint32_t i = 0; i < PARTICLE_COUNT && i < DUMP_PARTICLE_COUNT; i++) {
+        put_particle(&regions[R_PARTICLES], i * DUMP_PARTICLE_SIZE, &world->particles.items[i]);
+    }
+    put(&regions[R_PARTICLE_COUNT], 0, 4, (uint32_t)world->particles.count);
+    const Side *local = &world->sides[world->local_side];
+    put(&regions[R_INTERFACE_FLAGS], 0, 1, local->low_money_announced);
+    put(&regions[R_INTERFACE_FLAGS], 1, 1, world->radar_announced);
+    put(&regions[R_ORDER_SEQUENCE], 0, 4, world->orders.next_sequence);
+    put(&regions[R_ORDER_LATENCY], 0, 4, (uint32_t)world->order_latency);
+    put(&regions[R_TICK_RANDOM], 0, 2, world->tick_random);
+    put(&regions[R_LOCAL_SIDE], 0, 1, world->local_side);
+    put(&regions[R_GAME_TYPE], 0, 4, (uint32_t)world->game_type);
+    put(&regions[R_DIFFICULTY], 0, 2, (uint32_t)world->difficulty);
+    put(&regions[R_WORMS_OPTION], 0, 1, world->worms_option);
+    put(&regions[R_MTPS], 0, 2, world->measured_ticks_per_second);
+    /* the queue records in the order the queue holds them, every record
+       marked (unused ones are zero in the original too) */
+    Region *queue = &regions[R_ORDER_QUEUE];
+    memset(queue->mask, 0xff, queue->size);
+    for (int i = 0; i < world->orders.count && i < (int)DUMP_ORDER_COUNT; i++) {
+        uint32_t at = (uint32_t)i * DUMP_ORDER_SIZE;
+        /* bytes the port does not keep (+0x00..+0x07, +0x10, the list past
+           its count) are left unmarked inside a used record */
+        memset(queue->mask + at, 0, DUMP_ORDER_SIZE);
+        put_order(queue, at, &world->orders.orders[i]);
+    }
+    /* radar: one byte or one word per cell, pitch = map width */
+    uint32_t cells = (uint32_t)(world->radar.width * world->radar.height);
+    for (uint32_t i = 0; i < cells; i++) {
+        put(&regions[R_RADAR_FULL8], i, 1, world->radar.full[i]);
+        put(&regions[R_RADAR_SHOWN8], i, 1, world->radar.visible[i]);
+        put(&regions[R_RADAR_FULL16], 2 * i, 2, world->radar.full16[i]);
+        put(&regions[R_RADAR_SHOWN16], 2 * i, 2, world->radar.visible16[i]);
+    }
+}
 
 /* Fill every region; the names and addresses are those the original side
-   writes (difftest/original/src/difftest_hook.c, DUMP_REGIONS). */
+   writes. */
 static bool fill_regions(const World *world, Region *regions)
 {
-    bool ok = region_open(&regions[0], "sides", DUMP_SIDES_ADDRESS, DUMP_SIDE_STRIDE * DUMP_SIDE_COUNT) &&
-              region_open(&regions[1], "cells", DUMP_CELLS_ADDRESS, DUMP_CELL_SIZE * DUMP_CELL_COUNT) &&
-              region_open(&regions[2], "crates", DUMP_CRATES_ADDRESS, DUMP_CRATE_SIZE * DUMP_CRATE_COUNT) &&
-              region_open(&regions[3], "opponents", DUMP_OPPONENTS_ADDRESS, DUMP_OPPONENT_STRIDE * 8) &&
-              region_open(&regions[4], "hostility", DUMP_HOSTILITY_ADDRESS, 64) &&
-              region_open(&regions[5], "map_size", DUMP_MAP_SIZE_ADDRESS, 8) &&
-              region_open(&regions[6], "rng", 0x4e9640, 4) &&
-              region_open(&regions[7], "ticks", 0x50ff64, 4) &&
-              region_open(&regions[8], "mission_timer", 0x6b0dd0, 4) &&
-              region_open(&regions[9], "won", 0x6b0dd4, 1) &&
-              region_open(&regions[10], "lost", 0x6b0dd8, 1) &&
-              region_open(&regions[11], "max_crates", 0x540ba8, 1) &&
-              region_open(&regions[12], "reveal_counter", 0x540bac, 4) &&
-              region_open(&regions[13], "shake_ticks", 0x510440, 2) &&
-              region_open(&regions[14], "shake_offset", 0x51043c, 2) &&
-              region_open(&regions[15], "side_house", 0x8c9198, 8) &&
-              region_open(&regions[16], "spice_pattern", 0x789050, 64) &&
-              region_open(&regions[17], "crater_x", 0x4fc9e0, 64) &&
-              region_open(&regions[18], "crater_y", 0x4fb930, 64) &&
-              region_open(&regions[19], "flags", 0x6d06e8, 64);
-    if (!ok) return false;
-    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_side(&regions[0], s * DUMP_SIDE_STRIDE, &world->sides[s]);
+    uint32_t radar_cells = (uint32_t)(world->radar.width * world->radar.height);
+    for (int i = 0; i < REGION_COUNT; i++) {
+        uint32_t size = REGION_TABLE[i].size;
+        if (i == R_RADAR_FULL8 || i == R_RADAR_SHOWN8) size = radar_cells;
+        if (i == R_RADAR_FULL16 || i == R_RADAR_SHOWN16) size = 2 * radar_cells;
+        if (!region_open(&regions[i], REGION_TABLE[i].name, REGION_TABLE[i].address, size > 0 ? size : 1)) return false;
+    }
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_side(&regions[R_SIDES], s * DUMP_SIDE_STRIDE, &world->sides[s]);
     /* cells: row table y * width (records.md "Map cells") */
     const Map *map = &world->map;
     for (int y = 0; y < map->height; y++) {
         for (int x = 0; x < map->width; x++) {
             const MapCell *cell = &map->cells[y * map->width + x];
             uint32_t at = (uint32_t)(y * map->width + x) * DUMP_CELL_SIZE;
-            put(&regions[1], at + 0x0, 2, cell->tile);
-            put(&regions[1], at + 0x4, 4, cell->flags);
-            put(&regions[1], at + 0x8, 1, cell->shroud);
-            put(&regions[1], at + 0x9, 1, cell->concrete_damage);
+            put(&regions[R_CELLS], at + 0x0, 2, cell->tile);
+            put(&regions[R_CELLS], at + 0x4, 4, cell->flags);
+            put(&regions[R_CELLS], at + 0x8, 1, cell->shroud);
+            put(&regions[R_CELLS], at + 0x9, 1, cell->concrete_damage);
         }
     }
     for (uint32_t i = 0; i < SPECIAL_COUNT; i++) {
         const SpecialEntry *entry = &world->specials.entries[i];
         uint32_t at = i * DUMP_CRATE_SIZE;
-        put(&regions[2], at + 0x0, 1, entry->x);
-        put(&regions[2], at + 0x1, 1, entry->y);
-        put(&regions[2], at + 0x2, 1, entry->stage);
-        put(&regions[2], at + 0x3, 1, entry->active);
-        put(&regions[2], at + 0x4, 1, entry->puff_count);
-        put(&regions[2], at + 0x5, 1, entry->bursts_left);
-        put(&regions[2], at + 0x8, 4, (uint32_t)entry->timer);
+        put(&regions[R_CRATES], at + 0x0, 1, entry->x);
+        put(&regions[R_CRATES], at + 0x1, 1, entry->y);
+        put(&regions[R_CRATES], at + 0x2, 1, entry->stage);
+        put(&regions[R_CRATES], at + 0x3, 1, entry->active);
+        put(&regions[R_CRATES], at + 0x4, 1, entry->puff_count);
+        put(&regions[R_CRATES], at + 0x5, 1, entry->bursts_left);
+        put(&regions[R_CRATES], at + 0x8, 4, (uint32_t)entry->timer);
     }
-    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_opponent(&regions[3], s * DUMP_OPPONENT_STRIDE, &world->opponents[s]);
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) put_opponent(&regions[R_OPPONENTS], s * DUMP_OPPONENT_STRIDE, &world->opponents[s]);
     for (uint32_t a = 0; a < SIDE_COUNT; a++) {
-        for (uint32_t b = 0; b < SIDE_COUNT; b++) put(&regions[4], a * 8 + b, 1, world->diplomacy[a][b]);
+        for (uint32_t b = 0; b < SIDE_COUNT; b++) put(&regions[R_HOSTILITY], a * 8 + b, 1, world->diplomacy[a][b]);
     }
-    put(&regions[5], 0, 4, (uint32_t)map->width);
-    put(&regions[5], 4, 4, (uint32_t)map->height);
-    put(&regions[6], 0, 4, world->rng.seed);
-    put(&regions[7], 0, 4, world->ticks);
-    put(&regions[8], 0, 4, (uint32_t)world->mission_timer);
-    put(&regions[9], 0, 1, world->won);
-    put(&regions[10], 0, 1, world->lost);
-    put(&regions[11], 0, 1, world->crate_limit);
-    put(&regions[12], 0, 4, world->reveal_counter);
-    put(&regions[13], 0, 2, (uint32_t)world->screen_shake);
-    put(&regions[14], 0, 2, (uint32_t)world->shake_offset);
-    for (uint32_t s = 0; s < SIDE_COUNT; s++) put(&regions[15], s, 1, world->sides[s].house);
-    put_bytes(&regions[16], 0, world->spice_pattern, 64);
+    put(&regions[R_MAP_SIZE], 0, 4, (uint32_t)map->width);
+    put(&regions[R_MAP_SIZE], 4, 4, (uint32_t)map->height);
+    put(&regions[R_RNG], 0, 4, world->rng.seed);
+    put(&regions[R_TICKS], 0, 4, world->ticks);
+    put(&regions[R_MISSION_TIMER], 0, 4, (uint32_t)world->mission_timer);
+    put(&regions[R_WON], 0, 1, world->won);
+    put(&regions[R_LOST], 0, 1, world->lost);
+    put(&regions[R_MAX_CRATES], 0, 1, world->crate_limit);
+    put(&regions[R_REVEAL_COUNTER], 0, 4, world->reveal_counter);
+    put(&regions[R_SHAKE_TICKS], 0, 2, (uint32_t)world->screen_shake);
+    put(&regions[R_SHAKE_OFFSET], 0, 2, (uint32_t)world->shake_offset);
+    for (uint32_t s = 0; s < SIDE_COUNT; s++) put(&regions[R_SIDE_HOUSE], s, 1, world->sides[s].house);
+    put_bytes(&regions[R_SPICE_PATTERN], 0, world->spice_pattern, 64);
     for (uint32_t i = 0; i < 16; i++) {
-        put(&regions[17], 4 * i, 4, (uint32_t)(int32_t)world->crater_jitter_x[i]);
-        put(&regions[18], 4 * i, 4, (uint32_t)(int32_t)world->crater_jitter_y[i]);
+        put(&regions[R_CRATER_X], 4 * i, 4, (uint32_t)(int32_t)world->crater_jitter_x[i]);
+        put(&regions[R_CRATER_Y], 4 * i, 4, (uint32_t)(int32_t)world->crater_jitter_y[i]);
     }
     for (uint32_t i = 0; i < (uint32_t)world->flag_count && i < MAX_FLAGS; i++) {
-        put(&regions[19], 8 * i, 4, world->flag_x[i]);
-        put(&regions[19], 8 * i + 4, 4, world->flag_y[i]);
+        put(&regions[R_FLAGS], 8 * i, 4, world->flag_x[i]);
+        put(&regions[R_FLAGS], 8 * i + 4, 4, world->flag_y[i]);
     }
+    fill_mission(world, regions);
+    fill_round_two(world, regions);
     return true;
 }
 

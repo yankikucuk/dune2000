@@ -19,6 +19,7 @@
 #include "data/mission_file.h"
 #include "data/ui_resource.h"
 #include "data/vqa.h"
+#include "difftest/dump_format.h"
 #include "difftest/scenario.h"
 #include "difftest/state_dump.h"
 #include "interface/config.h"
@@ -980,6 +981,9 @@ static int run_difftest(Session *session)
     int next_order = 0;
     bool first_frame = true;
     while (world->ticks < scenario->last_tick) {
+        /* the hook pins the original's measured ticks per second (MTPS
+           0x6b2398) before every tick; the harness uses the same value */
+        world->measured_ticks_per_second = DUMP_TICKS_PER_SECOND;
         production_power_bar_drawn(&world->sides[world->local_side]);
         if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, out)) {
             fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
