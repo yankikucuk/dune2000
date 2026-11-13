@@ -35,6 +35,10 @@ add_executable(test_buildings test_buildings.c)
 target_link_libraries(test_buildings PRIVATE dune2000_core)
 add_test(NAME buildings COMMAND test_buildings)
 
+add_executable(test_economy test_economy.c)
+target_link_libraries(test_economy PRIVATE dune2000_core)
+add_test(NAME economy COMMAND test_economy)
+
 add_executable(test_combat test_combat.c)
 target_link_libraries(test_combat PRIVATE dune2000_core)
 add_test(NAME combat COMMAND test_combat)

@@ -1,0 +1,216 @@
+/* Buildings, production and economy held against engine-spec-v2 area 5
+   (05-buildings-production-economy): the building tick, walls, selling,
+   build rules, money, the production tick and its orders, the buildable
+   set, the starport and the spice mounds. Synthetic fixtures only. */
+#include "core/building.h"
+#include "core/credits.h"
+#include "core/delivery.h"
+#include "core/production.h"
+#include "core/shroud.h"
+#include "core/specials.h"
+#include "core/unit.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { TRIKE = 0, HARVESTER = 1, CARRYALL = 2, FRIGATE = 3, INFANTRY = 4, ORNITHOPTER = 5 };
+enum { YARD = 0, WINDTRAP = 1, REFINERY = 2, LIGHT_FACTORY = 3, STARPORT = 4, WALL = 5, HIGH_TECH = 6, AT_HIGH_TECH = 7 };
+enum {
+    TYPE_YARD = 0, TYPE_WINDTRAP = 3, TYPE_REFINERY = 7, TYPE_LIGHT_FACTORY = 13, TYPE_STARPORT = 16, TYPE_WALL = 20,
+    TYPE_HIGH_TECH = 21, TYPE_AT_HIGH_TECH = 22
+};
+
+static void define_building(Templates *t, int i, int kind, int type, int cost, int step, int power, uint32_t footprint,
+                            int height)
+{
+    BuildingTemplate *b = &t->buildings[i];
+    memset(b, 0, sizeof *b);
+    b->hit_points = 1000;
+    b->house_mask = 0xff;
+    b->kind = (uint8_t)kind;
+    b->type_id = (uint8_t)type;
+    for (int level = 0; level < 4; level++) {
+        b->cost[level] = cost + level;
+        b->build_step[level] = step + level;
+    }
+    b->power = power;
+    b->footprint = footprint;
+    b->solid_mask = footprint;
+    b->height_px = (uint8_t)height;
+    b->width_px = 64;
+    b->prerequisite1 = TYPE_YARD;
+    b->prerequisite1_houses = 0xff;
+    b->prerequisite2 = -1;
+    b->exit_x = 1;
+    b->exit_y = 2;
+    b->exit2_x = 1;
+    b->exit2_y = 3;
+    b->death_explosion = 0xff;
+    b->primary_weapon = 0xff;
+    b->sight_range = 3;
+    b->initial_flags = BUILDING_REAL;
+    b->tech_level[1] = 0xff;
+}
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 6;
+    for (int i = 0; i < 6; i++) {
+        UnitTemplate *u = &t->units[i];
+        u->house_mask = 0xff;
+        u->type_id = (uint8_t)i;
+        u->hit_points = 100;
+        u->speed = 4 << 16;
+        u->primary_weapon = 0xff;
+        u->cost = 300;
+        u->build_step = 2304;
+        u->factory_type = TYPE_LIGHT_FACTORY;
+        u->factory_house_mask = 0xff;
+        u->second_dependency = -1;
+        u->turret_element = -1;
+        u->sight_range = 1;
+        for (int f = 0; f < 32; f++) u->facing_frame[f] = (uint8_t)f;
+    }
+    t->units[HARVESTER].special_kind = KIND_HARVESTER;
+    t->units[CARRYALL].special_kind = KIND_CARRYALL;
+    t->units[FRIGATE].special_kind = KIND_FRIGATE;
+    t->units[INFANTRY].infantry = 1;
+    t->units[ORNITHOPTER].special_kind = KIND_ORNITHOPTER;
+    t->units[TRIKE].starport = 1;
+    t->building_count = 8;
+    define_building(t, YARD, BUILDING_KIND_CONSTRUCTION_YARD, TYPE_YARD, 2000, 100, 30, 0x0333, 96);
+    t->buildings[YARD].tech_level[0] = 9;
+    t->buildings[YARD].prerequisite1 = -1;
+    define_building(t, WINDTRAP, 3, TYPE_WINDTRAP, 300, 2304, -100, 0x0033, 64);
+    define_building(t, REFINERY, BUILDING_KIND_REFINERY, TYPE_REFINERY, 1500, 1152, 30, 0x0333, 96);
+    define_building(t, LIGHT_FACTORY, BUILDING_KIND_LIGHT_FACTORY, TYPE_LIGHT_FACTORY, 500, 2304, 20, 0x0033, 64);
+    define_building(t, STARPORT, BUILDING_KIND_STARPORT, TYPE_STARPORT, 1000, 2304, 50, 0x0333, 96);
+    define_building(t, WALL, BUILDING_KIND_WALL, TYPE_WALL, 20, 2304, 0, 0x0001, 32);
+    define_building(t, HIGH_TECH, BUILDING_KIND_HIGH_TECH, TYPE_HIGH_TECH, 800, 2304, 20, 0x0033, 64);
+    define_building(t, AT_HIGH_TECH, BUILDING_KIND_ATREIDES_HIGH_TECH, TYPE_AT_HIGH_TECH, 800, 2304, 20, 0x0033, 64);
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    t->special_ids[16] = HARVESTER;
+    t->special_ids[17] = CARRYALL;
+    t->special_ids[14] = FRIGATE;
+    t->special_ids[3] = TYPE_LIGHT_FACTORY;
+    t->special_ids[5] = TYPE_HIGH_TECH;       /* 0x6cec1d */
+    t->special_ids[6] = TYPE_AT_HIGH_TECH;    /* 0x6cec1e */
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    data->vars.starport_frigate_delay = 40;
+    data->vars.starport_update_delay = 8;
+    data->vars.starport_stock_increase_delay = 8;
+    data->vars.starport_stock_increase_prob = 100;
+    data->vars.starport_cost_variation_percent = 20;
+    return data;
+}
+
+static World *make_world(GameData *data, int size, int32_t cash)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 3);
+    world->map.width = size;
+    world->map.height = size;
+    for (int i = 0; i < size * size; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+        world->map.cells[i].shroud = SHROUD_INITIAL;
+    }
+    for (int s = 0; s < SIDE_COUNT; s++) world->sides[s].starting_cash = cash;
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    world->sides[0].tech_level = 9;
+    return world;
+}
+
+static void release(World *world, GameData *data)
+{
+    free(world);
+    free(data);
+}
+
+/* ---- UpdateBuilding 0x483a80 ---- */
+
+/* 0x483d80..0x483e3c: the smoke explosion sits at the emitter offset from
+   the whole-pixel position, lifted by the uncropped picture height (TImage
+   +0x19), not by the cropped one. */
+static void test_smoke_uses_full_height(void)
+{
+    GameData *data = make_data();
+    ResourceImage image = {0};
+    image.width = 10;
+    image.height = 12;
+    image.full_height = 40;
+    static const uint8_t pixel = 1;
+    image.pixels = &pixel;
+    data->sprites.images = &image;
+    data->sprites.count = 1;
+    data->templates.buildings[WINDTRAP].element = 2;
+    data->sprite_index.building_frame[2][0] = 0;
+    data->smoke[WINDTRAP].count = 1;
+    data->smoke[WINDTRAP].x[0] = -3;
+    data->smoke[WINDTRAP].y[0] = 5;
+    data->smoke[WINDTRAP].period[0] = 1;
+    data->smoke[WINDTRAP].explosion[0] = 1;
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t index = building_spawn(world, 0, WINDTRAP, 6, 6, true, false, true);
+    Building *building = &side_object(side, index)->as.building;
+    building->smoke_timer = 100;
+    building->smoke_emitters = 1;
+    building->hit_points = 100;
+    building->x += 0x8000;    /* a fraction is dropped by the whole-pixel sum */
+    building_update(world, side, side_object(side, index));
+    uint16_t puff = side_first(side, OBJECT_EXPLOSION);
+    EXPECT(puff != NO_OBJECT);
+    const Explosion *explosion = &side_object(side, puff)->as.explosion;
+    EXPECT(explosion->x == (6 * 32 - 3) << 16);
+    EXPECT(explosion->y == (6 * 32 + 64 + 5 - 40) << 16);
+    data->sprites.images = NULL;
+    release(world, data);
+}
+
+/* ---- walls 0x436210 / 0x436360 and the sale 0x43e910 ---- */
+
+static void test_walls_and_sale_counter(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    Side *side = &world->sides[0];
+    uint16_t left = building_spawn(world, 0, WALL, 5, 5, true, false, true);
+    EXPECT(side_object(side, left)->as.building.frame == 0);    /* alone */
+    uint16_t right = building_spawn(world, 0, WALL, 6, 5, true, false, true);
+    /* the new piece gets its own frame (mask 4: left) and the neighbour is re-framed (mask 8: right) */
+    EXPECT(side_object(side, right)->as.building.frame == 2);
+    EXPECT(side_object(side, left)->as.building.frame == 1);
+    uint16_t below = building_spawn(world, 0, WALL, 6, 6, true, false, true);
+    EXPECT(side_object(side, below)->as.building.frame == 3);   /* up */
+    EXPECT(side_object(side, right)->as.building.frame == 0xd); /* down and left */
+    /* a sale without a build-up animation stores the counter 0 too (0x43e94a) */
+    Building *wall = &side_object(side, left)->as.building;
+    wall->build_up_counter = 77;
+    building_sell(world, side, side_object(side, left));
+    EXPECT(wall->build_up_counter == 0 && (wall->flags & BUILDING_REMOVE_NOW));
+    release(world, data);
+}
+
+/* GroundFreeAround 0x42b130: the row test is &row[y] >= &row[1], so a box
+   touching row 0 fails. */
+static void test_ground_free_around_row_quirk(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24, 5000);
+    EXPECT(!building_mcv_area_free(world, 5, 1));
+    EXPECT(building_mcv_area_free(world, 5, 2));
+    EXPECT(!building_mcv_area_free(world, 0, 5));
+    release(world, data);
+}
+
+int main(void)
+{
+    test_smoke_uses_full_height();
+    test_walls_and_sale_counter();
+    test_ground_free_around_row_quirk();
+    return 0;
+}

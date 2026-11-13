@@ -29,6 +29,8 @@ static bool walk(const uint8_t *bytes, size_t size, ResourceImage *images, size_
             int32_t has_pixels = read_i32(bytes + cursor + 16);
             int32_t has_palette = read_i32(bytes + cursor + 20);
             image.depth = bytes[cursor + 24];
+            image.full_height = bytes[cursor + 25];
+            image.full_width = bytes[cursor + 26];
             cursor += 28;
             if (has_pixels != 0) {
                 size_t pixel_bytes = (size_t)image.width * (size_t)image.height * (image.depth == 16 ? 2 : 1);

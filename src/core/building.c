@@ -99,11 +99,17 @@ bool building_footprint_free(const World *world, int template_index, int x, int 
     return true;
 }
 
+/* GroundFreeAround (0x42b130): every cell of the 3 x 3 box must be on the
+   map, the centre too; the row test is `&row[y] >= &row[1]` (0x42b16c), so
+   a box that touches row 0 fails (original defect, kept as original,
+   docs/KNOWN-DIFFERENCES.md). The cells round the centre need build-on
+   ground (bit 15) and none of bits 3..9; the centre is not tested. */
 bool building_mcv_area_free(const World *world, int x, int y)
 {
     for (int cy = y - 1; cy <= y + 1; cy++) {
         for (int cx = x - 1; cx <= x + 1; cx++) {
-            if (!map_contains(&world->map, cx, cy)) return false;
+            if (cx < 0 || cx >= world->map.width) return false;
+            if (cy < 1 || cy >= world->map.height) return false;
             const MapCell *cell = map_cell((Map *)&world->map, cx, cy);
             bool ok = (cell->flags & CELL_BUILD_ON) && (cell->flags & OCCUPANCY_MASK) == 0;
             if (!ok && !(cx == x && cy == y)) return false;
@@ -234,27 +240,36 @@ static void count_concrete(World *world, const BuildingTemplate *template, int x
     }
 }
 
-/* TidyMap (0x436210): wall frame from the four neighbours' origin bits. */
-static void tidy_wall(World *world, int x, int y)
+/* 0x4361d0: cell bit 10 (a wall or turret anchor); 0 outside the map. */
+static bool wall_bit(const World *world, int x, int y)
 {
-    int side_index;
-    GameObject *object = building_on_cell(world, x, y, &side_index);
-    if (object == NULL) return;
-    const BuildingTemplate *template = template_of(world, &object->as.building);
-    if (template->kind != BUILDING_KIND_WALL && template->kind != BUILDING_KIND_TURRET) return;
-    unsigned mask = 0;
-    if (map_contains(&world->map, x, y - 1) && (map_cell(&world->map, x, y - 1)->flags & CELL_WALL_ORIGIN)) mask |= 1;
-    if (map_contains(&world->map, x, y + 1) && (map_cell(&world->map, x, y + 1)->flags & CELL_WALL_ORIGIN)) mask |= 2;
-    if (map_contains(&world->map, x - 1, y) && (map_cell(&world->map, x - 1, y)->flags & CELL_WALL_ORIGIN)) mask |= 4;
-    if (map_contains(&world->map, x + 1, y) && (map_cell(&world->map, x + 1, y)->flags & CELL_WALL_ORIGIN)) mask |= 8;
-    object->as.building.frame = (uint8_t)WALL_FRAME[mask];
+    return map_contains(&world->map, x, y) && (map_cell((Map *)&world->map, x, y)->flags & CELL_WALL_ORIGIN) != 0;
 }
 
-static void tidy_neighbourhood(World *world, int x, int y)
+/* TidyMap (0x436210): the wall frame from the four neighbours' bit 10,
+   mask up 1, down 2, left 4, right 8, through the jump table 0x436314.
+   A cell of its own without bit 10 is the fatal 'Wall block not valid' in
+   the original; the frame then still follows the neighbours here. */
+static uint8_t tidy_map(const World *world, int x, int y)
 {
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            if (map_contains(&world->map, x + dx, y + dy)) tidy_wall(world, x + dx, y + dy);
+    unsigned mask = (wall_bit(world, x, y - 1) ? 1u : 0u) | (wall_bit(world, x, y + 1) ? 2u : 0u)
+                  | (wall_bit(world, x - 1, y) ? 4u : 0u) | (wall_bit(world, x + 1, y) ? 8u : 0u);
+    return (uint8_t)WALL_FRAME[mask];
+}
+
+/* UpdateWallsAround (0x436360): the eight cells round (x, y), not the
+   centre, row by row; a cell with bit 10 whose building (BuildingAtCell
+   0x4a2320) has class 0xe or 0x10 gets TidyMap's frame. */
+static void update_walls_around(World *world, int x, int y)
+{
+    for (int cy = y - 1; cy < y + 2; cy++) {
+        for (int cx = x - 1; cx < x + 2; cx++) {
+            if (cx == x && cy == y) continue;
+            if (!wall_bit(world, cx, cy)) continue;
+            GameObject *object = building_on_cell(world, cx, cy, NULL);
+            if (object == NULL) continue;
+            int kind = template_of(world, &object->as.building)->kind;
+            if (kind == BUILDING_KIND_WALL || kind == BUILDING_KIND_TURRET) object->as.building.frame = tidy_map(world, cx, cy);
         }
     }
 }
@@ -391,7 +406,7 @@ static void release_cells(World *world, GameObject *object)
             radar_set_pixel_colour(&world->radar, &world->map, cx, cy, world->radar.colours.drive_on);
         }
     }
-    tidy_neighbourhood(world, ox, oy);
+    update_walls_around(world, ox, oy);    /* 0x435c10 tail */
     if (template->initial_flags & BUILDING_HAS_SKIRT) {
         lay_skirt(world, template, ox, oy, true);
     }
@@ -491,7 +506,8 @@ uint16_t building_spawn(World *world, int side_index, int template_index, int x,
         }
     }
     if (template->kind == BUILDING_KIND_WALL || template->kind == BUILDING_KIND_TURRET) {
-        tidy_neighbourhood(world, x, y);
+        building->frame = tidy_map(world, x, y);    /* 0x43e38d */
+        update_walls_around(world, x, y);           /* 0x43e399 */
     }
     if (template->initial_flags & BUILDING_HAS_SKIRT) {
         lay_skirt(world, template, x, y, false);
@@ -791,12 +807,32 @@ static void let_sale_survivors_out(World *world, Side *side, Building *building,
     }
 }
 
-/* Smoke of a damaged building (0x483d3c): not while dying, building up or
-   selling. Every emitter draws two random numbers each pass, whatever its
-   bit: the first decides the puff ((tick + (rand & 1)) % period == 0, at
-   its offset from the building's corner, measured up from the body
-   image's height), the second may put it out (1 in 128 below timer 50);
-   above half health it goes out anyway. */
+/* TImage +0x19 of the building's frame 0 (0x6de780 row, the base picture
+   0x6de3c0 when that frame has no image, 0x483d80..0x483da7): the low byte
+   of the uncropped picture height, which lifts the smoke emitters. */
+static int smoke_image_height(const World *world, const BuildingTemplate *template)
+{
+    int element = template->element;
+    if (element < 0 || element >= MAX_GRAPHICS_ELEMENTS) return 0;    /* out of the tables: not read in retail */
+    const Resource *sprites = &world->data->sprites;
+    int sprite = world->data->sprite_index.building_frame[element][0];
+    bool missing = sprite < 0 || (size_t)sprite >= sprites->count
+                || (sprites->images[sprite].width == 0 && sprites->images[sprite].pixels == NULL);
+    if (missing) sprite = world->data->sprite_index.building_base[element];
+    if (sprite < 0 || (size_t)sprite >= sprites->count) return 0;
+    return sprites->images[sprite].full_height;
+}
+
+/* Fire and smoke of a damaged building (0x483d3c..0x483ec3): only while
+   the smoke timer +0x3d runs, for a template with flag 0x200, not dying,
+   building up or selling. Every emitter draws two random numbers each
+   pass, whatever its bit: the first decides the puff
+   ((tick + (rand & 1)) % period == 0), the second may put it out (1 in 128
+   below timer 0x32); above half health it goes out anyway. The explosion
+   sits at the emitter's offset from the building's whole-pixel position,
+   lifted by the image byte +0x19; the original adds the offsets as 16-bit
+   values and the allocator's shift by 16 drops the carry, which is the
+   plain signed sum here. */
 static void smoke(World *world, Side *side, Building *building, const BuildingTemplate *template)
 {
     if (building->smoke_timer == 0 || !(template->initial_flags & BUILDING_REAL) || building->state == BUILDING_STATE_DYING
@@ -804,25 +840,22 @@ static void smoke(World *world, Side *side, Building *building, const BuildingTe
         return;
     }
     const SmokeEmitters *emitters = &world->data->smoke[building->template_index];
-    int image_height = template->height_px;
-    int element = template->element;
-    if (element >= 0 && element < MAX_GRAPHICS_ELEMENTS) {
-        int sprite = world->data->sprite_index.building_frame[element][0];
-        if (sprite < 0 || (size_t)sprite >= world->data->sprites.count || world->data->sprites.images[sprite].pixels == NULL) {
-            sprite = world->data->sprite_index.building_base[element];
-        }
-        if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) image_height = world->data->sprites.images[sprite].height;
-    }
+    /* the count is not checked against the eight slots in the original
+       (docs/KNOWN-DIFFERENCES.md, building smoke) */
     for (int e = 0; e < emitters->count && e < 8; e++) {
-        int period = emitters->period[e] > 0 ? emitters->period[e] : 1;    /* 0 divides by zero in the original */
-        bool due = ((world->ticks + (rng_next(&world->rng) & 1)) % (uint32_t)period) == 0;
+        int image_height = smoke_image_height(world, template);    /* re-read per emitter, 0x483d80 */
+        /* a period of 0 divides by zero in the original (docs/KNOWN-DIFFERENCES.md) */
+        uint32_t period = emitters->period[e] > 0 ? emitters->period[e] : 1;
+        uint32_t draw = rng_next(&world->rng);    /* unit.cpp 0x1932 */
+        bool due = (((draw & 1) + world->ticks) % period) == 0;
         if (due && (building->smoke_emitters & (1u << e))) {
-            explosion_spawn(world, side->index, emitters->explosion[e],
-                            building->x + (emitters->x[e] << 16),
-                            building->y + ((emitters->y[e] - image_height) << 16), 0, 0, 0, 0, 0);
+            int32_t pixel_y = emitters->y[e] + building->y / 65536 - image_height;
+            int32_t pixel_x = emitters->x[e] + building->x / 65536;
+            explosion_spawn(world, side->index, emitters->explosion[e], (int32_t)((uint32_t)pixel_x << 16),
+                            (int32_t)((uint32_t)pixel_y << 16), 0, 0, 0, 0, 0);
         }
-        bool put_out = (rng_next(&world->rng) & 127) == 0 && building->smoke_timer < 50;
-        if (put_out || building->hit_points > (int32_t)((uint32_t)template->hit_points / 2)) {
+        bool put_out = (rng_next(&world->rng) & 0x7f) == 0 && building->smoke_timer < 0x32;    /* 0x1936 */
+        if (put_out || building->hit_points > (int32_t)((uint32_t)template->hit_points >> 1)) {
             building->smoke_emitters &= ~(1u << e);
         }
     }
@@ -862,7 +895,11 @@ bool building_update(World *world, Side *side, GameObject *object)
         state_dying(world, side, object, &alive);
         break;
     case BUILDING_STATE_IDLE:
-        if (template->is_turret && ((world->ticks & 7) == (uint32_t)(object->index & 7) || building->target_index != NO_OBJECT)) {
+        /* 0x483ee5: nothing for a template without a first weapon (+0xc
+           0xff); the search runs on the building's own phase, every tick
+           while a target is held */
+        if (template->primary_weapon != 0xff
+            && ((world->ticks & 7) == (uint32_t)(object->index & 7) || building->target_index != NO_OBJECT)) {
             combat_building_auto_target(world, side, object);    /* BuildingAutoTarget 0x47ea70 */
         }
         break;
@@ -896,6 +933,7 @@ void building_sell(World *world, Side *side, GameObject *object)
     Building *building = &object->as.building;
     if ((building->flags & BUILDING_BEING_ENTERED) || building->state == BUILDING_STATE_DYING) return;
     uint8_t counter = (uint8_t)(world->data->templates.building_buildup_frames[building->template_index] * 3);
+    building->build_up_counter = counter;    /* 0x43e94a: stored before the test */
     if (counter != 0) {
         building->flags |= BUILDING_SELL_ANIMATION;
         building->build_up_counter = (uint8_t)(counter - 1);

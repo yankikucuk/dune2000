@@ -15,6 +15,8 @@ typedef struct ResourceImage {
     uint8_t depth;        /* 4, 8 or 16 bits per pixel */
     const uint8_t *pixels;      /* NULL for an empty slot or a header without data */
     const uint16_t *palette;    /* 256 x 5:5:5 entries, shared with later flag-2 entries; NULL if none */
+    uint8_t full_height;  /* TImage +0x19: low byte of the uncropped height (the building smoke, 0x483e05) */
+    uint8_t full_width;   /* TImage +0x1a: low byte of the uncropped width */
 } ResourceImage;
 
 typedef struct Resource {

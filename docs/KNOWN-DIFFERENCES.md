@@ -315,8 +315,8 @@ or a port-only behaviour; the owner decides whether it stays),
 - **open — MCV deploy (`0x48346a..0x483587`, `0x42b130`).** The deployed
   yard's hit points are `(float)(hp / max) x template hp`; the port
   multiplies the concrete-adjusted value and writes `0x600000` into the
-  building's flags (that `or` is on the MCV's flags). An MCV on map row 1
-  cannot deploy in the original.
+  building's flags (that `or` is on the MCV's flags). The row-1 quirk of
+  GroundFreeAround (`0x42b16c`) is reproduced (see below).
 - **awaiting decision — Death Hand with accuracy 0 (original defect, not
   reproduced).** With `DeathHandAccuracy` 0 the original divides by zero
   (`div` at `0x440522`) and the game crashes; a crash cannot be kept as
@@ -344,6 +344,27 @@ or a port-only behaviour; the owner decides whether it stays),
   past the eighth (`+0x262c8`). The port stops at eight; the shipped
   templates list five (yard, barracks, Atreides high-tech factory, light
   and heavy factory).
+
+- **kept as original (original defect), awaiting decision — no MCV deploy
+  next to map row 0.** GroundFreeAround `0x42b130` tests the row as
+  `&row[y] >= &row[1]` (`0x42b16c`), so a 3 x 3 box touching row 0 is
+  refused although the centre lies on row 1. The port does the same
+  (`src/core/building.c`, `building_mcv_area_free`).
+- **awaiting decision — fatal errors of the building and placement code
+  (not reproduced: they end the program).** 'Wall block not valid'
+  (TidyMap `0x436210`, a wall cell without bit 10), 'NO PRIMARY ...
+  EXISTS, BUT BUILDING DOES' (SetPrimaryBuilding `0x432fd0` with an
+  empty primary slot), 'buildTileCount==0' and 'concreteTileCount >
+  buildTileCount' (`0x435770`) and the skirt messages of `0x436e40` /
+  `0x436f60` (which also print the unit name table `0x781cf0` for a
+  building index). The port goes on: the wall frame follows the
+  neighbours, an empty primary slot is simply filled, a template without
+  footprint keeps its hit points, a skirt of another width is skipped.
+- **awaiting decision — more than eight smoke emitters (not reproduced:
+  reads past the record).** UpdateBuilding `0x483d80` loops up to the
+  emitter count byte of the 0x21-byte record `0x775ee0` without checking
+  it against the eight slots. The port stops at eight; the shipped
+  `bin\*.bin` table has at most eight.
 
 ## Units and transport
 
