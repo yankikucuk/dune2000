@@ -131,7 +131,8 @@ or a port-only behaviour; the owner decides whether it stays),
   the binary. The port scales every channel and the music by volume / 127
   and splits it linearly by pan (`src/audio/audio.c`), so the relative
   levels follow the original's volumes (speech `gSFXVolume` or 100,
-  effects 50 / 35 .. 5 scaled by `gSFXVolume`, music `gCDVolume` or 100).
+  effects 50 / 35 .. 5 scaled by `gSFXVolume`, music `gCDVolume` or 100,
+  a jukebox track 0x40).
 
 ## Menus: pages, score and start-up
 
@@ -191,9 +192,6 @@ or a port-only behaviour; the owner decides whether it stays),
   `0x442610` / `0x4483b0`; the port keeps playing and scales in SDL.
   Which keys skip a film besides Escape (`0x79403b`) was not traced; the
   port also takes Enter and a click (port-only, awaiting decision).
-- **open — menu music.** The per-frame track rotation `0x469870` in the
-  menus and the game's `rand` for the next track (`0x4698a0`) belong to
-  the in-game interface and audio work.
 - **open — `SetLanguageTo` and the `aiBar` limit.** `0x468f50` is parsed
   but ignored (retail never shows the `LANGUAGE` page); the list-box draw
   limits the skirmish `aiBar` by the selected map (`0x472c33`,
@@ -904,6 +902,86 @@ Found by the 2026-11-13 comparison with engine-spec-v2
   `0x456630`, `0x4568d5`); a bullet speed of 0 and a capture from a side
   with capacity 0 (division faults). The original ends the program; the
   port refuses, skips or uses 0.
+
+## Sound (area 11)
+
+Compared with engine-spec-v2 on 2026-11-13; the table is
+[coverage-v2/audio.md](coverage-v2/audio.md).
+
+- **kept as original (original defect), awaiting decision — no music in
+  a skirmish.** PlayMusicFile `0x459020` refuses every request in a
+  mission of a non-campaign game, and the page before a skirmish stopped
+  the menu music, so a skirmish is silent unless a track is started from
+  the sound options list (PlayCDTrack `0x45e610` calls PlayMusic
+  directly), which then loops.
+- **kept as original (original defect), awaiting decision — silence at
+  the end of a track.** UpdateMusic `0x458e70` queues the zero-padded last
+  buffer at its full 0x8000 bytes, so every track ends with up to 0.74 s
+  of silence before it loops. PlayMusic's own three fills do not loop, so
+  a track shorter than three buffers is followed by silent buffers (no
+  shipped track is that short). In a campaign mission the next track
+  starts while about three buffers of the old one were still queued, so
+  their end is not heard.
+- **kept as original (original defect), awaiting decision — the next
+  track by side number.** PickMusicTrack `0x4698a0` chooses the house list
+  by `gSideId`, not by the side's house.
+- **kept as original (original defect), awaiting decision — the 64 KB
+  speech read and the odd last nibble.** UpdateSpeech `0x4589e0` reads at
+  most 64 KB of a speech file; DecodeIma `0x4ac5a0` takes the last nibble
+  of a chunk with an odd sample count from the byte after it, a stale byte
+  of the speech file buffer or of the music's 0x2000-byte chunk buffer. The
+  port's speech buffer starts zeroed (the original heap content is
+  UNVERIFIED), so the first odd ending reads 0.
+- **kept as original (original defect), awaiting decision — the cache
+  gives up.** CacheSample `0x457fa0` drops the sound when a playing
+  channel's slot is out of 0..15; channel 0 streaming speech keeps slot -1
+  until a cached sample played there, so with all sixteen slots taken an
+  effect needing a new slot is dropped while such speech plays. Sixteen
+  slots used within one tick also drop the next new sound.
+- **kept as original (original defect), awaiting decision — smaller
+  sound quirks.** A SOUND.RS name given twice resolves to the last entry
+  (`0x457a80`); PlayPositionalSound scales both distances by the map width
+  (`0x458460`); PlayUnitResponse gives a tie to the later unit
+  (`0x4874a0`); a speech id with neither an AUD nor a SOUND.RS entry stops
+  channel 0 and plays nothing (`0x4589e0`); FindSampleId `0x4760c0`
+  answers 0 for an unknown key, so such a request plays sample 0.
+- **awaiting decision — the first repeat-delay test.** PlaySpeech
+  `0x458760` reads `+8` of the sample table entry, which LoadBinaryUIData
+  never writes (`new(0xc)`); its value in practice is UNVERIFIED. The
+  port starts every stamp at 0, so the first request always passes.
+- **awaiting decision — overruns of the sound code (original defects, not
+  reproduced: out of bounds).** FillSpeechBuffer `0x4588e0` writes a chunk
+  that crosses the 0x8000-byte half past it (and then decodes the rest of
+  the file into the same half); FillMusicBuffer `0x458c00` reads a chunk
+  longer than 0x2000 bytes past its chunk buffer; DecodeIma can read past
+  its buffer. The port stops at the end of the 64 KB / 96 KB blocks and
+  reads 0 past a buffer. No shipped file does any of it.
+- **awaiting decision — fatal paths of the sound code (original
+  behaviour, not reproduced: it ends the program).** A missing
+  `GAMESFX\sound.rs` ('WAVRes'), a SOUND.RS entry of 64 KB or more
+  ('Sample %s size %d > %d', with an uninitialised name), a speech
+  priority of 2 or more ('Error with SFX priority %d'), a house of 3 or
+  more in PlayUnitResponse ('house >= 3') and in PickMusicTrack
+  (TrackForHouse) end the original. The port plays no effects, refuses
+  the sound, ignores the request, plays no response, or offers only the
+  shared tracks.
+- **unverified — the Miles model.** The port models Miles: a channel
+  plays while its WAV or stream has samples; a stream has two buffers that
+  `AIL_sample_buffer_ready` names in turn once played; a loaded buffer is
+  copied (UpdateMusic refills the buffer it has just handed over, so the
+  music starts at its beginning only if Miles copies or mixes first); a
+  0-byte buffer ends the stream; `AIL_init_sample` leaves the pan at the
+  centre. A WAV plays at its own rate (the 22050 stored by
+  SetChannelParams is not applied).
+- **awaiting decision — the music of a loaded game (port only).** The
+  saved-game reader plays the saved `gCurrentTrack` (`0x429e34..0x429e6b`);
+  the port's save format (ADR 0002) does not hold it, so the track current
+  at the load plays.
+- **N/A — the CD gate and the wave device.** PlayMusicFile's CD test
+  (`g_7908c0`, `g_7908c4`, the CD probe `0x413270`, CheckForCD) and the
+  constructor's wave-out device (with its no-device quirk) have no
+  counterpart; the port finds the music directory itself and SDL opens
+  the device.
 
 ## Platform
 
