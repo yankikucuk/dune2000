@@ -301,6 +301,44 @@ static void write_track(const char *path, int samples, int16_t value)
     write_file(path, file, make_aud(file, 1, samples, value));
 }
 
+/* UpdateMusic 0x458e70 hands part p to Miles and refills part p at once;
+   Miles keeps the pointer (MSS32.DLL 0x2000cab0) and mixes later, so the
+   first sound heard is the fourth 0x8000-byte part of the track, the one
+   written over the first while it waited. Six parts of 0x4000 samples,
+   part k holding the value 100 * (k + 1), in chunks of 0x1000 samples. */
+static void test_music_reads_refilled_parts(void)
+{
+    static uint8_t file[12 + 24 * (8 + 0x2000)];
+    memset(file, 0, 12);
+    size_t cursor = 12;
+    for (int chunk = 0; chunk < 24; chunk++) {
+        put_u16(file + cursor, 0x2000);
+        put_u16(file + cursor + 2, 0x2000);
+        put_u32(file + cursor + 4, 0xdeaf);
+        for (int i = 0; i < 0x1000; i++) put_u16(file + cursor + 8 + i * 2, (uint16_t)(100 * (chunk / 4 + 1)));
+        cursor += 8 + 0x2000;
+    }
+    write_file("audio_fixture/music/PARTS.AUD", file, cursor);
+    GameData *data = make_data();
+    Audio *audio = make_audio(data);
+    audio_set_music_directory(audio, "audio_fixture/music");
+    EXPECT(audio_play_music(audio, "parts"));
+    static int16_t mix[2 * 0x4000];
+    audio_frame(audio);
+    audio_mix(audio, mix, 1);
+    int16_t fourth = mix[0];
+    audio_frame(audio);
+    audio_mix(audio, mix, 0x4000);    /* the rest of the fourth part, then the fifth */
+    EXPECT(fourth != 0 && mix[0] == fourth);
+    audio_mix(audio, mix, 1);
+    EXPECT(mix[0] != fourth && mix[0] != 0);
+    /* the values scale with the volume alike, so the fifth part is louder by 5 / 4 */
+    EXPECT(mix[0] * 4 / 5 == fourth || mix[0] * 4 / 5 == fourth + 1 || mix[0] * 4 / 5 == fourth - 1);
+    audio_free(audio);
+    free(audio);
+    free(data);
+}
+
 /* 0x458cd0 / 0x458e70 / 0x459020 / 0x469870: the gate, the padding of the
    last buffer, the loop, the campaign rotation. */
 static void test_music(void)
@@ -320,8 +358,12 @@ static void test_music(void)
     audio_frame(audio);
     audio_mix(audio, mix, 0x4000);
     EXPECT(mix[0] != 0 && mix[99 * 2] == mix[0] && mix[100 * 2] == 0 && mix[0x3fff * 2] == 0);
+    int16_t track_sample = mix[0];
+    /* Miles reads the second buffer only now: UpdateMusic refilled that
+       part right after handing it over (the end of the file loops), so the
+       track plays again where PlayMusic's own fill had left silence */
     audio_mix(audio, mix, 1);
-    EXPECT(mix[0] == 0);                                         /* PlayMusic's own fills do not loop: silence */
+    EXPECT(mix[0] == track_sample);
     EXPECT(!audio->music_track_ended);                           /* not in a mission */
     /* a skirmish mission: PlayMusicFile refuses, the jukebox's PlayMusic does not */
     audio_set_game(audio, true, false, true);
@@ -397,6 +439,7 @@ int main(void)
     test_cache_and_channels();
     test_speech();
     test_music();
+    test_music_reads_refilled_parts();
     test_real_samples();
     return 0;
 }

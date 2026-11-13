@@ -1203,14 +1203,18 @@ Compared with engine-spec-v2 on 2026-11-13; the table is
   (TrackForHouse) end the original. The port plays no effects, refuses
   the sound, ignores the request, plays no response, or offers only the
   shared tracks.
-- **unverified — the Miles model.** The port models Miles: a channel
-  plays while its WAV or stream has samples; a stream has two buffers that
-  `AIL_sample_buffer_ready` names in turn once played; a loaded buffer is
-  copied (UpdateMusic refills the buffer it has just handed over, so the
-  music starts at its beginning only if Miles copies or mixes first); a
-  0-byte buffer ends the stream; `AIL_init_sample` leaves the pan at the
-  centre. A WAV plays at its own rate (the 22050 stored by
-  SetChannelParams is not applied).
+- **awaiting decision — the Miles model (port only, needed to run in
+  2026).** Miles (MSS32.DLL) is replaced by the port's own mixer. Settled
+  from MSS32.DLL on 2026-11-13: AIL_load_sample_buffer keeps only the
+  pointer and length (`0x2000cab0` / `0x2000e9f0`: start, length,
+  position 0, a 0-byte buffer marked done) and the mixer reads the bytes
+  later, so UpdateMusic's refill of the part it has just handed over is
+  what plays: a track is heard from its fourth 0x8000-byte part on (about
+  2.2 s in), and the port now does the same. Still modelled, not taken
+  from the DLL: a channel plays while its WAV or stream has samples, the
+  two stream buffers are named in turn once played, `AIL_init_sample`
+  leaves the pan at the centre, and a WAV plays at its own rate (the
+  22050 stored by SetChannelParams is not applied).
 - **awaiting decision — the music of a loaded game (port only).** The
   saved-game reader plays the saved `gCurrentTrack` (`0x429e34..0x429e6b`);
   the port's save format (ADR 0002) does not hold it, so the track current

@@ -28,6 +28,7 @@ static uint32_t read_u32_le(const uint8_t *p) { return read_u16_le(p) | (read_u1
 static void stream_reset(AudioStream *stream)
 {
     stream->loaded[0] = stream->loaded[1] = false;
+    stream->buffers[0] = stream->buffers[1] = NULL;
     stream->lengths[0] = stream->lengths[1] = 0;
     stream->next_load = 0;
     stream->playing = 0;
@@ -40,12 +41,15 @@ static int stream_buffer_ready(const AudioStream *stream)
     return stream->loaded[stream->next_load] ? -1 : stream->next_load;
 }
 
-/* AIL_load_sample_buffer: a copy of `length` bytes into buffer `n`. */
+/* AIL_load_sample_buffer: buffer `n` refers to `length` bytes at `data`;
+   nothing is copied (MSS32.DLL stores the pointer), so the caller's later
+   writes to that memory are what plays. The memory must stay valid while
+   the stream lives (it is part of the Audio record). */
 static void stream_load(AudioStream *stream, int n, const uint8_t *data, uint32_t length)
 {
     bool idle = !stream->loaded[0] && !stream->loaded[1];
     if (length > STREAM_BUFFER_BYTES) length = STREAM_BUFFER_BYTES;    /* the original hands Miles more (no shipped file) */
-    memcpy(stream->buffers[n], data, length);
+    stream->buffers[n] = data;
     stream->lengths[n] = length;
     stream->loaded[n] = true;
     stream->next_load = n ^ 1;

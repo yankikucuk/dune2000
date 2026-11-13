@@ -37,9 +37,12 @@
 
 /* One Miles stream (double-buffered sample): two buffers loaded in turn
    and played in the order they were loaded. A buffer loaded with 0 bytes
-   ends the stream once the other one has played. */
+   ends the stream once the other one has played. Miles keeps only the
+   caller's pointer and length (AIL_load_sample_buffer, MSS32.DLL
+   0x2000cab0 / 0x2000e9f0: start[n], len[n], pos[n] = 0) and reads the
+   bytes when it mixes, so what plays is what the memory holds then. */
 typedef struct AudioStream {
-    uint8_t buffers[2][STREAM_BUFFER_BYTES];
+    const uint8_t *buffers[2];                 /* the caller's memory, read while mixing */
     uint32_t lengths[2];                       /* bytes loaded */
     bool loaded[2];                            /* waiting or playing */
     int next_load;                             /* the buffer AIL_sample_buffer_ready names next */

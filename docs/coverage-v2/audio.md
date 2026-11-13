@@ -11,10 +11,11 @@ The Miles Sound System calls are imports. The port models them in
 `src/audio/audio.c`: a channel is "playing" (`AIL_sample_status & 4`)
 while its WAV or its stream holds samples; a stream has two buffers that
 `AIL_sample_buffer_ready` names in turn once played and that
-`AIL_load_sample_buffer` fills with a copy; the mixer adds the channels at
-the volume and pan the game passes. These modelling choices are
-UNVERIFIED against Miles and listed in KNOWN-DIFFERENCES ("the Miles
-model"). Fatal paths (Error_412d70 ends the program) are not reproduced
+`AIL_load_sample_buffer` points at without a copy (read from MSS32.DLL
+on 2026-11-13: it keeps the pointer and length, 0x2000cab0 / 0x2000e9f0);
+the mixer adds the channels at the volume and pan the game passes. The
+rest of the model is listed in KNOWN-DIFFERENCES ("the Miles model",
+awaiting decision as a port-only substitute for Miles). Fatal paths (Error_412d70 ends the program) are not reproduced
 and are listed there too ("fatal paths of the sound code").
 
 ## Summary
@@ -96,7 +97,7 @@ in a skirmish, DecodeIma's output-byte count with the odd last nibble.
 |---------|------|------|--------|-------|
 | 0x458c00 | FillMusicBuffer | `src/audio/audio.c:672` `fill_music_buffer` | MISSING->ADDED | The buffer cleared, then 8-byte headers read from the file, the magic test, raw chunks read straight into the buffer, IMA chunks read into the 0x2000-byte chunk buffer and decoded from it (the odd last nibble is a stale byte of that buffer, faithful), stop at exactly 0x8000 bytes or the end of the file. The original overruns the chunk buffer for chunks above 0x2000 bytes (none ship). |
 | 0x458cd0 | PlayMusic | `src/audio/audio.c:700` `audio_play_music` | FIXED | Opens the track (the old one is closed only when the new one opens), volume 0x40, the header skipped, the IMA state cleared, three buffers filled. The port decoded the whole file and played it at gCDVolume / 100. |
-| 0x458e70 | UpdateMusic | `src/audio/audio.c:774` `update_music` | FIXED | One buffer per call when Miles has one free, always its full 0x8000 bytes (faithful: up to 0.74 s of zero padding at the end of a track), refilled at once; at the end the file seeks to 12 and the same buffer is refilled; `gTrackEnded` only in a running campaign mission. With the buffering the next campaign track starts while about three buffers of the old one were still queued (follows from the code). |
+| 0x458e70 | UpdateMusic | `src/audio/audio.c:774` `update_music` | FIXED | One buffer per call when Miles has one free, always its full 0x8000 bytes (faithful: up to 0.74 s of zero padding at the end of a track), refilled at once; at the end the file seeks to 12 and the same buffer is refilled; `gTrackEnded` only in a running campaign mission. With the buffering the next campaign track starts while about three buffers of the old one were still queued (follows from the code). Miles reads a handed-over part only when it mixes, after the refill, so a track is heard from its fourth part on (2026-11-13, the stream refers to the part instead of copying it). |
 | 0x458fb0 | StopMusic | `src/audio/audio.c:761` `audio_stop_music` | EXACT | Closes the file and ends the sample; also at mission end (0x431edd, was missing) and before a film. |
 | 0x458ff0 | SetMusicVolume | `src/audio/audio.c:726` `audio_set_music_volume` | MISSING->ADDED | Only while a track is open; GameLoop's gCDVolume after the mission's music and on every change (0x430b8b, 0x430d73) in `src/main.c`. |
 | 0x459020 | PlayMusicFile | `src/audio/audio.c:732` `audio_play_music_file` | MISSING->ADDED | Refuses in a mission of a non-campaign game (faithful: no music in a skirmish unless the sound options' list starts a track, which then loops); volume gCDVolume in a mission, 100 in the menus; a failure clears the current track. The CD gate (`g_7908c0`, `g_7908c4`, the CD probe) has no counterpart: N/A. Callers: the mission start (`src/main.c` `start_mission_music`, campaign track or the refused `arakatak`, the name copied to the current track either way), the page stack (`follow_page_music`), NextMusicTrack, the saved-game reader (the port's save holds no track name; KNOWN-DIFFERENCES). |
