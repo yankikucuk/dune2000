@@ -306,7 +306,6 @@ static void test_type_six_crate_not_counted(void)
     GameData *data = make_data();
     World *world = make_world(data, 8);
     for (int i = 0; i < 64; i++) map_cell(&world->map, i % 8, i / 8)->flags |= 0x6000u;
-    world->crates_enabled = true;
     world->crate_limit = 1;
     EXPECT(specials_add(world, 1, 1, 100, CRATE_UNSUPPORTED, 0, 0) == 0);
     specials_tick(world);

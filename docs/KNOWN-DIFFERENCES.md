@@ -642,11 +642,6 @@ or a port-only behaviour; the owner decides whether it stays),
   fatal 'Too many deliveries'. The port skips empty slots (no draws) and
   loses the order when no delivery entry is free. The shipped data fills
   all eight slots.
-- **open — MCV deploy (`0x48346a..0x483587`, `0x42b130`).** The deployed
-  yard's hit points are `(float)(hp / max) x template hp`; the port
-  multiplies the concrete-adjusted value and writes `0x600000` into the
-  building's flags (that `or` is on the MCV's flags). The row-1 quirk of
-  GroundFreeAround (`0x42b16c`) is reproduced (see below).
 - **awaiting decision — Death Hand with accuracy 0 (original defect, not
   reproduced).** With `DeathHandAccuracy` 0 the original divides by zero
   (`div` at `0x440522`) and the game crashes; a crash cannot be kept as
@@ -741,11 +736,6 @@ or a port-only behaviour; the owner decides whether it stays),
 - **awaiting decision — side +0x25418 (buildings killed per building
   type and victim side, port only: not kept).** Written by the enter-building state (0x4824dc, 0x482620) and
   DamageTiles (0x4858e4), read by nothing else; the port does not keep it.
-- **open — crate limit when crates are off.** The original sets
-  `gMaxCrates_540ba8` to 0 unless the crate option is on (0x4305b8,
-  0x4325ee); the port keeps NumberOfCrates in `crate_limit` and a
-  separate `crates_enabled`, so the outcome test that reads the limit
-  (campaign.c, 0x43b9bf) sees a non-zero value in campaign games.
 - **awaiting decision — home view without buildings or units.**
   GetSideViewOrigin (0x456072) keeps the current view then; the core does
   not know the view and answers (0, 0) for the ornithopter entry point.

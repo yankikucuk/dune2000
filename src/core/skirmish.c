@@ -185,7 +185,6 @@ void skirmish_setup(World *world, const SkirmishOptions *options)
 {
     apply_options(world, options);
     world->local_side = 0;
-    world->crates_enabled = options->crates;
     /* GameLoop 0x4325ee: crates off leave the limit 0 (0x4305b8); with
        CratesPerPlayer the limit is NumberOfCrates times the player count
        (a byte product, the count 1 in a skirmish), else NumberOfCrates */

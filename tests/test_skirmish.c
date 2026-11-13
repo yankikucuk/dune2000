@@ -140,7 +140,7 @@ int main(void)
 
     /* the computer sides are under control, the player is not */
     EXPECT(!world->opponents[0].active && world->opponents[1].active && world->opponents[2].active);
-    EXPECT(world->crates_enabled && world->local_side == 0);
+    EXPECT(world->local_side == 0);
 
     /* more players than flags: once no flag is free the later sides keep
        the last choice (0x452e1c), so sides 4..7 share side 3's flag */
@@ -187,7 +187,7 @@ int main(void)
     World *crates_off = make_world(data);
     options.crates = false;
     skirmish_setup(crates_off, &options);
-    EXPECT(crates_off->crate_limit == 0 && !crates_off->crates_enabled);
+    EXPECT(crates_off->crate_limit == 0);
     free(crates_on);
     free(crates_off);
 

@@ -168,7 +168,8 @@ void specials_tick(World *world)
         }
         entry->timer = bloom_timer(world);
     }
-    if (world->crates_enabled && crates < world->crate_limit) {
+    /* 0x4368c0: the limit alone decides; it is 0 with crates off */
+    if (crates < world->crate_limit) {
         specials_add_random_crate(world);
     }
 }

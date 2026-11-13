@@ -64,8 +64,7 @@ typedef struct World {
     int flag_count;
     PreplacedObject preplaced[MAX_PREPLACED];
     int preplaced_count;
-    uint8_t crate_limit;              /* byte 0x540ba8 */
-    bool crates_enabled;              /* option 0x6b2374 */
+    uint8_t crate_limit;              /* byte 0x540ba8; 0 unless the skirmish crate option is on */
     bool won, lost;
     uint32_t reveal_counter;          /* 0x540bac, selects the eighth of units revealed per tick */
     int screen_shake;                 /* 0x510440: ticks the screen still shakes (10 when a building with +0x08 dies) */

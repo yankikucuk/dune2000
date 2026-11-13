@@ -392,6 +392,37 @@ static void test_status_schedule(void)
     free(data);
 }
 
+/* 0x4305b8 / 0x43bad7: every game starts with the crate limit 0 (only the
+   skirmish set-up raises it, 0x4325ee); the unarmed stalemate rule of the
+   skirmish outcome applies only while the limit is 0. */
+static void test_crate_limit_gates_stalemate(void)
+{
+    GameData *data = make_data();
+    World *world = calloc(1, sizeof *world);
+    for (int limit = 0; limit < 2; limit++) {
+        world_init(world, data, 9);
+        world->map.width = 16;
+        world->map.height = 16;
+        world_start(world, NULL, 0, GAME_CAMPAIGN, 1);
+        EXPECT(world->crate_limit == 0);
+        world_init(world, data, 9);
+        world->map.width = 16;
+        world->map.height = 16;
+        world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+        EXPECT(world->crate_limit == 0);
+        world->crate_limit = (uint8_t)limit;
+        /* cells a crate may take, so the spawn of the limit-1 run finds one */
+        for (int i = 0; i < 256; i++) map_cell(&world->map, i % 16, i / 16)->flags |= 0x6000u;
+        unit_spawn(world, 0, TANK, 2, 2, 2, 2, 0, 0);
+        unit_spawn(world, 1, TANK, 12, 12, 12, 12, 0, 0);
+        world_begin_mission(world);
+        world_tick(world);
+        EXPECT(world->campaign.decided == (limit == 0) && world->won == (limit == 0));
+    }
+    free(world);
+    free(data);
+}
+
 /* 0x43b9c0: two sides left with nothing but unarmed vehicles end the
    skirmish; the side CheckEvents refreshed in that tick is compared with
    the local side (0x43baf7). A lost skirmish leaves at once once decided
@@ -519,6 +550,7 @@ int main(void)
     test_event_actions();
     test_status_schedule();
     test_automatic_outcome();
+    test_crate_limit_gates_stalemate();
     test_expose_cloaked_remnant();
     return 0;
 }

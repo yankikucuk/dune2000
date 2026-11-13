@@ -111,7 +111,7 @@ alliance and building orders` of this round.
 | 0x436570 | AddCrate | specials.c:32 | EXACT | |
 | 0x436600 | FindCrateOnCell | specials.c:171 | EXACT | |
 | 0x436660 | TakeCrateOnCell | specials.c:206 | EXACT | |
-| 0x436700 | UpdateCratesAndBlooms | specials.c:120 | FIXED | crates of types below 6 count; timers end at exactly 0 |
+| 0x436700 | UpdateCratesAndBlooms | specials.c:120 | FIXED | crates of types below 6 count; timers end at exactly 0; a new crate only while the count is below the limit byte alone (`0x4368c0`, the separate crate flag removed) |
 | 0x4368e0 | RefreshSpiceTiles | unit.c:622 | EXACT | inclusive rectangle in the port, same cells |
 | 0x455e30 | GetSideViewOrigin | orders.c:442 `home_view_origin` | DIFFERENT-kept | without buildings or units the original keeps the current view (0x7941c8 / 0x7941cc), which the core does not track; the selection side effect is the interface's |
 | 0x4560a0 | UpdateUnitTimers | transport.c:101 | EXACT | |
