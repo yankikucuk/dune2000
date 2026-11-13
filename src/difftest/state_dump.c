@@ -6,6 +6,7 @@
 #include "core/building.h"
 #include "interface/interface.h"
 #include "difftest/dump_format.h"
+#include "render/map_view.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -487,7 +488,8 @@ enum {
     R_PARTICLES, R_PARTICLE_COUNT, R_SIDE_COLOUR, R_INTERFACE_FLAGS, R_ORDER_SEQUENCE, R_ORDER_LATENCY,
     R_TICK_RANDOM, R_LOCAL_SIDE, R_GAME_TYPE, R_DIFFICULTY, R_WORMS_OPTION, R_MTPS,
     R_ORDER_QUEUE, R_RADAR_FULL8, R_RADAR_FULL16, R_RADAR_SHOWN8, R_RADAR_SHOWN16,
-    R_MESSAGE_LINES,
+    R_MESSAGE_LINES, R_PALETTE, R_SPEECH, R_SPEECH_PLAYING, R_SPEECH_STAMPS,
+    R_INTERFACE, R_BUTTONS, R_POINTER_MODE, R_VIEW, R_GROUP_LATCH, R_MOVE_MARKERS, R_BLINK,
     REGION_COUNT
 };
 
@@ -550,6 +552,29 @@ static const struct {
     [R_RADAR_SHOWN16] = {"radar_shown16", 0x6d06e0, 0},
     /* round 3: the message store (09-interface-ingame/messages-and-cash.md) */
     [R_MESSAGE_LINES] = {"message_lines", 0x4fca88, 0x2b4},
+    /* round 4: gPalette_794170, 256 x (R, G, B) in 6-bit levels; written
+       only at depth 8 (the original's hook writes it only for an 8-bit game) */
+    [R_PALETTE] = {"palette", 0x794170, 768},
+    /* round 4: the speech rings (11-audio/speech.md): gSpeechTail_78e0c0[2],
+       gSpeechRing_78e0c8[5 * 2] (entry i of ring p at i * 2 + p),
+       gSpeechHead_78e0f0[2]; gSpeechPlaying_78e16c; and lastPlayed_8 of
+       every gSampleTable_790090 entry (the chunk is sized to the table) */
+    [R_SPEECH] = {"speech", 0x78e0c0, 0x38},
+    [R_SPEECH_PLAYING] = {"speech_playing", 0x78e16c, 4},
+    [R_SPEECH_STAMPS] = {"speech_stamps", 0x790090, 0},
+    /* round 4, scenarios with player input (09-interface-ingame): the block
+       0x50efa0..0x50efef (records.md globals; 0x50eff0 / 0x50eff1 are
+       "interface_flags"), the fifteen sidebar button records 0x50ee38, the
+       pointer mode 0x7941d0, the view origin 0x7941c8 / 0x7941cc, the group
+       key latches 0x50f120, the click puffs 0x50f000 and the build and
+       upgrade pages' blink counters 0x50b7c8 / 0x50b7cc */
+    [R_INTERFACE] = {"interface", 0x50efa0, 0x50},
+    [R_BUTTONS] = {"buttons", 0x50ee38, 15 * 0x18},
+    [R_POINTER_MODE] = {"pointer_mode", 0x7941d0, 4},
+    [R_VIEW] = {"view", 0x7941c8, 8},
+    [R_GROUP_LATCH] = {"group_latch", 0x50f120, 10},
+    [R_MOVE_MARKERS] = {"move_markers", 0x50f000, 10 * 0x10},
+    [R_BLINK] = {"blink", 0x50b7c8, 8},
 };
 
 /* Mission event record (06-mission-script-campaign/mission-file.md). */
@@ -588,10 +613,13 @@ static void put_condition(Region *r, uint32_t at, const MissionCondition *c)
     put(r, at + 0x1b, 1, c->unit_or_operator);
 }
 
-/* Sand particle (10-render particles.md): the colour word +0x14 is the
-   tile pixel the original reads at the spawn; the port keeps the tile and
-   reads the pixel when it draws, so +0x14 stays unmarked. */
-static void put_particle(Region *r, uint32_t at, const Particle *p)
+/* Sand particle (10-render particles.md). The colour word +0x14 is the
+   value the original stored at the spawn; the port keeps the tile and the
+   pixel and resolves it as its draw does (map_view_particle_colour). It is
+   marked only at depth 8 and only while the particle is in use (a freed
+   record keeps its old word in both, but the port's never-used records
+   cannot be told from used ones). */
+static void put_particle(Region *r, uint32_t at, const Particle *p, const DumpSources *sources)
 {
     put_float(r, at + 0x00, p->x);
     put_float(r, at + 0x04, p->y);
@@ -599,6 +627,11 @@ static void put_particle(Region *r, uint32_t at, const Particle *p)
     put_float(r, at + 0x0c, p->velocity_y);
     put(r, at + 0x10, 4, (uint32_t)p->life);
     put(r, at + 0x16, 1, p->active);
+    uint16_t colour;
+    if (sources->depth == 8 && p->active && sources->tiles != NULL &&
+        map_view_particle_colour(p, sources->tiles, sources->shade, &colour)) {
+        put(r, at + 0x14, 2, colour);
+    }
 }
 
 /* An order record as the original's queue node holds it
@@ -647,10 +680,10 @@ static void fill_mission(const World *world, Region *regions)
 }
 
 /* Particles, orders, radar and the single globals of round 2. */
-static void fill_round_two(const World *world, Region *regions)
+static void fill_round_two(const World *world, const DumpSources *sources, Region *regions)
 {
     for (uint32_t i = 0; i < PARTICLE_COUNT && i < DUMP_PARTICLE_COUNT; i++) {
-        put_particle(&regions[R_PARTICLES], i * DUMP_PARTICLE_SIZE, &world->particles.items[i]);
+        put_particle(&regions[R_PARTICLES], i * DUMP_PARTICLE_SIZE, &world->particles.items[i], sources);
     }
     put(&regions[R_PARTICLE_COUNT], 0, 4, (uint32_t)world->particles.count);
     const Side *local = &world->sides[world->local_side];
@@ -685,16 +718,89 @@ static void fill_round_two(const World *world, Region *regions)
     }
 }
 
+/* The speech rings and request ticks of the audio module. The port's ring
+   `head` is the write index (gSpeechTail), `tail` the read index
+   (gSpeechHead). */
+static void put_speech(Region *regions, const Audio *audio)
+{
+    for (uint32_t p = 0; p < 2; p++) {
+        const VoiceQueue *queue = &audio->queues[p];
+        put(&regions[R_SPEECH], 4 * p, 4, (uint32_t)queue->head);
+        put(&regions[R_SPEECH], 0x30 + 4 * p, 4, (uint32_t)queue->tail);
+        for (uint32_t i = 0; i < VOICE_QUEUE_SLOTS; i++) {
+            put(&regions[R_SPEECH], 8 + 4 * (i * 2 + p), 4, (uint32_t)queue->sounds[i]);
+        }
+    }
+    put(&regions[R_SPEECH_PLAYING], 0, 4, audio->speech_playing);
+    for (uint32_t id = 0; 4 * id < regions[R_SPEECH_STAMPS].size; id++) {
+        put(&regions[R_SPEECH_STAMPS], 4 * id, 4, audio->last_requested[id]);
+    }
+}
+
+/* The interface's globals (see the region table). Not kept by the port:
+   0x50efa4 (the page drawn last frame) and the button records' images,
+   positions and +0x15 (the state drawn last). */
+static void put_interface(Region *regions, const Interface *interface)
+{
+    Region *block = &regions[R_INTERFACE];
+    put(block, 0x00, 4, (uint32_t)interface->sidebar_page);
+    put(block, 0x08, 4, (uint32_t)interface->cursor_mode);
+    put(block, 0x0c, 1, interface->map_toggle);
+    put(block, 0x0d, 1, interface->placement_valid);
+    put(block, 0x10, 4, (uint32_t)interface->building_scroll);
+    put(block, 0x14, 4, (uint32_t)interface->unit_scroll);
+    put(block, 0x18, 4, (uint32_t)interface->building_scroll_drawn);
+    put(block, 0x1c, 4, (uint32_t)interface->unit_scroll_drawn);
+    put(block, 0x20, 4, (uint32_t)interface->drag_x);
+    put(block, 0x24, 4, (uint32_t)interface->drag_y);
+    put(block, 0x28, 1, interface->dragging);
+    for (uint32_t slot = 0; slot < VIEW_BOOKMARKS; slot++) {
+        put(block, 0x2c + 8 * slot, 4, (uint32_t)interface->bookmark_x[slot]);
+        put(block, 0x30 + 8 * slot, 4, (uint32_t)interface->bookmark_y[slot]);
+    }
+    put(block, 0x4c, 4, (uint32_t)interface->radar_fade_next);
+    for (uint32_t button = 0; button < 15 && button < UI_BUTTON_COUNT; button++) {
+        put(&regions[R_BUTTONS], 0x18 * button + 0x14, 1, interface->button_state[button]);
+    }
+    put(&regions[R_POINTER_MODE], 0, 4, (uint32_t)interface->cursor_id);
+    put(&regions[R_VIEW], 0, 4, (uint32_t)interface->view.scroll_x);
+    put(&regions[R_VIEW], 4, 4, (uint32_t)interface->view.scroll_y);
+    for (uint32_t group = 0; group < CONTROL_GROUPS; group++) {
+        put(&regions[R_GROUP_LATCH], group, 1, interface->group_key_latched[group]);
+    }
+    for (uint32_t i = 0; i < MOVE_MARKER_COUNT; i++) {
+        const MoveMarker *marker = &interface->move_markers[i];
+        put(&regions[R_MOVE_MARKERS], 0x10 * i, 4, (uint32_t)marker->x);
+        put(&regions[R_MOVE_MARKERS], 0x10 * i + 4, 4, (uint32_t)marker->y);
+        put(&regions[R_MOVE_MARKERS], 0x10 * i + 8, 4, (uint32_t)marker->frame);
+        put(&regions[R_MOVE_MARKERS], 0x10 * i + 0xc, 4, (uint32_t)marker->delay);
+    }
+    put(&regions[R_BLINK], 0, 4, (uint32_t)interface->build_blink);
+    put(&regions[R_BLINK], 4, 4, (uint32_t)interface->upgrade_blink);
+}
+
 /* Fill every region; the names and addresses are those the original side
    writes. */
-static bool fill_regions(const World *world, Region *regions)
+static bool fill_regions(const World *world, const DumpSources *sources, Region *regions)
 {
     uint32_t radar_cells = (uint32_t)(world->radar.width * world->radar.height);
     for (int i = 0; i < REGION_COUNT; i++) {
         uint32_t size = REGION_TABLE[i].size;
         if (i == R_RADAR_FULL8 || i == R_RADAR_SHOWN8) size = radar_cells;
         if (i == R_RADAR_FULL16 || i == R_RADAR_SHOWN16) size = 2 * radar_cells;
+        if (i == R_SPEECH_STAMPS && sources->audio != NULL) {
+            size_t count = sources->audio->data->samples.count;
+            size = 4 * (uint32_t)(count < SOUND_TABLE_SIZE ? count : SOUND_TABLE_SIZE);
+        }
         if (!region_open(&regions[i], REGION_TABLE[i].name, REGION_TABLE[i].address, size > 0 ? size : 1)) return false;
+    }
+    if (sources->depth == 8 && sources->game_palette != NULL) {
+        const Palette *palette = sources->game_palette;
+        for (uint32_t i = 0; i < 256; i++) {
+            put(&regions[R_PALETTE], 3 * i, 1, palette->red[i] >> 2u);
+            put(&regions[R_PALETTE], 3 * i + 1, 1, palette->green[i] >> 2u);
+            put(&regions[R_PALETTE], 3 * i + 2, 1, palette->blue[i] >> 2u);
+        }
     }
     for (uint32_t s = 0; s < SIDE_COUNT; s++) put_side(&regions[R_SIDES], s * DUMP_SIDE_STRIDE, &world->sides[s]);
     /* cells: row table y * width (records.md "Map cells") */
@@ -746,7 +852,9 @@ static bool fill_regions(const World *world, Region *regions)
         put(&regions[R_FLAGS], 8 * i + 4, 4, world->flag_y[i]);
     }
     fill_mission(world, regions);
-    fill_round_two(world, regions);
+    fill_round_two(world, sources, regions);
+    if (sources->audio != NULL) put_speech(regions, sources->audio);
+    if (sources->interface != NULL) put_interface(regions, sources->interface);
     return true;
 }
 
@@ -764,20 +872,35 @@ static void put_message_lines(Region *r, const MessageLines *lines)
     }
 }
 
-bool state_dump_write(const World *world, const MessageLines *message_lines, const char *directory)
+/* Whether a region goes into this dump: the palette only at depth 8, the
+   speech only with the audio module, the interface only in a scenario
+   with player input. */
+static bool region_written(int region, const DumpSources *sources)
+{
+    if (region == R_PALETTE) return sources->depth == 8;
+    if (region == R_SPEECH || region == R_SPEECH_PLAYING || region == R_SPEECH_STAMPS) return sources->audio != NULL;
+    if (region >= R_INTERFACE && region <= R_BLINK) return sources->interface != NULL;
+    return true;
+}
+
+bool state_dump_write(const World *world, const DumpSources *sources, const char *directory)
 {
     Region regions[REGION_COUNT];
     memset(regions, 0, sizeof regions);
-    bool ok = fill_regions(world, regions);
-    if (ok) put_message_lines(&regions[R_MESSAGE_LINES], message_lines);
+    bool ok = fill_regions(world, sources, regions);
+    if (ok) put_message_lines(&regions[R_MESSAGE_LINES], sources->message_lines);
     char path[1200];
     snprintf(path, sizeof path, "%s/tick_%06u.d2k", directory, (unsigned)world->ticks);
     FILE *file = ok ? fopen(path, "wb") : NULL;
     if (file != NULL) {
-        uint32_t header[2] = {world->ticks, REGION_COUNT};
+        uint32_t written = 0;
+        for (int i = 0; i < REGION_COUNT; i++) written += region_written(i, sources);
+        uint32_t header[2] = {world->ticks, written};
         fwrite(DUMP_MAGIC, 1, 8, file);
         fwrite(header, 4, 2, file);
-        for (int i = 0; i < REGION_COUNT; i++) write_region(file, &regions[i]);
+        for (int i = 0; i < REGION_COUNT; i++) {
+            if (region_written(i, sources)) write_region(file, &regions[i]);
+        }
         ok = fclose(file) == 0;
     } else {
         ok = false;

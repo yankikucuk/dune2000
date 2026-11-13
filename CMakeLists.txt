@@ -43,6 +43,7 @@ add_library(dune2000_core STATIC
   src/core/skirmish.c
   src/difftest/scenario.c
   src/difftest/state_dump.c
+  src/difftest/scripted_input.c
   src/data/palette.c
   src/data/resource.c
   src/data/map_file.c

@@ -396,11 +396,14 @@ void audio_queue_voice(Audio *audio, int sound, bool urgent, int repeat_delay, i
         *stamp = audio->tick;
     }
     VoiceQueue *queue = &audio->queues[priority];
+    /* AIL_sample_status of channel 0 (0x4587bc, 0x458809); never playing
+       under the rig's instant speech */
+    bool channel_zero_playing = !audio->instant_speech && channel_playing(audio, 0);
     if (!urgent) {
         /* 0x4587a5: only into empty rings; S_MONEYTICK neither cuts into
            channel 0 nor queues behind it */
         if (!all_queues_empty(audio)) return;
-        if (channel_playing(audio, 0)) {
+        if (channel_zero_playing) {
             int money_tick = audio_sound_id(audio, "S_MONEYTICK");
             if (sound == money_tick || audio->channels[0].sound == money_tick) return;
         }
@@ -408,7 +411,7 @@ void audio_queue_voice(Audio *audio, int sound, bool urgent, int repeat_delay, i
         return;
     }
     /* 0x458800 */
-    if (channel_playing(audio, 0) && audio->channels[0].sound == sound) return;
+    if (channel_zero_playing && audio->channels[0].sound == sound) return;
     if (queued_in_ring(queue, sound)) return;
     enqueue(queue, sound);
 }
@@ -796,6 +799,12 @@ void audio_frame(Audio *audio)
 {
     update_music(audio);
     update_speech(audio);
+}
+
+bool audio_take_speech_instantly(Audio *audio, int *sound)
+{
+    if (!audio->enabled || audio->speech_playing || all_queues_empty(audio)) return false;
+    return dequeue(audio, sound);
 }
 
 /* TrackForHouse (0x469b10, names compared ignoring case): the house's own

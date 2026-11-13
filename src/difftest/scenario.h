@@ -22,6 +22,7 @@
 #define SCENARIO_MAX_DUMPS 1024
 #define SCENARIO_MAX_WORDS 96      /* words on one line; more is an error */
 #define SCENARIO_MAX_LIST 64
+#define SCENARIO_MAX_INPUTS 2048
 
 /* How the mission is started. */
 typedef enum ScenarioMode {
@@ -50,6 +51,37 @@ typedef struct ScenarioOrder {
     uint16_t list[SCENARIO_MAX_LIST];   /* record +0x26: object slots, or one parameter */
 } ScenarioOrder;
 
+/* Player input events (round 4), as the window procedure 0x49f930 receives
+   them (09-interface-ingame/input-state.md). */
+typedef enum ScenarioInputKind {
+    INPUT_MOUSE_MOVE = 0,   /* WM_MOUSEMOVE to (x, y) */
+    INPUT_LEFT_DOWN,        /* WM_MOUSEMOVE to (x, y), then WM_LBUTTONDOWN at (x, y) */
+    INPUT_LEFT_UP,          /* WM_MOUSEMOVE, then WM_LBUTTONUP */
+    INPUT_LEFT_DOUBLE,      /* WM_MOUSEMOVE, then WM_LBUTTONDBLCLK (the second press of a double click) */
+    INPUT_RIGHT_DOWN,       /* WM_MOUSEMOVE, then WM_RBUTTONDOWN */
+    INPUT_RIGHT_UP,         /* WM_MOUSEMOVE, then WM_RBUTTONUP */
+    INPUT_KEY_DOWN,         /* WM_KEYDOWN of a Windows virtual-key code */
+    INPUT_KEY_UP            /* WM_KEYUP */
+} ScenarioInputKind;
+
+/*
+ * One input event. It is delivered in the frame of tick `tick` whose
+ * index among that tick's frames is `frame` (0 = the first frame after the
+ * tick ran), at the point of the frame where the original pumps its window
+ * messages (GameLoop 0x431488, before HandleGameLoopEvents). A frame
+ * without a tick (a menu page open: single player pauses, 0x431695) keeps
+ * the tick and counts up `frame`; an event whose frame never comes (the
+ * game ticked on) is delivered in the next frame. Events of one frame are
+ * delivered in file order.
+ */
+typedef struct ScenarioInput {
+    uint32_t tick;
+    uint32_t frame;
+    uint8_t kind;            /* ScenarioInputKind */
+    uint16_t x, y;           /* screen pixels (640 x 400) for the mouse events */
+    uint8_t key;             /* virtual-key code for the key events */
+} ScenarioInput;
+
 /* A whole scenario. Fields not named in the file keep the defaults of
    scenario_defaults(). */
 typedef struct Scenario {
@@ -69,21 +101,35 @@ typedef struct Scenario {
     int tech_level;                 /* gStartTechLevel_4ddcbc */
     int crates;                     /* g_6b2374 */
     int worms;                      /* gWormLimit_6b2378 */
+    /* the colour depth the game runs at: 8 or 16 bits per pixel. The
+       original's run script starts DUNE2000.DAT with `-8` for 8 (its
+       command line wins over dune2000.cfg, ReadConfigFile 0x460d90); the
+       port dumps the 8-bit palette and particle colours then. */
+    int depth;
     /* dumps */
     uint32_t dump_ticks[SCENARIO_MAX_DUMPS];
     int dump_count;
     /* orders, sorted by tick in file order */
     ScenarioOrder orders[SCENARIO_MAX_ORDERS];
     int order_count;
+    /* input events, sorted by (tick, frame) in file order; a scenario with
+       any input runs the game's interface on both sides (README) */
+    ScenarioInput inputs[SCENARIO_MAX_INPUTS];
+    int input_count;
 } Scenario;
 
-/* Defaults: campaign A1V1, normal, seed 1, 2000 ticks, skirmish options of
-   a new dune2000.cfg (6 units, tech 7, 4000 credits, 1 opponent). */
+/* Defaults: campaign A1V1, normal, seed 1, 2000 ticks, 16 bits per pixel,
+   skirmish options of a new dune2000.cfg (6 units, tech 7, 4000 credits,
+   1 opponent). */
 void scenario_defaults(Scenario *scenario);
 
 /* Read a scenario file. On failure returns false and writes a message
    ("file:line: reason") into `error`. */
 bool scenario_load(const char *path, Scenario *scenario, char *error, int error_size);
+
+/* True when input event `input` is due in a frame of tick `tick` that is
+   the `frame`-th of that tick (see ScenarioInput). */
+bool scenario_input_due(const ScenarioInput *input, uint32_t tick, uint32_t frame);
 
 /* True when the state is to be dumped after tick `tick`. */
 bool scenario_dumps_at(const Scenario *scenario, uint32_t tick);

@@ -21,6 +21,7 @@
 #include "data/vqa.h"
 #include "difftest/dump_format.h"
 #include "difftest/scenario.h"
+#include "difftest/scripted_input.h"
 #include "difftest/state_dump.h"
 #include "interface/config.h"
 #include "interface/game_view.h"
@@ -128,6 +129,7 @@ static bool apply_difftest_scenario(Options *options)
         return false;
     }
     options->difftest = &scenario;
+    options->depth = scenario.depth;    /* the original side starts with -8 for depth 8 */
     if (scenario.mode == SCENARIO_CAMPAIGN) {
         options->campaign_house = (char)toupper((unsigned char)scenario.mission[0]);
         options->mission_number = atoi(scenario.mission + 1);
@@ -966,6 +968,60 @@ static Order difftest_order(const ScenarioOrder *source)
     return order;
 }
 
+static void play_interface_speech(Session *session);
+static void play_speech_now(Session *session);
+static void play_tick_sounds(Session *session);
+static bool step_frame(Session *session, const InputState *input, unsigned now, bool *quit);
+static const Palette *compose_frame(Framebuffer *buffer, Session *session, bool menus_open, bool *pointer_shown);
+static void count_game_frame(Session *session);
+
+/* The rig's speech (both difftest loops): requests end the moment they
+   start, as the hook makes the original's speech behave; the log file
+   receives every request taken. */
+static FILE *open_speech_log(Session *session, const char *out)
+{
+    Audio *audio = &session->audio;
+    audio->instant_speech = true;
+    audio_set_game(audio, true, session->house != 0, true);
+    char log_path[1200];
+    snprintf(log_path, sizeof log_path, "%s/speech_log.txt", out);
+    FILE *speech_log = fopen(log_path, "w");
+    if (speech_log == NULL) fprintf(stderr, "difftest: cannot write %s\n", log_path);
+    return speech_log;
+}
+
+/* UpdateSpeech of the frame (0x430dcf) as the rig runs it. */
+static void take_speech(Session *session, FILE *speech_log)
+{
+    int spoken;
+    if (audio_take_speech_instantly(&session->audio, &spoken)) {
+        fprintf(speech_log, "%u %d\n", (unsigned)session->world.ticks, spoken);
+    }
+}
+
+/* The interface's PlaySpeech calls of this frame (play_interface_speech)
+   at the game tick the original makes them at: the audio module stamps
+   repeat-delayed requests with its tick (PlaySpeech 0x45879a reads
+   gGameTicks). */
+static void play_speech_now(Session *session)
+{
+    session->audio.tick = session->world.ticks;
+    play_interface_speech(session);
+}
+
+/* The sound calls a model tick makes in the original: AddMessage with its
+   PlayHouseSpeech (0x40cf30, the message voices), then the world's other
+   sound events, with the view for the on-screen tests. */
+static void play_tick_sounds(Session *session)
+{
+    interface_drain_announcements(&session->interface, &session->world);
+    play_speech_now(session);
+    audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y,
+                 VIEW_WIDTH, VIEW_HEIGHT);
+}
+
+static int run_difftest_with_input(Session *session);
+
 /* --difftest: run the scenario headless. Each pass is one frame of the
    original's GameLoop with the rig's hook, in its order: the frame draw's
    model part (the power bar's store, DrawPowerBar 0x40d070 at 0x430ee7;
@@ -979,20 +1035,32 @@ static Order difftest_order(const ScenarioOrder *source)
 static int run_difftest(Session *session)
 {
     const Scenario *scenario = session->options->difftest;
+    if (scenario->input_count > 0) return run_difftest_with_input(session);
     World *world = &session->world;
     const char *out = session->options->difftest_out;
     int next_order = 0;
     bool first_frame = true;
-    MessageLines *lines = &session->interface.message_lines;
+    DumpSources sources = {
+        .message_lines = &session->interface.message_lines,
+        .depth = scenario->depth,
+        .game_palette = &session->game_palette,
+        .tiles = scenario->depth == 16 && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset,
+        .shade = &session->shade,
+        .audio = &session->audio,
+    };
+    FILE *speech_log = open_speech_log(session, out);
+    if (speech_log == NULL) return 1;
+    int result = 0;
     while (world->ticks < scenario->last_tick) {
         /* the hook pins the original's measured ticks per second (MTPS
            0x6b2398) before every tick; the harness uses the same value */
         world->measured_ticks_per_second = DUMP_TICKS_PER_SECOND;
+        take_speech(session, speech_log);
         production_power_bar_drawn(&world->sides[world->local_side]);
         interface_expire_message_line(&session->interface, world->ticks);    /* DrawClockAndMessages 0x40cf09 */
-        if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, lines, out)) {
-            fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
-            return 1;
+        if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, &sources, out)) {
+            result = 1;
+            break;
         }
         first_frame = false;
         while (next_order < scenario->order_count && scenario->orders[next_order].tick <= world->ticks) {
@@ -1000,15 +1068,116 @@ static int run_difftest(Session *session)
             if (!orders_queue(world, &order)) fprintf(stderr, "difftest: order queue full at tick %u\n", (unsigned)world->ticks);
         }
         world_tick(world);
-        interface_drain_announcements(&session->interface, world);    /* the tick's AddMessage calls (0x40cf30) */
-        if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, lines, out)) {
-            fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
-            return 1;
+        play_tick_sounds(session);
+        if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, &sources, out)) {
+            result = 1;
+            break;
         }
+    }
+    fclose(speech_log);
+    if (result != 0) {
+        fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
+        return result;
     }
     printf("difftest %s: %u ticks, %d orders, %d dumps\n", scenario->name, (unsigned)world->ticks, next_order,
            scenario->dump_count);
     return 0;
+}
+
+/* --difftest with player input (round 4): the window loop's frame without
+   a window, as the original runs under the hook with the scenario's
+   window messages. Each frame: the speech step (UpdateSpeech 0x430dcf),
+   the message pump with the input events due in this frame (0x431488;
+   the frame's index among the frames of its tick counts the frames of a
+   paused game), dump 0 on the first frame, the scenario's orders (while
+   no page is open: the hook queues them where HandleGameLoopEvents runs,
+   before it), then step_frame (the interface pass, the in-game menu, the
+   forced tick: the hook sets 0x510534), the dump after a tick, and the
+   draw (compose_frame: the power bar's store and the frame's draw-time
+   state). A frame limit stops a scenario that
+   never reaches its last tick (a menu left open). */
+static int run_difftest_with_input(Session *session)
+{
+    const Scenario *scenario = session->options->difftest;
+    World *world = &session->world;
+    const char *out = session->options->difftest_out;
+    DumpSources sources = {
+        .message_lines = &session->interface.message_lines,
+        .depth = scenario->depth,
+        .game_palette = &session->game_palette,
+        .tiles = scenario->depth == 16 && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset,
+        .shade = &session->shade,
+        .audio = &session->audio,
+        .interface = &session->interface,
+    };
+    FILE *speech_log = open_speech_log(session, out);
+    if (speech_log == NULL) return 1;
+    Framebuffer *buffer = calloc(1, sizeof *buffer);
+    if (buffer == NULL) {
+        fclose(speech_log);
+        return 1;
+    }
+    game_clock_init(&session->clock);
+    session->clock.forced = true;
+    InputState input;
+    memset(&input, 0, sizeof input);
+    unsigned now = 0;
+    uint32_t frame_tick = UINT32_MAX, frame_in_tick = 0;
+    int next_input = 0, next_order = 0;
+    bool first_frame = true, quit = false;
+    int result = 0;
+    const long frame_limit = 4L * scenario->last_tick + 100000;
+    long frames = 0;
+    while (world->ticks < scenario->last_tick && !quit && frames++ < frame_limit) {
+        now += FRAME_MILLISECONDS;
+        session->clock.measured_ticks_per_second = DUMP_TICKS_PER_SECOND;
+        take_speech(session, speech_log);
+        /* the message pump: this frame's events */
+        if (world->ticks == frame_tick) {
+            frame_in_tick++;
+        } else {
+            frame_tick = world->ticks;
+            frame_in_tick = 0;
+        }
+        scripted_input_begin_frame(&input);
+        while (next_input < scenario->input_count &&
+               scenario_input_due(&scenario->inputs[next_input], world->ticks, frame_in_tick)) {
+            scripted_input_apply(&input, &scenario->inputs[next_input++]);
+        }
+        scripted_input_end_frame(&input);
+        if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, &sources, out)) {
+            result = 1;
+            break;
+        }
+        first_frame = false;
+        bool page_open = session->menu.page_count > 0 || session->menu.pending != NAV_NONE;
+        while (!page_open && next_order < scenario->order_count && scenario->orders[next_order].tick <= world->ticks) {
+            Order order = difftest_order(&scenario->orders[next_order++]);
+            if (!orders_queue(world, &order)) fprintf(stderr, "difftest: order queue full at tick %u\n", (unsigned)world->ticks);
+        }
+        uint32_t ticks_before = world->ticks;
+        bool menus_open = step_frame(session, &input, now, &quit);
+        if (session->clear_input) {
+            platform_clear_input(&input);
+            session->clear_input = false;
+        }
+        if (world->ticks != ticks_before && scenario_dumps_at(scenario, world->ticks) &&
+            !state_dump_write(world, &sources, out)) {
+            result = 1;
+            break;
+        }
+        compose_frame(buffer, session, menus_open, NULL);
+        count_game_frame(session);
+    }
+    free(buffer);
+    fclose(speech_log);
+    if (result != 0) {
+        fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
+        return result;
+    }
+    printf("difftest %s: %u ticks, %d orders, %d input events, %d dumps, %ld frames\n", scenario->name,
+           (unsigned)world->ticks, next_order, next_input, scenario->dump_count, frames);
+    return world->ticks < scenario->last_tick ? 1 : 0;
 }
 
 static int run_self_test(Session *session)
@@ -1654,6 +1823,8 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
            (0x43105c): the transition step gives the menus' input back */
         menu_step_transition(menu, now);
         interface_update(&session->interface, &session->world, input, session->hud.ui);
+        /* HandleGameLoopEvents' PlaySpeech calls happen before the tick */
+        play_speech_now(session);
         const TooltipSources sources = {session->hud.ui, &session->attributes, &session->data.text, &session->font,
                                         session->data.font_map};
         tooltip_update(&session->tooltip, &session->interface, &session->world, &sources);
@@ -1694,6 +1865,9 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
             world_tick(&session->world);
             session->clock.game_ticks = session->world.ticks;
             run_speed_order(session);
+            /* the tick's sound calls (message voices, effects, other
+               voices) in the tick itself, as the original makes them */
+            play_tick_sounds(session);
         }
     } else {
         *quit = true;    /* nothing to show */
@@ -1809,11 +1983,6 @@ static int run_game(Session *session)
             session->clear_input = false;
         }
         const Palette *shown = compose_frame(buffer, session, menus_open, NULL);
-        if (session->in_game) {
-            play_interface_speech(session);
-            audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y,
-                         VIEW_WIDTH, VIEW_HEIGHT);
-        }
         if (buffer->true_colour) platform_present_rgb15(platform, buffer->rgb, SCREEN_WIDTH, SCREEN_HEIGHT);
         else platform_present(platform, buffer, shown);
         menu_remember_screen(menu, buffer);

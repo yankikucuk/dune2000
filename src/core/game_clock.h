@@ -28,6 +28,11 @@ typedef struct GameClock {
     int target_ticks_per_second;    /* 0x6b23d0: the cap on the ticks of one second */
     int frame_rate;                 /* word 0x4ddccc: frames drawn in the last second (0x443880) */
     int frames_this_second;         /* word 0x6b23a0: frames drawn in the current second */
+    /* byte 0x510534: when set, every frame runs a tick (GameLoop 0x43180d
+       jumps past the pattern and the limit). No instruction of the game
+       writes it; the differential test rig's hook sets it on the original
+       and the port's rig harness sets this one. */
+    bool forced;
 } GameClock;
 
 void game_clock_init(GameClock *clock);
@@ -41,8 +46,9 @@ void game_clock_init(GameClock *clock);
 void game_clock_rebuild_schedule(GameClock *clock);
 
 /* Called once per frame; returns true when a model tick must run: the
-   frame is marked in the pattern (0x443aa0) and fewer ticks than the
-   limit ran this second (0x431826). */
+   tick is forced (0x43180d), or the frame is marked in the pattern
+   (0x443aa0) and fewer ticks than the limit ran this second (0x431826).
+   Every tick counts towards the second (0x431862). */
 bool game_clock_should_tick(GameClock *clock);
 
 /* Called once per drawn frame: counts it for the frame rate (word

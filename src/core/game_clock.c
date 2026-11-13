@@ -66,6 +66,10 @@ void game_clock_rebuild_schedule(GameClock *clock)
    only while fewer ticks than the limit ran in the current second. */
 bool game_clock_should_tick(GameClock *clock)
 {
+    if (clock->forced) {
+        clock->ticks_this_second++;
+        return true;
+    }
     bool tick = clock->schedule[clock->cursor] != 0;
     clock->cursor++;
     if (clock->cursor >= GAME_CLOCK_CYCLE_FRAMES) {

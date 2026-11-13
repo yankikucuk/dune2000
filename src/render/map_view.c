@@ -544,12 +544,32 @@ static void draw_unit_node(Framebuffer *buffer, const World *world, const Resour
     draw_unit_part(buffer, world, sprites, index, shade, colours, node, &turret_part);
 }
 
+bool map_view_particle_colour(const Particle *particle, const Resource *tiles, const ShadeTables *shade,
+                              uint16_t *colour)
+{
+    if (particle->tile >= tiles->count) return false;
+    const ResourceImage *tile = &tiles->images[particle->tile];
+    if (tile->pixels == NULL || particle->tile_x >= tile->width || particle->tile_y >= tile->height) return false;
+    int source = particle->tile_y * tile->width + particle->tile_x;
+    if (tile->depth == 16) {
+        uint16_t pixel = (uint16_t)(tile->pixels[source * 2] | (tile->pixels[source * 2 + 1] << 8));
+        /* ScalePixel16 (0x4458d0), 5-5-5: fild, fmul by the float 0.85, ftol */
+        const float factor = 0.85f;
+        int red = (int)((double)((pixel >> 10) & 0x1f) * (double)factor);
+        int green = (int)((double)((pixel >> 5) & 0x1f) * (double)factor);
+        int blue = (int)((double)(pixel & 0x1f) * (double)factor);
+        *colour = (uint16_t)((((red << 5) | green) << 5) | blue);
+    } else {
+        *colour = shade->darken[2][tile->pixels[source]];    /* movzx of row 2: the high byte is 0 */
+    }
+    return true;
+}
+
 /* The sand particles (0x4457d0): one pixel each, rounded to the nearest
    pixel (fistp), inside the view but never in column 0 or the first map
-   row, and not on a fully hidden cell. The colour is the tile pixel the
-   emitter read, darkened by row 2 of DARKEN on 8-bit tiles or scaled by
-   0.85 per channel on 16-bit tiles (0x445b04 .. 0x445b84; the port reads
-   the tile when it draws, see particles.h). */
+   row, and not on a fully hidden cell. The colour is the word the emitter
+   stored (map_view_particle_colour); on an 8-bit frame its low byte is
+   the palette index (0x4458a8). */
 static void draw_particles(Framebuffer *buffer, const MapView *view, const World *world, const Resource *tiles,
                            const ShadeTables *shade)
 {
@@ -567,26 +587,13 @@ static void draw_particles(Framebuffer *buffer, const MapView *view, const World
         if (map_contains(&world->map, cell_x, cell_y) && shroud_is_hidden(&world->map.cells[cell_y * world->map.width + cell_x])) {
             continue;
         }
-        if (particle->tile >= tiles->count) continue;
-        const ResourceImage *tile = &tiles->images[particle->tile];
-        if (tile->pixels == NULL || particle->tile_x >= tile->width || particle->tile_y >= tile->height) continue;
+        uint16_t colour;
+        if (!map_view_particle_colour(particle, tiles, shade, &colour)) continue;
         int offset = (int)y * SCREEN_WIDTH + x;
-        int source = particle->tile_y * tile->width + particle->tile_x;
-        if (tile->depth == 16) {
-            uint16_t colour = (uint16_t)(tile->pixels[source * 2] | (tile->pixels[source * 2 + 1] << 8));
-            /* ScalePixel16 (0x4458d0), 5-5-5: fild, fmul by the float 0.85, ftol */
-            const float factor = 0.85f;
-            int red = (int)((double)((colour >> 10) & 0x1f) * (double)factor);
-            int green = (int)((double)((colour >> 5) & 0x1f) * (double)factor);
-            int blue = (int)((double)(colour & 0x1f) * (double)factor);
-            uint16_t scaled = (uint16_t)((((red << 5) | green) << 5) | blue);
-            if (buffer->true_colour) buffer->rgb[offset] = scaled;
-            else buffer->pixels[offset] = (uint8_t)scaled;
-        } else {
-            uint8_t colour = shade->darken[2][tile->pixels[source]];
-            if (buffer->true_colour) buffer->rgb[offset] = buffer->lut[colour];   /* port: 8-bit tiles in a 16-bit frame */
-            else buffer->pixels[offset] = colour;
-        }
+        bool from_eight_bit_tile = tiles->images[particle->tile].depth != 16;
+        if (!buffer->true_colour) buffer->pixels[offset] = (uint8_t)colour;
+        else if (from_eight_bit_tile) buffer->rgb[offset] = buffer->lut[colour];   /* port: 8-bit tiles in a 16-bit frame */
+        else buffer->rgb[offset] = colour;
     }
 }
 

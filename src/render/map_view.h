@@ -46,6 +46,18 @@ void map_view_draw_tiles(Framebuffer *buffer, const MapView *view, const Map *ma
    cells (0x10000), else none. */
 int map_view_crater_sprite(const SpriteIndex *index, const MapCell *cell, int tile_x, int tile_y);
 
+/* The colour word EmitSandDust (0x445b04 .. 0x445b84) stores in a
+   particle (+0x14) from the tile pixel under the worm: on an 8-bit tile
+   image the pixel's palette index through row 2 of the darken block
+   (gDarkenTables_78e090 + 0x200); on a 16-bit (5-5-5) tile image the
+   pixel scaled by 0.85 per channel (ScalePixel16 0x4458d0, the 5-5-5 branch
+   of a 5-5-5 display). The port keeps the tile and the pixel and resolves
+   the colour with this function when it draws, which is the same value as
+   long as the tile set does not change. Returns false when the particle's
+   tile or pixel is not in `tiles`. */
+bool map_view_particle_colour(const Particle *particle, const Resource *tiles, const ShadeTables *shade,
+                              uint16_t *colour);
+
 /* One node of the display list after it was drawn, for the selection
    marks drawn in the same pass (0x411418 ..; 0x412992 for the infantry on
    vehicle cells). */

@@ -51,6 +51,7 @@ void scenario_defaults(Scenario *scenario)
     scenario->tech_level = 7;
     scenario->crates = 0;
     scenario->worms = 0;
+    scenario->depth = 16;
 }
 
 int scenario_order_kind(const char *name)
@@ -63,6 +64,11 @@ int scenario_order_kind(const char *name)
         if (value >= 0x13 && value <= 0x32) return (int)value;
     }
     return 0;
+}
+
+bool scenario_input_due(const ScenarioInput *input, uint32_t tick, uint32_t frame)
+{
+    return input->tick < tick || (input->tick == tick && input->frame <= frame);
 }
 
 bool scenario_dumps_at(const Scenario *scenario, uint32_t tick)
@@ -184,6 +190,102 @@ static bool parse_order(char **words, int word_count, ScenarioOrder *order, cons
     return true;
 }
 
+/* Input event names: the window messages (ScenarioInputKind), and the
+   shorthands that expand to two events, the second in the next frame. */
+static const struct {
+    const char *name;
+    int first, second;          /* kinds; second -1 when there is none */
+    bool takes_key;
+} INPUT_NAMES[] = {
+    {"mouse", INPUT_MOUSE_MOVE, -1, false},
+    {"left_down", INPUT_LEFT_DOWN, -1, false},
+    {"left_up", INPUT_LEFT_UP, -1, false},
+    {"left_double", INPUT_LEFT_DOUBLE, -1, false},
+    {"right_down", INPUT_RIGHT_DOWN, -1, false},
+    {"right_up", INPUT_RIGHT_UP, -1, false},
+    {"key_down", INPUT_KEY_DOWN, -1, true},
+    {"key_up", INPUT_KEY_UP, -1, true},
+    {"click", INPUT_LEFT_DOWN, INPUT_LEFT_UP, false},
+    {"right_click", INPUT_RIGHT_DOWN, INPUT_RIGHT_UP, false},
+    {"key", INPUT_KEY_DOWN, INPUT_KEY_UP, true},
+};
+
+/* Append one input event, keeping (tick, frame) order. */
+static bool add_input(Scenario *scenario, const ScenarioInput *input, const char **reason)
+{
+    if (scenario->input_count >= SCENARIO_MAX_INPUTS) {
+        *reason = "too many input events";
+        return false;
+    }
+    if (scenario->input_count > 0) {
+        const ScenarioInput *last = &scenario->inputs[scenario->input_count - 1];
+        if (input->tick < last->tick || (input->tick == last->tick && input->frame < last->frame)) {
+            *reason = "input events must be in (tick, frame) order";
+            return false;
+        }
+    }
+    scenario->inputs[scenario->input_count++] = *input;
+    return true;
+}
+
+/* `input <tick>[+<frame>] <event> <x> <y>` or `input <tick>[+<frame>] <key event> <virtual key>` */
+static bool parse_input(char **words, int word_count, Scenario *scenario, const char **reason)
+{
+    if (word_count < 3) {
+        *reason = "expected: input <tick>[+<frame>] <event> ...";
+        return false;
+    }
+    ScenarioInput input;
+    memset(&input, 0, sizeof input);
+    char when[32];
+    if (!copy_word(when, sizeof when, words[1])) {
+        *reason = "bad input tick";
+        return false;
+    }
+    long value;
+    char *plus = strchr(when, '+');
+    if (plus != NULL) {
+        *plus = 0;
+        if (!parse_number(plus + 1, &value) || value < 0) {
+            *reason = "bad input frame";
+            return false;
+        }
+        input.frame = (uint32_t)value;
+    }
+    if (!parse_number(when, &value) || value < 0) {
+        *reason = "bad input tick";
+        return false;
+    }
+    input.tick = (uint32_t)value;
+    for (size_t i = 0; i < sizeof INPUT_NAMES / sizeof INPUT_NAMES[0]; i++) {
+        if (strcmp(INPUT_NAMES[i].name, words[2]) != 0) continue;
+        if (INPUT_NAMES[i].takes_key) {
+            if (word_count != 4 || !parse_number(words[3], &value) || value <= 0 || value > 0xff) {
+                *reason = "a key event takes one virtual-key code (1 .. 0xff)";
+                return false;
+            }
+            input.key = (uint8_t)value;
+        } else {
+            long x, y;
+            if (word_count != 5 || !parse_number(words[3], &x) || !parse_number(words[4], &y) || x < 0 || y < 0 ||
+                x > 0xffff || y > 0xffff) {
+                *reason = "a mouse event takes x and y";
+                return false;
+            }
+            input.x = (uint16_t)x;
+            input.y = (uint16_t)y;
+        }
+        input.kind = (uint8_t)INPUT_NAMES[i].first;
+        if (!add_input(scenario, &input, reason)) return false;
+        if (INPUT_NAMES[i].second < 0) return true;
+        input.kind = (uint8_t)INPUT_NAMES[i].second;
+        input.frame++;
+        return add_input(scenario, &input, reason);
+    }
+    *reason = "unknown input event";
+    return false;
+}
+
 /* `dump every N` or `dump T1 T2 ...` */
 static bool parse_dump(char **words, int word_count, Scenario *scenario, const char **reason)
 {
@@ -237,6 +339,7 @@ static bool parse_line(char **words, int word_count, Scenario *scenario, const c
         return true;
     }
     if (strcmp(key, "dump") == 0) return parse_dump(words, word_count, scenario, reason);
+    if (strcmp(key, "input") == 0) return parse_input(words, word_count, scenario, reason);
     if (word_count != 2) {
         *reason = "expected: keyword value";
         return false;
@@ -269,7 +372,13 @@ static bool parse_line(char **words, int word_count, Scenario *scenario, const c
     else if (strcmp(key, "techlevel") == 0) scenario->tech_level = (int)value;
     else if (strcmp(key, "crates") == 0) scenario->crates = (int)value;
     else if (strcmp(key, "worms") == 0) scenario->worms = (int)value;
-    else {
+    else if (strcmp(key, "depth") == 0) {
+        if (value != 8 && value != 16) {
+            *reason = "depth is 8 or 16";
+            return false;
+        }
+        scenario->depth = (int)value;
+    } else {
         *reason = "unknown keyword";
         return false;
     }

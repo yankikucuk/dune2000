@@ -130,6 +130,12 @@ typedef struct Audio {
     char music_directory[1024];                /* gMusicDir_50c010 */
     char music_stem[16];                       /* gCurrentTrack_790568: kept by the callers */
     bool music_track_ended;                    /* gTrackEnded_78e140 */
+    /* set only by the differential test rig (owner decision 18): speech
+       ends the moment it starts and channel 0 never counts as playing in
+       PlaySpeech, as the rig's hook makes the original's speech behave
+       (difftest/README.md, "The original's nondeterminism"), so the rings
+       follow the game and not the sound card's clock */
+    bool instant_speech;
 } Audio;
 
 /* InitSound (0x458370) and the constructor (0x457cc0): six idle channels
@@ -192,6 +198,13 @@ void audio_update(Audio *audio, World *world, int scroll_x, int scroll_y, int vi
 /* One frame of the sound code: UpdateMusic (0x458e70) then UpdateSpeech
    (0x4589e0), as GameLoop (0x430d9e, 0x430dcf) and the menu frame call them. */
 void audio_frame(Audio *audio);
+
+/* UpdateSpeech (0x4589e0) as the differential test rig runs it
+   (`instant_speech`): with nothing playing and a ring not empty, the next
+   request is taken (DequeueSpeech 0x458710, ring 1 first) and ends at
+   once; nothing is played. Returns true with the sample id in `sound`
+   when a request was taken. */
+bool audio_take_speech_instantly(Audio *audio, int *sound);
 
 /* The music directory (gMusicDir_50c010). */
 void audio_set_music_directory(Audio *audio, const char *directory);
