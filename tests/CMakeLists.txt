@@ -141,3 +141,7 @@ add_test(NAME sidebar_clicks COMMAND test_sidebar_clicks)
 add_executable(test_order_generators test_order_generators.c)
 target_link_libraries(test_order_generators PRIVATE dune2000_core)
 add_test(NAME order_generators COMMAND test_order_generators)
+
+add_executable(test_selection test_selection.c)
+target_link_libraries(test_selection PRIVATE dune2000_core)
+add_test(NAME selection COMMAND test_selection)
