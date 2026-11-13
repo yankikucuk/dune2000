@@ -33,6 +33,9 @@ static uint8_t variant_of(int x, int y)
     return (uint8_t)((x & 1) | ((y & 1) << 1));
 }
 
+static void recompute_edge(Map *map, MapCell *cell, int x, int y);
+
+/* UpdateShroudEdges 0x4349d0 over the inclusive rectangle, clamped to the map. */
 void shroud_recompute_edges(Map *map, int x0, int y0, int x1, int y1, struct Radar *radar)
 {
     if (x0 < 0) x0 = 0;
@@ -42,26 +45,31 @@ void shroud_recompute_edges(Map *map, int x0, int y0, int x1, int y1, struct Rad
     for (int y = y0; y <= y1; y++) {
         for (int x = x0; x <= x1; x++) {
             MapCell *cell = map_cell(map, x, y);
-            if (shroud_is_revealed(cell)) {
-                continue;
+            if (!shroud_is_revealed(cell)) {
+                recompute_edge(map, cell, x, y);
             }
-            unsigned mask = 0;
-            if (neighbour_hidden(map, x - 1, y - 1)) mask |= 0x01;
-            if (neighbour_hidden(map, x, y - 1)) mask |= 0x02;
-            if (neighbour_hidden(map, x + 1, y - 1)) mask |= 0x04;
-            if (neighbour_hidden(map, x - 1, y)) mask |= 0x08;
-            if (neighbour_hidden(map, x + 1, y)) mask |= 0x10;
-            if (neighbour_hidden(map, x - 1, y + 1)) mask |= 0x20;
-            if (neighbour_hidden(map, x, y + 1)) mask |= 0x40;
-            if (neighbour_hidden(map, x + 1, y + 1)) mask |= 0x80;
-            uint8_t shape = EDGE_SHAPE[mask];
-            bool was_hidden = shroud_is_hidden(cell);
-            cell->shroud = (uint8_t)((variant_of(x, y) << 4) | shape);
-            if (was_hidden && shape != 1 && radar != NULL) {
+            /* 0x434bd1: every cell of the rectangle whose shape is not 1,
+               revealed cells included, has its radar pixel copied */
+            if ((cell->shroud & 0xf) != 1 && radar != NULL) {
                 radar_copy_visible(radar, x, y);
             }
         }
     }
+}
+
+/* The edge shape of one shrouded cell (0x434a79..0x434bc9). */
+static void recompute_edge(Map *map, MapCell *cell, int x, int y)
+{
+    unsigned mask = 0;
+    if (neighbour_hidden(map, x - 1, y - 1)) mask |= 0x01;
+    if (neighbour_hidden(map, x, y - 1)) mask |= 0x02;
+    if (neighbour_hidden(map, x + 1, y - 1)) mask |= 0x04;
+    if (neighbour_hidden(map, x - 1, y)) mask |= 0x08;
+    if (neighbour_hidden(map, x + 1, y)) mask |= 0x10;
+    if (neighbour_hidden(map, x - 1, y + 1)) mask |= 0x20;
+    if (neighbour_hidden(map, x, y + 1)) mask |= 0x40;
+    if (neighbour_hidden(map, x + 1, y + 1)) mask |= 0x80;
+    cell->shroud = (uint8_t)((variant_of(x, y) << 4) | EDGE_SHAPE[mask]);
 }
 
 void shroud_reveal_circle(Map *map, const CircleBitmaps *circles, int x, int y, int radius,
@@ -82,12 +90,9 @@ void shroud_reveal_circle(Map *map, const CircleBitmaps *circles, int x, int y, 
             if (!map_contains(map, cell_x, cell_y)) {
                 continue;
             }
-            MapCell *cell = map_cell(map, cell_x, cell_y);
-            bool was_revealed = shroud_is_revealed(cell);
-            cell->shroud &= mask[row * diameter + column];    /* 0 inside the circle */
-            if (!was_revealed && shroud_is_revealed(cell) && radar != NULL) {
-                radar_copy_visible(radar, cell_x, cell_y);
-            }
+            /* RevealCircle 0x436040 only clears the bits; the radar copy is
+               UpdateShroudEdges' over the rectangle below */
+            map_cell(map, cell_x, cell_y)->shroud &= mask[row * diameter + column];    /* 0 inside the circle */
         }
     }
     shroud_recompute_edges(map, x - radius - 1, y - radius - 1, x + radius + 1, y + radius + 1, radar);

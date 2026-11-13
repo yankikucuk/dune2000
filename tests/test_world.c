@@ -157,8 +157,14 @@ static void test_shroud(void)
     EXPECT(shape >= 2 && shape <= 15);
     EXPECT(shroud_is_hidden(map_cell(&world->map, 0, 0)));
     EXPECT(world->radar.visible[5 * 12 + 5] == world->radar.colours.sand && world->radar.visible[0] == 0);
+    /* 0x434bd1: an already revealed cell of the rectangle has its radar
+       pixel copied again, a fully hidden one (shape 1) not */
+    world->radar.full[5 * 12 + 5] = 77;
+    world->radar.full[0] = 78;
+    shroud_recompute_edges(&world->map, 0, 0, 6, 6, &world->radar);
+    EXPECT(world->radar.visible[5 * 12 + 5] == 77 && world->radar.visible[0] == 0);
     shroud_reveal_all(&world->map, &world->radar);
-    EXPECT(shroud_is_revealed(map_cell(&world->map, 0, 0)) && world->radar.visible[0] == world->radar.colours.sand);
+    EXPECT(shroud_is_revealed(map_cell(&world->map, 0, 0)) && world->radar.visible[0] == 78);
     free(world);
     free(data);
 }
