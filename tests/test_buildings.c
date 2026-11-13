@@ -214,6 +214,16 @@ static void test_production_and_power(void)
     free(data);
 }
 
+/* One frame of GameLoop with no page open: the frame draw (whose power bar
+   stores +0x245b4, 0x430ee7) before the tick. */
+static void run_frames(World *world, int frames)
+{
+    for (int i = 0; i < frames; i++) {
+        production_power_bar_drawn(&world->sides[world->local_side]);
+        world_tick(world);
+    }
+}
+
 /* 0x455920 / 0x4328c0 / 0x42ebf2: no buildings is 0 %, producers count by
    whole hp percent, the warnings start the moment power drops. */
 static void test_power_details(void)
@@ -221,7 +231,7 @@ static void test_power_details(void)
     GameData *data = make_data();
     World *world = make_world(data, 24, 5000);
     Side *side = &world->sides[0];
-    run(world, 2);
+    run_frames(world, 2);
     /* 0x40d0c5 quirk: the unshown 0xffff counts as 0, so with no power the
        bar never stores and the ratio stays unshown */
     EXPECT(side->power_ratio == 0 && side->shown_power_ratio == POWER_RATIO_UNSHOWN);
@@ -229,14 +239,18 @@ static void test_power_details(void)
     uint16_t windtrap = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
     Building *trap = &side_object(side, windtrap)->as.building;
     trap->hit_points = data->templates.buildings[WINDTRAP].hit_points * 409 / 1000;   /* 40.9 % -> 40 % */
-    run(world, 1);
+    run_frames(world, 1);
     EXPECT(side->power_supply == 40 + 200 && side->power_demand == 30 + 200 && side->power_ratio == 104);
+    /* the tick only reads +0x245b4 (0x4328c0); the bar stores it in the
+       next frame's draw (DrawPowerBar 0x40d070, GameLoop 0x430ee7) */
+    EXPECT(side->shown_power_ratio == POWER_RATIO_UNSHOWN);
+    run_frames(world, 1);
     bool up = false;
     GameMessage message;
     while ((message = world_next_message(world)) != MESSAGE_NONE) up |= message == MESSAGE_POWER_UP;
     EXPECT(!up && side->shown_power_ratio == 104);    /* the first rise from "unshown" is silent */
     trap->hit_points = 1;    /* below 1 %: nothing, the ratio collapses */
-    run(world, 1);
+    run_frames(world, 1);
     bool down = false, low = false;
     GameMessage m;
     while ((m = world_next_message(world)) != MESSAGE_NONE) {
@@ -246,6 +260,9 @@ static void test_power_details(void)
     EXPECT(side->power_supply == 0 && side->power_ratio == 0);
     EXPECT(down);          /* S_POWERDOWN on the drop */
     EXPECT(!low);          /* no supply at all: no LOWPOWER (0x42ec03) */
+    EXPECT(side->shown_power_ratio == 104);    /* not drawn since the drop */
+    run_frames(world, 1);
+    EXPECT(side->shown_power_ratio == 0);
     free(world);
     free(data);
 }

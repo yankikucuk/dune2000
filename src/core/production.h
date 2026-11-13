@@ -101,8 +101,16 @@ void production_tick(struct World *world, Side *side);
 /* DoRepairs (0x4327d0), each side every 8 ticks. */
 void production_repairs(struct World *world, Side *side);
 
-/* Power (0x455920) and its messages (0x4328c0). */
+/* Power (0x455920) and its messages (0x4328c0). The messages compare the
+   ratio with the one the power bar showed last (+0x245b4), which only the
+   frame draw stores: see production_power_bar_drawn. */
 void production_update_power(struct World *world, Side *side);
+
+/* The model part of DrawPowerBar (0x40d070): remember the local side's
+   ratio as drawn (+0x245b4). GameLoop draws the bar in every frame whose
+   game view is drawn (no page open, 0x430e0e), before that frame's tick
+   (0x430ee7); the caller is the frame draw, never the tick. */
+void production_power_bar_drawn(Side *side);
 
 /* Starport: ISideList's offers (0x4576c0), UpdateStarportMarket (0x456ce0),
    the orders 41 .. 44 (0x43ea00, 0x43eb00, 0x43eb70, 0x43ed10) and

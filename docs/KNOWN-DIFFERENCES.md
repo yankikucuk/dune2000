@@ -29,14 +29,6 @@ Runs of `~/Developer/experiments/dune/difftest` (owner decision 18): the
 original under Wine and the port on the same scenario, state dumps
 compared field by field. Reports: `difftest/reports/FIRST-RUNS.md`.
 
-- **open — the power bar's last value (+0x245b4) is stored inside the
-  tick.** The original writes it in `DrawPowerBar_40d070`, which GameLoop
-  calls in the frame draw (0x430ee7) before the tick; the tick's
-  `0x4328c0` only reads it. The port stores it at the end of the tick
-  (`power_transition_sounds`, `src/core/production.c`), so after tick 1 the
-  original still holds 0xffff and the port 110 (A1V1, A3V1), and the next
-  tick's POWERDOWN / POWERUP / RADARONLINE tests see the new value one frame
-  early; while a page is open the original keeps the old value.
 - **open — building and upgrade production records and orders carry type
   ids, the original carries templates.** `+0x2651c`, `+0x265f8` and the
   parameter of orders 0x24 / 0x25 / 0x26 / 0x2d / 0x2e are building

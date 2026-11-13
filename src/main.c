@@ -5,6 +5,7 @@
 #include "core/credits.h"
 #include "core/game_clock.h"
 #include "core/map.h"
+#include "core/production.h"
 #include "core/save_game.h"
 #include "core/skirmish.h"
 #include "core/text.h"
@@ -724,6 +725,10 @@ static void draw_frame(Framebuffer *buffer, Session *session, bool with_cursor)
 {
     const Resource *tiles = buffer->true_colour && session->tileset16.count > 0 ? &session->tileset16 : &session->tileset;
     framebuffer_clear(buffer, 0);
+    /* GameLoop draws the game view and the sidebar's power bar only while
+       no page is open (0x430e0e); the bar's draw is what stores the ratio
+       the power messages compare with (DrawPowerBar 0x40d070) */
+    if (session->menu.page_count == 0) production_power_bar_drawn(&session->world.sides[session->world.local_side]);
     game_view_draw(buffer, &session->interface, &session->world, &session->data, &session->shade, tiles, &session->hud);
     hud_draw_sidebar(buffer, &session->interface, &session->world, &session->data, &session->hud, &session->kept,
                      session->menu.page_count > 0);
@@ -960,28 +965,33 @@ static Order difftest_order(const ScenarioOrder *source)
 }
 
 /* --difftest: run the scenario headless. Each pass is one frame of the
-   original's GameLoop with the rig's hook: the orders due after the
-   current tick are queued (where HandleGameLoopEvents would queue a
-   click), then one model tick runs, then the state is dumped when the
-   scenario asks for this tick. */
+   original's GameLoop with the rig's hook, in its order: the frame draw's
+   model part (the power bar's store, DrawPowerBar 0x40d070 at 0x430ee7;
+   no page is ever open), then the input step where the hook queues the
+   orders due after the current tick (0x4316c2; on the first frame it also
+   writes `dump 0`), then one model tick, then the dump when the scenario
+   asks for this tick (after the tick's last call, 0x431e59). */
 static int run_difftest(Session *session)
 {
     const Scenario *scenario = session->options->difftest;
     World *world = &session->world;
+    const char *out = session->options->difftest_out;
     int next_order = 0;
-    /* `dump 0`: the state after the mission set-up, before the first tick */
-    if (scenario_dumps_at(scenario, 0) && !state_dump_write(world, session->options->difftest_out)) {
-        fprintf(stderr, "difftest: cannot write a dump into %s\n", session->options->difftest_out);
-        return 1;
-    }
+    bool first_frame = true;
     while (world->ticks < scenario->last_tick) {
+        production_power_bar_drawn(&world->sides[world->local_side]);
+        if (first_frame && scenario_dumps_at(scenario, 0) && !state_dump_write(world, out)) {
+            fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
+            return 1;
+        }
+        first_frame = false;
         while (next_order < scenario->order_count && scenario->orders[next_order].tick <= world->ticks) {
             Order order = difftest_order(&scenario->orders[next_order++]);
             if (!orders_queue(world, &order)) fprintf(stderr, "difftest: order queue full at tick %u\n", (unsigned)world->ticks);
         }
         world_tick(world);
-        if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, session->options->difftest_out)) {
-            fprintf(stderr, "difftest: cannot write a dump into %s\n", session->options->difftest_out);
+        if (scenario_dumps_at(scenario, world->ticks) && !state_dump_write(world, out)) {
+            fprintf(stderr, "difftest: cannot write a dump into %s\n", out);
             return 1;
         }
     }

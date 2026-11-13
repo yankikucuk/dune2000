@@ -996,11 +996,19 @@ static void power_transition_sounds(World *world, Side *side)
             }
         }
     }
-    /* the power bar (DrawPowerBar 0x40d070) remembers the ratio it drew, at
-       most its height; it returns before the store when the ratio equals
-       the one shown (0x40d0c5), and the unshown 0xffff counts as 0 there,
-       so with no power the bar stays "unshown" (and the next rise is
-       silent) until the ratio is above 0 (original quirk) */
+}
+
+/* The store at the end of DrawPowerBar (0x40d070), which GameLoop calls in
+   the frame draw (0x430ee7) before that frame's tick, never inside the
+   tick: the bar remembers the ratio it drew, at most its height (0x40d0d5);
+   it returns before the store when the ratio equals the one shown
+   (0x40d0c5), and the unshown 0xffff counts as 0 there, so with no power
+   the bar stays "unshown" (and the next rise is silent) until the ratio is
+   above 0 (original quirk). */
+void production_power_bar_drawn(Side *side)
+{
+    int32_t shown = side->shown_power_ratio;
+    int32_t ratio = side->power_ratio;
     int32_t drawn = ratio < POWER_BAR_HEIGHT ? ratio : POWER_BAR_HEIGHT;
     int32_t before = shown == POWER_RATIO_UNSHOWN ? 0 : shown;
     if ((uint32_t)ratio != (uint32_t)before) side->shown_power_ratio = drawn;
