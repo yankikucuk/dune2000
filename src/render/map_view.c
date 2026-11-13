@@ -68,7 +68,7 @@ int map_view_crater_sprite(const SpriteIndex *index, const MapCell *cell, int ti
     if (variant >= CRATER_VARIANTS) return SPRITE_NONE;
     if (cell->flags & CELL_BUILD_ON) return index->crater[0][variant];
     if (cell->flags & CELL_SAND) return index->crater[1][variant];
-    return SPRITE_NONE;
+    return SPRITE_NONE;     /* 0x40b768: test eax, 0x10000; je 0x40b7dc - neither bit, no crater */
 }
 
 /* The visible cell window of both map passes (0x40b5b4 .. 0x40b661):

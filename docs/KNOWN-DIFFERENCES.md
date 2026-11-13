@@ -70,10 +70,6 @@ or a port-only behaviour; the owner decides whether it stays),
 - **kept as original (original defect), awaiting decision — long message
   lines.** The loop of `0x40cf30` that should shorten lines wider than the
   view never runs (inverted test, `0x40cfc3`); long lines are kept whole.
-- **unverified — the message line colours.** The timer and the message
-  lines use font slot 1 (the colour font of "Ready") with the palette
-  handle `FontCol` built by `0x415810`; the port draws them with the
-  colour font's white row. `0x415810` was not followed.
 - **deferred — message lines under the chat pages.** The lines start 20
   pixels lower while `PAGE_INGAME` or `GAMEMESSAGE` is open
   (`0x40ce8d`); only network chat opens them.
@@ -90,12 +86,6 @@ or a port-only behaviour; the owner decides whether it stays),
   the unit dots of `0x40d800` use exact 16-bit constants (`0x432b97..`,
   side colours `0x78e058`); the port shows the 8-bit entries through the
   palette. The view frame and the worm dots are exact.
-- **open — explosion tints.** Explosion draw flags `0x40` / `0x80` (red /
-  green tints `0x41b910` / `0x41bdb0`) are drawn plain; whether any
-  explosion or code path sets them was not checked.
-- **open — text details.** `GL_DrawString` (`0x415eb0`) first-character
-  and spacing fields and the tooltip's 16-bit text colours (`0x40b3d0`)
-  were not compared.
 - **unverified — sell-mode capture cheat.** In single player without the
   debug flag, sell mode on an enemy building captures it (`0x4565f0`,
   spec 7.2.3, mode 3). Check whether the port has it; if added, keep it
@@ -133,6 +123,92 @@ or a port-only behaviour; the owner decides whether it stays),
   levels follow the original's volumes (speech `gSFXVolume` or 100,
   effects 50 / 35 .. 5 scaled by `gSFXVolume`, music `gCDVolume` or 100,
   a jukebox track 0x40).
+
+## Renderer (engine-spec-v2 area 10, docs/coverage-v2/render.md)
+
+- **awaiting decision — the 16-bit pixel format (port only).** The
+  port's 16-bit frame is 5-5-5, so every blitter takes the original's
+  `gPixelFormat_794014 == 0xcaca` branch. On a 5-6-5 display (most
+  hardware) the original draws `BlitTImageTint` (`0x41b910`) as a red glow
+  instead of a white one and `BlitTImageLighten` (`0x41bdb0`) keeps blue;
+  no shipped explosion uses either (explosion flags 0x40 / 0x80), and the
+  other blitters give the same colours on both formats.
+- **awaiting decision — fatal checks of the renderer (not reproduced:
+  they end the program).** 'Invalid blit ...' of BlitTImage and the
+  clipped blitters, 'Sort list too large' (`0x412363`), 'Error with
+  vehicle data', 'BaseImage is NULL', 'explosionType >
+  gExplosionTypeNum' (off by one), 'Invalid lensImage'. The port draws
+  nothing or leaves the object out of the list. A clipped image wider
+  than the clip and cut on both sides by more than the clip width gives a
+  negative size (fatal or a run-away loop in the original); nothing is
+  drawn.
+- **awaiting decision — reads past an image (not reproduced: out of
+  bounds).** The subtract, masked and cloak blitters read their second
+  image (stealth / unstealth pieces) at the sprite's rectangle with its
+  own stride, past its end for a larger sprite; the port reads 0 there.
+  `BlitTImageShade` levels whose row lies outside `gSatSub_788c50` read 0.
+  `SetLensImage` on a lens image flatter than wide (none shipped) does
+  nothing.
+- **kept as original (original defect), awaiting decision — the clip
+  quirk.** Every clipped blitter cuts the right / bottom edge from the
+  already moved left / top position (`0x41893a`), so an image cut on both
+  sides is drawn `clip.left - x` columns short (`src/render/image_blit.c`,
+  `image_blit_clip`).
+- **kept as original (original defect), awaiting decision — shared
+  palettes keep the last house colours.** The world draws copy the side's
+  16-colour ramp into palette entries 240..255 of each image's shared
+  palette record and never restore it (`0x410cdb` and five more);
+  explosions without flag 0x8 and bullets show whatever ramp an image of
+  the same palette got last. Bullets and crates in an 8-bit frame use the
+  remap of side 7, the last one BlitAirUnits / BlitBuildingFoundation set.
+- **kept as original (original defect), awaiting decision — building
+  pictures.** The damaged picture takes column `+0x20` (the wall frame),
+  so a damaged silo loses its fill level (`0x410cbe`); the active
+  animation divides by `+0x85` of the template whose index is the
+  animation row (`0x4108c6`, `0x40f7d0`: the Harkonnen and Ordos repair
+  pads run past their 14 frames and show nothing for those ticks).
+- **kept as original (original defect), awaiting decision — cloak and
+  flash details.** A fading foreign unit's turret shimmers at the body's
+  offsets without recoil (`0x41119c`). Infantry standing on a vehicle
+  cell (`0x4126d0`) fade with the unstealth pieces in the reverse order of
+  BlitVehicles, and their flash counter never counts down while they
+  stand there (the unit stays grey).
+- **kept as original (original defect), awaiting decision — the 16 -> 16
+  shadow key.** A 16-bit source word 0x001f writes
+  `(uint8_t)((uint8_t)(d >> 1) & 0xef)`: the high byte becomes 0
+  (`0x417fc8`); it matters for the 16-bit sonic lens image only.
+- **open — scratch writes into colour tables.** BlitTImage, the masked
+  and grey blitters write the frame pixel into entries 0 / 1 of the
+  current remap table, the grey map or the image's palette before each
+  pixel (`0x417dd3`, `0x418241`, `0x41adea`, `0x41d36d`). The port does
+  not keep those writes; they are visible only through blits that read
+  entry 1 (or 0) without writing it: the sidebar page icons
+  (`BlitClipToImages(..., 1, 0)`, 09 sidebar-panels.md) and the 8-bit
+  greyed icons (flag 0 of `0x41a810`, index 0 drawn as the stale
+  `gGreyMap_510300[0]`). Area 9.
+- **open — exact 16-bit colours of shapes and text.** FillRect,
+  DrawHLine / DrawVLine, DrawRectFrame, DrawBevelBox and DrawString take
+  `0x00RRGGBB` and write `ColourToPixel16` words in 16-bit mode
+  (`0x415310` ..); the port's callers (tool tips, menus, score panel,
+  credits page) pass the nearest palette index, shown through the palette.
+  The 'FontCol' lines and the selection marks already use exact words.
+- **open — radar colours from the unpatched palette.** The worm dot and
+  the view frame of the radar (`src/interface/hud.c`, 0x40d800) match
+  against PALETTE.BIN without the house colours; BuildInterfaceColours
+  (`0x432aa0`) searches `gPalette_794170`, the patched palette.
+- **open — the placement click on row 0.** The footprint is drawn from
+  map row 1 when the pointer is on row 0 (`0x40fe5e`); the click must
+  place it there too (09 input-left-release-and-icons.md, `cy = 1`),
+  which `src/interface/interface.c` does not yet do.
+- **awaiting decision — particle colours read when drawn (port only).**
+  EmitSandDust (`0x4459b0`) stores the darkened tile pixel in the
+  particle; the port stores the tile and the pixel position and darkens
+  when it draws, so the core needs no display data. The colours differ
+  only when the tile under the worm changes within a particle's life.
+- **awaiting decision — the shake on menu frames (port only).**
+  PresentMenuFrame (`0x430300`) also presents with the shake offset; the
+  port shifts only game frames. The offset is non-zero only while a
+  building's shake runs.
 
 ## Menus: pages, score and start-up
 
