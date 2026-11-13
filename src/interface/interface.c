@@ -1652,12 +1652,15 @@ void interface_home_view(Interface *interface, World *world, bool select_mcv)
         /* 0x455ebb: the left edge and half the picture height above the bottom edge */
         const Building *building = &side_object(mine, home)->as.building;
         const BuildingTemplate *template = &templates->buildings[building->template_index];
-        int height = 0;
+        /* 0x455ee8..0x455f10: the TImage's +0xc of the building's picture is
+           its y offset (offsetY_c, 10-render/timage.md: the image's hot spot),
+           not its height; half of it, rounded toward zero, is subtracted */
+        int offset_y = 0;
         if (template->element >= 0 && template->element < MAX_GRAPHICS_ELEMENTS) {
             int sprite = world->data->sprite_index.building_frame[template->element][0];
-            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) height = world->data->sprites.images[sprite].height;
+            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) offset_y = world->data->sprites.images[sprite].hot_spot_y;
         }
-        side_view_clamp(world, building->x / 0x10000, building->y / 0x10000 - height / 2,
+        side_view_clamp(world, building->x / 0x10000, building->y / 0x10000 - offset_y / 2,
                         &interface->view.scroll_x, &interface->view.scroll_y);
         return;
     }

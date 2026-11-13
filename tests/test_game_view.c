@@ -628,6 +628,30 @@ static void test_home_view_lowest_type(void)
     free(data);
 }
 
+/* 0x455ee8..0x455f10: the home view's centre is half the building
+   picture's y offset (TImage +0xc, the hot spot) above the building's
+   position, not half its height. */
+static void test_home_view_picture_offset(void)
+{
+    GameData *data = make_data();
+    static ResourceImage images[1];
+    images[0] = (ResourceImage){32, 40, 0, 60, 8, NULL, NULL, 0, 0};
+    data->sprites.images = images;
+    data->sprites.count = 1;
+    data->templates.buildings[0].element = 0;
+    data->sprite_index.building_frame[0][0] = 0;
+    World *world = make_world(data);
+    uint16_t yard = building_spawn(world, 0, 0, 16, 16, true, false, true);
+    Interface *interface = calloc(1, sizeof *interface);
+    interface_init(interface, world, 0);
+    interface_home_view(interface, world, false);
+    const Building *home = &side_object(&world->sides[0], yard)->as.building;
+    EXPECT(interface->view.scroll_y == home->y / 65536 - 60 / 2 - VIEW_HEIGHT / 2);
+    free(interface);
+    free(world);
+    free(data);
+}
+
 /* 0x487ad8 -> 0x40cf30: a neutral side turned hostile by the local side
    adds the text line of its house; EVA voices add no line. */
 static void test_neutral_message_line(void)
@@ -698,6 +722,7 @@ int main(void)
     test_alliance_lines();
     test_neutral_message_line();
     test_home_view_lowest_type();
+    test_home_view_picture_offset();
     test_production_sweep();
     test_radar_fade_counter();
     test_radar_area_carries_over();
