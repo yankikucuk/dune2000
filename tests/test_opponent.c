@@ -887,6 +887,32 @@ static void test_money_without_drips(void)
     free(data);
 }
 
+/* DoOverrides' emergency sale (0x409881) compares the hit points with
+   maxHp x 0.1f at x87 precision: 1000 x 0.1f is a little above 100, so a
+   building at 100 of 1000 hit points that was hit recently is sold. */
+static void test_override_sale_precision(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 100);
+    Opponent *opponent = &world->opponents[1];
+    building_spawn(world, 1, YARD, 20, 20, true, false, true);
+    uint16_t factory = building_spawn(world, 1, FACTORY, 26, 20, true, false, true);
+    world_activate_opponent(world, 1);
+    Side *side = &world->sides[1];
+    Building *building = &side_object(side, factory)->as.building;
+    side->cash = 100;
+    side->spice = 0;
+    side->power_supply = 0;
+    side->power_demand = 50;
+    building->hit_points = 100;
+    building->age = 0;
+    world->ticks = 65;                           /* DoOverrides runs when (tick & 7) == side */
+    opponent_tick(world, opponent);
+    EXPECT(opponent_param_u8(opponent, 0x07) == 0 && (building->flags & BUILDING_OPPONENT_SOLD));
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_defaults_and_activation();
@@ -910,5 +936,6 @@ int main(void)
     test_record_defaults_and_repair_pad_group();
     test_record_groups_travel();
     test_money_without_drips();
+    test_override_sale_precision();
     return 0;
 }

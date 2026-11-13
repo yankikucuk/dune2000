@@ -3508,7 +3508,9 @@ static void do_overrides(World *world, Opponent *opponent)
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT && victim == NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
         const BuildingTemplate *template = &templates->buildings[building->template_index];
-        if ((float)building->hit_points < (float)template->hit_points * 0.1f && building->age < 10) victim = i;
+        /* 0x409881: the maximum read unsigned times 0.1f (0x4bb378) at x87
+           precision against the signed hit points; +0x41 unsigned below 10 */
+        if ((double)(uint32_t)template->hit_points * (double)0.1f > (double)building->hit_points && building->age < 10) victim = i;
     }
     int best_priority = 0;
     if (victim == NO_OBJECT) {
