@@ -911,15 +911,19 @@ static void ensure_save_directory(const Session *session)
 }
 
 /* Slot 0 is always the newest: the chosen slot is dropped, the older files move up by one, S0 is written. */
+/* UISaveGame's files (0x45d178..0x45d344): a new save (`chosen` -1)
+   moves every save up one slot, an old slot is removed and the newer
+   saves move up into its place; the save is written to slot 0. The port
+   keeps MENU_SAVE_SLOTS slots (the original has no limit). */
 static void save_to_slot(Session *session, int chosen, const char *description)
 {
     ensure_save_directory(session);
     char from[256], to[256];
-    if (chosen > 0) {
+    if (chosen >= 0) {
         slot_path(session, chosen, from, sizeof from);
         remove(from);
     }
-    int highest = chosen > 0 ? chosen : MENU_SAVE_SLOTS - 1;
+    int highest = chosen >= 0 ? chosen : MENU_SAVE_SLOTS - 1;
     for (int i = highest - 1; i >= 0; i--) {
         slot_path(session, i, from, sizeof from);
         slot_path(session, i + 1, to, sizeof to);
@@ -1199,6 +1203,13 @@ static bool step_menu_cursor(Session *session)
     return shown;
 }
 
+/* PlayHouseSpeech (0x458840) of a menu page: the local house's S_, H_ or
+   O_ variant of `key`, queued as a unique voice. */
+static void play_house_voice(Session *session, const char *key)
+{
+    audio_house_voice(&session->audio, key, true, 0, 0);
+}
+
 /* Carry out a start or load request: on failure the menus come back. */
 static void run_deferred_start(Session *session, const MenuRequest *request)
 {
@@ -1212,7 +1223,7 @@ static void run_deferred_start(Session *session, const MenuRequest *request)
     }
     if (load_from_slot(session, request->value)) {
         enter_game(session, true);
-        audio_house_voice(&session->audio, "GAMELOADED", true, 0, 0);    /* after LoadGame (0x430a10) */
+        if (request->text[0] != 0) play_house_voice(session, request->text);    /* loaded in a mission (0x45da36) */
     } else {
         menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
         if (menu->page_count == 0) menu_open(menu, "MAINMENU");
@@ -1267,6 +1278,9 @@ static bool handle_requests(Session *session, bool *quit)
         case MENU_REQUEST_STOP_TRACK:
             audio_stop_music(&session->audio);    /* StopCDTrack 0x45e5d0 */
             audio_set_track(&session->audio, "");
+            break;
+        case MENU_REQUEST_HOUSE_VOICE:
+            play_house_voice(session, request->text);
             break;
         case MENU_REQUEST_VOICE:
             audio_queue_voice(&session->audio, audio_sound_id(&session->audio, request->text), false, 0, 0);

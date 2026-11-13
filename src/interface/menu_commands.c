@@ -956,6 +956,107 @@ static void list_ensure_selection(MenuSystem *menu, MenuPage *page, MenuWidget *
     list->top = 0;
 }
 
+/* ---- the save, load and delete pages (save-and-load-pages.md) ---- */
+
+/* The list's selection as the original keeps it: the port's empty-slot
+   row (row 1) is the original's selection 0. */
+static int save_list_selection(const MenuWidget *list)
+{
+    int selected = list_selection(list);
+    return list->empty_slot && selected == 1 ? 0 : selected;
+}
+
+/* The save rows of a list (the original's items 1..count-1 of an
+   empty-slot list), compared ignoring case with the description. */
+static bool description_taken(const MenuWidget *list, const char *text)
+{
+    for (int row = 1; row < list->entry_count; row++) {
+        if (text_compare_nocase(text, list->entries[row]) == 0) return true;
+    }
+    return false;
+}
+
+/* UISaveGame (0x45cf90) on the SAVE page's list and edit box: the slot is
+   the selection, else a new one, and a description equal to a row takes
+   that row's slot; the empty slot shifts it down by one. A new slot
+   shifts every save up, an old one is overwritten after the newer ones
+   moved up; the save goes to slot 0. The free-space test of
+   GetDiskFreeSpace is not made. */
+static void ui_save_game(MenuSystem *menu, const char *list_name, const char *edit_name, bool go_back_two)
+{
+    MenuPage *save_page = menu_find_page(menu, "SAVE");
+    MenuWidget *edit = find_widget_of_type(save_page, edit_name, WIDGET_EDITBOX);
+    MenuWidget *list = find_widget_of_type(save_page, list_name, WIDGET_LISTBOX);
+    if (edit == NULL || list == NULL || edit->text[0] == 0) return;
+    int selected = save_list_selection(list);
+    int slot = selected > 0 ? selected - 1 : list->entry_count;
+    for (int row = 1; row < list->entry_count; row++) {
+        if (text_compare_nocase(edit->text, list->entries[row]) == 0) slot = row;
+    }
+    if (list->empty_slot) slot = (uint16_t)(slot - 1);
+    bool new_slot = slot + 1 == list->entry_count;
+    menu_request(menu, MENU_REQUEST_SAVE_SLOT, edit->text, new_slot ? -1 : slot);
+    menu_list_add(list, edit->text, COLOUR_NONE);
+    menu_request(menu, MENU_REQUEST_HOUSE_VOICE, "GAMESAVED", 0);
+    if (go_back_two) menu_navigate(menu, NAV_GO_BACK, "2", NULL, 2);
+    else menu_navigate(menu, NAV_BACK, "", NULL, 0);
+}
+
+/* UICheckSaveGame (0x45ce60): no description asks for one; a description
+   already on the list or a chosen row asks to overwrite; else it saves. */
+static void ui_check_save_game(MenuSystem *menu, MenuPage *page, const char *list_name, const char *edit_name)
+{
+    MenuWidget *edit = find_widget_of_type(page, edit_name, WIDGET_EDITBOX);
+    MenuWidget *list = find_widget_of_type(page, list_name, WIDGET_LISTBOX);
+    if (edit == NULL || list == NULL) return;
+    if (edit->text[0] == 0) {
+        menu_navigate(menu, NAV_JUMP, "SAVE_DESC", NULL, 0);
+        return;
+    }
+    if (!description_taken(list, edit->text) && save_list_selection(list) == 0) {
+        ui_save_game(menu, list_name, edit_name, false);
+        return;
+    }
+    menu_navigate(menu, NAV_JUMP, "CONFIRM_OVERWRITE", NULL, 0);
+}
+
+/* UILoadGame (0x45d8b0): a full save (a white row) loads; from the menus
+   the menus close first (QuitMenu when nothing is queued), in a mission
+   it loads at once and the house voice says so. Restart points (rows in
+   the list's own colour) are not made by the port (docs). */
+static void ui_load_game(MenuSystem *menu, MenuPage *page, const char *list_name)
+{
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *list = &page->widgets[i];
+        if (list->type != WIDGET_LISTBOX || strcmp(list->name, list_name) != 0 || list_selection(list) == 0) continue;
+        int slot = list_selection(list) - 1;
+        bool in_mission = menu_get_int(menu, "gGameState") == GAME_STATE_MAIN_LOOP;
+        menu_set_int(menu, "gLoadFileID", slot);
+        menu_set_int(menu, "gLoadSavedGame", in_mission ? 0 : 1);
+        menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
+        menu_request(menu, MENU_REQUEST_LOAD_SLOT, in_mission ? "GAMELOADED" : "", slot);
+        menu_navigate_if_idle(menu, NAV_QUIT, "", NULL, 0);
+    }
+}
+
+/* DeleteGame (0x45e220): the named list of the page below the top loses
+   its selected save (the files after it move down one), and the
+   confirmation page closes (BackMenu, queued whatever is pending). */
+static void delete_game(MenuSystem *menu, const char *list_name)
+{
+    MenuPage *below = menu->page_count >= 2 ? menu->pages[menu->page_count - 2] : NULL;
+    for (int i = 0; below != NULL && i < below->widget_count; i++) {
+        MenuWidget *list = &below->widgets[i];
+        if (list->type != WIDGET_LISTBOX || strcmp(list->name, list_name) != 0 || list_selection(list) == 0) continue;
+        int slot = list_selection(list) - 1;
+        menu_request(menu, MENU_REQUEST_DELETE_SLOT, NULL, slot);
+        for (int j = slot; j + 1 < MENU_SAVE_SLOTS; j++) menu->save_slots[j] = menu->save_slots[j + 1];
+        menu->save_slots[MENU_SAVE_SLOTS - 1].used = false;
+        menu_list_delete_selected(list);
+    }
+    menu_navigate(menu, NAV_BACK, "", NULL, 0);
+}
+
 /* ---- RunInitCommand (0x46c420) ---- */
 
 void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const MenuCommand *command)
@@ -1163,11 +1264,7 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
         for (int i = 0; i < page->widget_count; i++) {
             MenuWidget *list = &page->widgets[i];
             if (list->type != WIDGET_LISTBOX || strcmp(list->name, a0) != 0) continue;
-            int row = list_selection(list) - 1;
-            if (row < 0 || row >= list->entry_count) continue;
-            memmove(list->entries[row], list->entries[row + 1], MENU_LIST_ENTRY_LENGTH * (size_t)(list->entry_count - row - 1));
-            memmove(&list->entry_colours[row], &list->entry_colours[row + 1], sizeof *list->entry_colours * (size_t)(list->entry_count - row - 1));
-            list->entry_count--;
+            menu_list_delete_selected(list);
         }
         return true;
     case CMD_SET_STRING_IN_TEXTBOX:
@@ -1266,53 +1363,18 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
     case CMD_PARSE_END_COMMANDS:
         menu_command_parse_end(menu, page, widget);
         return true;
-    case CMD_UI_SAVE_GAME: {
-        /* 0x45cf90: list row i is slot i - 1 (row 0 the empty slot); the description comes from the edit box */
-        MenuWidget *list = menu_find_widget(page, a0);
-        MenuWidget *edit = menu_find_widget(page, a1);
-        if (list == NULL || edit == NULL) {
-            /* the overwrite confirmation runs it from another page: use the save page's widgets */
-            MenuPage *save_page = menu_find_page(menu, "SAVE");
-            list = menu_find_widget(save_page, a0);
-            edit = menu_find_widget(save_page, a1);
-        }
-        if (list == NULL || edit == NULL) return true;
-        int slot = list->selected > 0 ? list->selected - 1 : 0;
-        menu_request(menu, MENU_REQUEST_SAVE_SLOT, edit->text, slot);
-        menu_request(menu, MENU_REQUEST_SAMPLE, "GAMESAVED", 0);
-        menu_navigate(menu, NAV_GO_BACK, "2", NULL, 2);
+    case CMD_UI_SAVE_GAME:
+        ui_save_game(menu, a0, a1, true);
         return true;
-    }
-    case CMD_UI_CHECK_SAVE_GAME: {
-        MenuWidget *list = menu_find_widget(page, a0);
-        MenuWidget *edit = menu_find_widget(page, a1);
-        if (list == NULL || edit == NULL) return true;
-        if (edit->text[0] == 0) {
-            menu_navigate(menu, NAV_JUMP, "SAVE_DESC", NULL, 0);
-            return true;
-        }
-        if (list->selected > 1) {
-            menu_navigate(menu, NAV_JUMP, "CONFIRM_OVERWRITE", NULL, 0);
-            return true;
-        }
-        menu_request(menu, MENU_REQUEST_SAVE_SLOT, edit->text, 0);
-        menu_request(menu, MENU_REQUEST_SAMPLE, "GAMESAVED", 0);
-        menu_navigate(menu, NAV_BACK, NULL, NULL, 0);
+    case CMD_UI_CHECK_SAVE_GAME:
+        ui_check_save_game(menu, page, a0, a1);
         return true;
-    }
     case CMD_LOAD_MISSION:
         load_mission(menu, a0);
         return true;
-    case CMD_UI_LOAD_GAME: {
-        MenuWidget *list = menu_find_widget(page, a0);
-        if (list == NULL || list->selected <= 0) return true;
-        int slot = list->selected - 1;
-        menu_set_int(menu, "gLoadFileID", slot);
-        menu_set_int(menu, "gLoadSavedGame", 1);
-        menu_set_int(menu, "gGameState", GAME_STATE_MAIN_LOOP);
-        menu_request(menu, MENU_REQUEST_LOAD_SLOT, NULL, slot);
+    case CMD_UI_LOAD_GAME:
+        ui_load_game(menu, page, a0);
         return true;
-    }
     case CMD_PARSE_EDIT_BOX:
         /* 0x45dcc0: the named edit box runs its commands when it holds text, or always on the SAVE page */
         for (int i = 0; i < page->widget_count; i++) {
@@ -1324,16 +1386,9 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
             }
         }
         return true;
-    case CMD_DELETE_GAME: {
-        MenuWidget *list = menu_find_widget(page, a0);
-        if (list == NULL || list->selected <= 0) return true;
-        int slot = list->selected - 1;
-        menu_request(menu, MENU_REQUEST_DELETE_SLOT, NULL, slot);
-        for (int i = slot; i + 1 < MENU_SAVE_SLOTS; i++) menu->save_slots[i] = menu->save_slots[i + 1];
-        menu->save_slots[MENU_SAVE_SLOTS - 1].used = false;
-        fill_save_list(menu, list);
+    case CMD_DELETE_GAME:
+        delete_game(menu, a0);
         return true;
-    }
     case CMD_PLAY_CD_TRACK: {
         /* 0x45e610: play the list's selected row and remember its stem */
         MenuWidget *list = find_widget_of_type(page, a0, WIDGET_LISTBOX);

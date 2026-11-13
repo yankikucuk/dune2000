@@ -673,6 +673,87 @@ static bool request_seen(MenuSystem *menu, MenuRequestType type, const char *tex
     return seen;
 }
 
+/* The request of one type raised since the last take, or NULL. */
+static bool take_request(MenuSystem *menu, MenuRequestType type, MenuRequest *found)
+{
+    MenuRequest requests[MENU_REQUESTS];
+    int count = menu_take_requests(menu, requests, MENU_REQUESTS);
+    for (int i = 0; i < count; i++) {
+        if (requests[i].type != type) continue;
+        *found = requests[i];
+        return true;
+    }
+    return false;
+}
+
+/* UICheckSaveGame / UISaveGame (0x45ce60, 0x45cf90) and DeleteGame (0x45e220). */
+static void test_save_pages(MenuSystem *menu)
+{
+    MenuWidget save_widgets[3], confirm_widgets[1];
+    memset(save_widgets, 0, sizeof save_widgets);
+    memset(confirm_widgets, 0, sizeof confirm_widgets);
+    MenuPage *save = command_page(save_widgets, 3), *confirm = command_page(confirm_widgets, 1);
+    snprintf(save->name, sizeof save->name, "SAVE");
+    snprintf(confirm->name, sizeof confirm->name, "CONFIRM_DELETE");
+    MenuWidget *list = &save_widgets[0], *edit = &save_widgets[1], *button = &save_widgets[2];
+    list->type = WIDGET_LISTBOX;
+    list->empty_slot = true;
+    snprintf(list->name, sizeof list->name, "saveList");
+    edit->type = WIDGET_EDITBOX;
+    snprintf(edit->name, sizeof edit->name, "saveEdit");
+    button->type = WIDGET_BUTTON;
+    menu_list_add(list, "", COLOUR_NONE);
+    menu_list_add(list, "newest", COLOUR_NONE);
+    menu_list_add(list, "older", COLOUR_NONE);
+    menu->pages[menu->page_count++] = save;
+    add_line(menu, save, button, "UICheckSaveGame saveList saveEdit");
+    MenuRequest request;
+
+    /* a new description with the empty slot chosen: a new save */
+    snprintf(edit->text, sizeof edit->text, "fresh");
+    list->selected = 1;
+    menu->pending = NAV_NONE;
+    menu_run_commands(menu, save, button, false);
+    EXPECT(take_request(menu, MENU_REQUEST_SAVE_SLOT, &request) && request.value == -1);
+    EXPECT(menu->pending == NAV_BACK);
+    EXPECT(list->entry_count == 4);
+    list->entry_count = 3;                 /* drop the row the save appended */
+
+    /* the description of the second save (file 1), typed again: overwrite
+       after the confirmation page, which runs UISaveGame */
+    snprintf(edit->text, sizeof edit->text, "OLDER");
+    menu->pending = NAV_NONE;
+    menu_run_commands(menu, save, button, false);
+    EXPECT(menu->pending == NAV_JUMP && strcmp(menu->pending_target, "CONFIRM_OVERWRITE") == 0);
+    button->command_count = 0;
+    add_line(menu, save, button, "UISaveGame saveList saveEdit");
+    menu->pending = NAV_NONE;
+    menu_run_commands(menu, save, button, false);
+    EXPECT(take_request(menu, MENU_REQUEST_SAVE_SLOT, &request) && request.value == 1);
+    EXPECT(menu->pending == NAV_GO_BACK && menu->pending_count == 2);
+
+    /* DeleteGame works on the page below the confirmation and closes it */
+    list->entry_count = 3;
+    list->selected = 2;                    /* file 1 of a plain list */
+    list->empty_slot = false;
+    MenuWidget *yes = &confirm_widgets[0];
+    yes->type = WIDGET_BUTTON;
+    menu->pages[menu->page_count++] = confirm;
+    add_line(menu, confirm, yes, "DeleteGame saveList");
+    menu->pending = NAV_NONE;
+    menu_run_commands(menu, confirm, yes, false);
+    EXPECT(take_request(menu, MENU_REQUEST_DELETE_SLOT, &request) && request.value == 1);
+    EXPECT(list->entry_count == 2 && strcmp(list->entries[1], "older") == 0 && menu->pending == NAV_BACK);
+    menu->pending = NAV_NONE;
+
+    menu->pages[--menu->page_count] = NULL;
+    menu->pages[--menu->page_count] = NULL;
+    free(list->entries);
+    free(list->entry_colours);
+    free(save);
+    free(confirm);
+}
+
 /* ProcessMenuCommand (0x45ba20), ClosePage (0x45b2a0), OpenPage (0x45b650). */
 static void test_navigation_rules(MenuSystem *menu)
 {
@@ -1048,6 +1129,7 @@ int main(void)
     free(buffer);
     test_command_rules(menu);
     test_navigation_rules(menu);
+    test_save_pages(menu);
     menu_free(menu);
     free(menu);
 

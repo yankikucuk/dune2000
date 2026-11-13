@@ -138,8 +138,8 @@ typedef enum MenuRequestType {
     MENU_REQUEST_NONE = 0,
     MENU_REQUEST_QUIT,                 /* gGameState = GameStateQuit or the last page closed */
     MENU_REQUEST_START_MISSION,        /* gGameState = GameStateMainLoop: text = mission stem ("a1v1") or map name */
-    MENU_REQUEST_LOAD_SLOT,            /* value = save slot */
-    MENU_REQUEST_SAVE_SLOT,            /* value = slot (0 new), text = description */
+    MENU_REQUEST_LOAD_SLOT,            /* value = save slot; text = the voice to play after the load, "" none */
+    MENU_REQUEST_SAVE_SLOT,            /* value = the slot to overwrite, -1 a new save; text = description */
     MENU_REQUEST_DELETE_SLOT,
     MENU_REQUEST_RESTART,              /* gRestartGame */
     MENU_REQUEST_ABORT,                /* leave the running game */
@@ -150,7 +150,8 @@ typedef enum MenuRequestType {
     MENU_REQUEST_LANGUAGE,
     MENU_REQUEST_MOVIE,                /* text = movie file stem (text.uib value of the MOVIE widget), "" none */
     MENU_REQUEST_PLAY_TRACK,           /* the jukebox's PlayCDTrack: text = music stem */
-    MENU_REQUEST_STOP_TRACK            /* the jukebox's StopCDTrack */
+    MENU_REQUEST_STOP_TRACK,           /* the jukebox's StopCDTrack */
+    MENU_REQUEST_HOUSE_VOICE           /* text = key; the local house's S_ / H_ / O_ voice (0x458840) */
 } MenuRequestType;
 
 typedef struct MenuRequest {
@@ -316,6 +317,8 @@ const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *nam
 /* Put a string into a text box (SetStringInTextBox / EnterText with a variable). */
 void menu_widget_set_text(MenuWidget *widget, const char *text);
 void menu_list_clear(MenuWidget *list);
+/* Remove the selected row of a list box (CListBox::DelEntry 0x46f8f0). */
+void menu_list_delete_selected(MenuWidget *list);
 void menu_list_add(MenuWidget *list, const char *text, MenuColour colour);
 /* The rows a list box shows at once (+0x788). */
 int menu_list_visible_rows(const MenuSystem *menu, const MenuWidget *list);

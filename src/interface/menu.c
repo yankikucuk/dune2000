@@ -176,6 +176,19 @@ void menu_list_add(MenuWidget *list, const char *text, MenuColour colour)
     list->entry_count++;
 }
 
+/* CListBox::DelEntry (0x46f8f0): the selected row goes and the rows after
+   it move up; a selection past the new end moves to the last row. */
+void menu_list_delete_selected(MenuWidget *list)
+{
+    int row = list->selected - 1;
+    if (row < 0 || row >= list->entry_count) return;
+    int after = list->entry_count - row - 1;
+    memmove(list->entries[row], list->entries[row + 1], MENU_LIST_ENTRY_LENGTH * (size_t)after);
+    memmove(&list->entry_colours[row], &list->entry_colours[row + 1], sizeof *list->entry_colours * (size_t)after);
+    list->entry_count--;
+    if (list->selected > list->entry_count) list->selected = list->entry_count;
+}
+
 MenuWidget *menu_find_widget(MenuPage *page, const char *name)
 {
     if (page == NULL) return NULL;
