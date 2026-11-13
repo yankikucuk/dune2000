@@ -22,8 +22,9 @@ uint16_t explosion_spawn(World *world, int side_index, int type, int32_t x, int3
     explosion->flags = world->data->templates.explosion_default_flags[type] ^ flags_xor;
     explosion->delay = (flags_xor & EXPLOSION_FRAME_HOLD) ? (uint8_t)delay : 0;
     explosion->attached_unit = NO_OBJECT;
-    explosion->x = x;
-    explosion->y = y;
+    /* 0x43e872 / 0x43e87c: (uint32_t)(uint16_t)pixels << 16 */
+    explosion->x = (int32_t)((uint32_t)(uint16_t)((uint32_t)x >> 16) << 16);
+    explosion->y = (int32_t)((uint32_t)(uint16_t)((uint32_t)y >> 16) << 16);
     explosion->height = height;
     if (explosion->flags & EXPLOSION_MOVES) {
         explosion->velocity_x = velocity_x;

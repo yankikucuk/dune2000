@@ -234,16 +234,18 @@ static void crate_explosion(World *world, int side, int special_id, int x, int y
     if (side == world->local_side) world_sound_at(world, world->data->templates.explosions[type].sound, x, y);
 }
 
-/* MyVersionOfUnit (0x455490) of a type drawn as rand % unit template
-   count. A type no template carries gives 0xff in the original, which
-   then reads past the template table; the port draws again. */
+/* MyVersionOfUnit (0x455490) of a unit group drawn as rand % the unit
+   group count gUnitGroupCount_6d2690 (Templates.bin block 29; 0x4870f8).
+   Every group below the count has a template, so the lookup always
+   succeeds with consistent data; a group without one ends the original
+   ('MyVersionOfUnit didn't find a unit') and a count of 0 divides by
+   zero, which the port answers with -1 (no unit, docs/KNOWN-DIFFERENCES.md). */
 static int draw_crate_unit(World *world, const Side *side)
 {
-    for (;;) {
-        int type = (int)(rng_next(&world->rng) % (uint32_t)world->data->templates.unit_count);
-        int template_index = unit_house_version(world, side, type);
-        if (template_index >= 0) return template_index;
-    }
+    uint32_t groups = (uint32_t)world->data->templates.unit_type_name_count;
+    if (groups == 0) return -1;
+    int group = (int)(rng_next(&world->rng) % groups);
+    return unit_house_version(world, side, group);
 }
 
 /* Crate type 4 (0x4870f4..0x487234): a unit of the picker's house, drawn
@@ -258,6 +260,7 @@ static void deliver_crate_unit(World *world, int side_index, int x, int y)
     int kind;
     do {
         template_index = draw_crate_unit(world, side);
+        if (template_index < 0) return;
         kind = templates->units[template_index].special_kind;
     } while (kind == KIND_SANDWORM || kind == KIND_FRIGATE || kind == KIND_ORNITHOPTER || kind == KIND_CARRYALL
              || kind == KIND_DEATH_HAND);
@@ -268,6 +271,7 @@ static void deliver_crate_unit(World *world, int side_index, int x, int y)
     for (int soldier = 0; soldier < 5; soldier++) {
         do {
             template_index = draw_crate_unit(world, side);
+            if (template_index < 0) return;
         } while (!templates->units[template_index].infantry);
         unit_spawn(world, side_index, template_index, x, y, x, y, 0, 0);
     }

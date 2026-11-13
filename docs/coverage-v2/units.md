@@ -84,9 +84,9 @@ alliance and building orders` of this round.
 | 0x486930 | PointBeyondNearestEdge | delivery.c:82 | EXACT | |
 | 0x4869f0 | LaunchOrnithopters | src/core/orders.c:485 | EXACT | |
 | 0x486ae0 | LaunchDeathHand | orders.c:400 | FIXED | palace cell divided toward zero, no clamp; state 7 through SetUnitState; no extra flag clear |
-| 0x486e70 | PickUpCrate | src/core/specials.c:318 | DIFFERENT-kept | unit crate: MyVersionOfUnit 0xff reads past the templates in the original; the port draws again |
+| 0x486e70 | PickUpCrate | src/core/specials.c:324 | FIXED | unit crate: the group is drawn as rand % the unit group count (`0x4870f8`, Templates.bin block 29; the port drew % the template count and drew again on a miss); the hide crate writes shroud byte 1, not the load value 0x11 (`0x4870b1`); a group without a template or a count of 0 (fatal or a division by zero in the original) gives no unit (KNOWN-DIFFERENCES) |
 | 0x487410 | CrateCloakNearbyUnits | specials.c:285 | EXACT | |
-| 0x487730 | RevealAllAfterShroudCrate | src/core/shroud.c:108 | EXACT | |
+| 0x487730 | RevealAllAfterShroudCrate | src/core/shroud.c:113 | EXACT | |
 | 0x4877c0 | StartCloak | src/core/combat.c:1034 | MISSING->ADDED | was inlined without the permission test |
 | 0x487800 | Uncloak | combat.c:989 `unit_decloak` | EXACT | |
 | 0x487830 | IsUnitHidden | combat.c:997 | EXACT | |

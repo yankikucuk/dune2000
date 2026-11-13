@@ -82,7 +82,7 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 | 0x43dde0 | building allocator | `src/core/building.c:400` `building_spawn` | EXACT | Field by field fill of the delivery vs the port's memset gives the same record; harvester id 0xff skipped (shipped id is valid). |
 | 0x43e460 | ModelAddBullet | `src/core/bullet.c:19` `bullet_spawn` | FIXED | Homing steps doubled after the ballistic fall speed (`0x43e6c8`); the velocity is the 32-bit product `speed * dx` (`0x43e63d`). Kept: the facing bytes `+0x44..+0x46` (open, tied to BulletTick), the lost slot at distance 0 (`0x43e62f`, existing entry), the dropped bomb's altitude from a non-unit firer. |
 | 0x43e780 | AddClickPuff | `src/interface/interface.c:57` | DIFFERENT-kept | The stray clear of `0x50f0ac` (SUMMARY quirk) is left out (existing entry). |
-| 0x43e820 | explosion allocator | `src/core/explosion.c:8` `explosion_spawn` | DIFFERENT-kept | Position units: the original shifts 16-bit pixels; some port callers pass 16.16 values (unverified entry). |
+| 0x43e820 | explosion allocator | `src/core/explosion.c:8` `explosion_spawn` | FIXED | The position keeps the low 16 bits of the whole pixel shifted by 16 (`0x43e872`), dropping any fraction; every port caller was checked against its original call (2026-11-13) and passes the same whole pixels. |
 
 ## Map, cells, shroud
 

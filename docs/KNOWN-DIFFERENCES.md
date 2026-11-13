@@ -1093,10 +1093,6 @@ or a port-only behaviour; the owner decides whether it stays),
   until the speech is over (`0x431a37..0x431a6d`, `0x431c38..0x431c6e`),
   so the world stands still meanwhile; the port keeps ticking. Playing
   the two voices belongs to the audio and menu side.
-- **open — crates.** The hide crate re-reveals the own units and base
-  through `0x487730` (`0x4870e2`), now `shroud_reveal_side`; the explode
-  crate, the pick-up explosions and sounds and the unit crate's house
-  version (`0x486e70`) are part of the crate work.
 - **awaiting decision — the random seed of a mission (port only).** The
   original seeds `rand` only in SetModelLatency `0x42ef10`: a campaign
   mission with `time()` (`0x42ff5d`, after LoadGraphics' 96 draws, which
@@ -1150,10 +1146,6 @@ Found by the 2026-11-13 comparison with engine-spec-v2
   draw (`0x40d1e4`), once per frame; the port writes it in the tick. With
   one tick at most per frame and the bar drawn every frame the outcome is
   the same; frames that skip the sidebar draw were not checked.
-- **unverified — explosion positions.** The explosion allocator takes
-  whole pixels as 16-bit values and shifts them by 16 (`0x43e820`); some
-  port callers pass 16.16 positions with their fraction. The callers'
-  arguments in the original need checking.
 - **awaiting decision — fatal paths of the allocators and cell helpers
   (original defects, not reproduced).** ModelAddUnit off the map
   (`0x43d336`), with a target cell of 128 or more in state 8
@@ -1164,8 +1156,11 @@ Found by the 2026-11-13 comparison with engine-spec-v2
   and an illegal firer (`0x43e68a`); RemoveUnitTileData on an empty cell
   (`0x435e71`, `0x435f36`); slot indexes of 1000 or more (`0x456230`,
   `0x456630`, `0x4568d5`); a bullet speed of 0 and a capture from a side
-  with capacity 0 (division faults). The original ends the program; the
-  port refuses, skips or uses 0.
+  with capacity 0 (division faults); the unit crate with a unit group
+  that has no template ('MyVersionOfUnit didn't find a unit', `0x455531`)
+  or a group count of 0 (division fault, `0x487114`). The original ends
+  the program; the port refuses, skips or uses 0 (the crate brings no
+  unit).
 
 ## Sound (area 11)
 

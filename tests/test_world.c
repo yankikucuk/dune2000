@@ -306,6 +306,11 @@ static void test_explosion(void)
     EXPECT(index != NO_OBJECT && explosion_spawn(world, 2, 64, 0, 0, 0, 0, 0, 0, 0) == NO_OBJECT);
     Side *side = &world->sides[2];
     GameObject *object = side_object(side, index);
+    /* 0x43e872: whole 16-bit pixels shifted by 16, so a fraction goes and
+       a negative pixel keeps its 16-bit pattern */
+    uint16_t fractional = explosion_spawn(world, 2, 5, (40 << 16) | 0x8000, -(3 << 16), 0, 0, 0, 0, 0);
+    EXPECT(side_object(side, fractional)->as.explosion.x == 40 << 16);
+    EXPECT(side_object(side, fractional)->as.explosion.y == (int32_t)0xfffd0000u);
     int alive_ticks = 0;
     while (explosion_tick(world, side, object)) {
         alive_ticks++;

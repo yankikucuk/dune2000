@@ -560,10 +560,24 @@ static void test_crates(void)
     EXPECT(!specials_enter_cell(world, 0, picker, 6, 6));
     EXPECT(victim->hit_points == 300 - 60 && victim->attacker_side == 0 && victim->attacker_index == NO_OBJECT);
     int units = side->lists[OBJECT_UNIT].count;
+    data->templates.unit_type_name_count = 11;
     specials_add(world, 4, 4, 100, CRATE_UNIT, 0, 0);
     EXPECT(specials_enter_cell(world, 0, picker, 4, 4));
     int arrived = side->lists[OBJECT_UNIT].count - units;
     EXPECT(arrived == 1 || arrived == 5);
+    /* the hide crate (0x487016) sets every shroud byte to 1, then the
+       side's units see again (0x487730) */
+    specials_add(world, 20, 20, 100, CRATE_HIDE, 0, 0);
+    EXPECT(!specials_enter_cell(world, 0, picker, 20, 20));
+    EXPECT(map_cell(&world->map, 31, 31)->shroud == 1 && map_cell(&world->map, 5, 5)->shroud == 0);
+    /* the draw is rand % the unit group count (0x4870f8), not % the
+       template count: with one group only its unit comes */
+    data->templates.unit_type_name_count = 1;
+    units = side->lists[OBJECT_UNIT].count;
+    specials_add(world, 8, 8, 100, CRATE_UNIT, 0, 0);
+    EXPECT(specials_enter_cell(world, 0, picker, 8, 8));
+    EXPECT(side->lists[OBJECT_UNIT].count == units + 1);
+    EXPECT(side_object(side, side_first(side, OBJECT_UNIT))->as.unit.template_index == TANK);
     /* nothing there: false, and so for a worm */
     EXPECT(!specials_enter_cell(world, 0, picker, 4, 4));
     free(world);

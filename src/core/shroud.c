@@ -123,6 +123,6 @@ void shroud_reveal_side(World *world, int side_index)
 void shroud_hide_all(Map *map)
 {
     for (int i = 0; i < map->width * map->height; i++) {
-        map->cells[i].shroud = SHROUD_INITIAL;
+        map->cells[i].shroud = 1;
     }
 }

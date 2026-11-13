@@ -44,7 +44,8 @@ void shroud_reveal_side(struct World *world, int side);
 /* 0x434260: reveal the whole map (every shroud byte 0). */
 void shroud_reveal_all(Map *map, struct Radar *radar);
 
-/* Hide crate: reset every cell to the initial byte. */
+/* Hide crate (0x48707c..0x4870e1): every cell's shroud byte becomes 1,
+   hidden with picture variant 0; the map load writes 0x11 instead. */
 void shroud_hide_all(Map *map);
 
 #endif
