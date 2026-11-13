@@ -703,9 +703,10 @@ static void building_turn_turret(Building *building, const BuildingTemplate *tem
     building->turret_turn_countdown = template->turret_turn_delay;
 }
 
-/* The width of the turret frame the building shows for its facing
-   (template +0x64 by facing into the frame table of image +0x18),
-   halved; 0 when the port has no such frame. */
+/* The uncropped width of the turret frame the building shows for its
+   facing (template +0x64 by facing into the frame table of image +0x18;
+   TImage byte +0x1a, 0x47e5a8), halved; 0 when the port has no such
+   frame. */
 static int turret_half_width(const World *world, const Building *building, const BuildingTemplate *template)
 {
     int turret = template->turret_element;
@@ -713,7 +714,7 @@ static int turret_half_width(const World *world, const Building *building, const
     int frame = template->turret_facing_frame[building->turret_facing & 31];
     int sprite = world->data->sprite_index.building_frame[turret][frame < BUILDING_FRAMES ? frame : 0];
     if (sprite < 0 || (size_t)sprite >= world->data->sprites.count) return 0;
-    return (uint16_t)world->data->sprites.images[sprite].width >> 1;
+    return world->data->sprites.images[sprite].full_width >> 1;
 }
 
 void building_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,

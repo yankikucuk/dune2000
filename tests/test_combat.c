@@ -204,6 +204,48 @@ static void test_turret(void)
     free(data);
 }
 
+/* BuildingShootTarget's muzzle flash (0x47e539) sits at the building's
+   position plus the template offset (+0x60, +0x61) and plus / minus half
+   the turret frame's UNCROPPED width (TImage +0x1a), not its cropped
+   width (rig, H5V1 tick 2100). */
+static void test_building_muzzle_uses_full_width(void)
+{
+    GameData *data = make_data();
+    static ResourceImage frame;
+    frame.width = 20;          /* the cropped picture */
+    frame.full_width = 36;     /* the frame before cropping */
+    data->sprites.images = &frame;
+    data->sprites.count = 1;
+    BuildingTemplate *b = &data->templates.buildings[TURRET];
+    b->turret_element = 0;
+    for (int f = 0; f < 32; f++) b->turret_facing_frame[f] = 0;
+    data->sprite_index.building_frame[0][0] = 0;
+    b->muzzle_explosion = 0;
+    b->exit_x = 3;
+    b->exit_y = -2;
+    b->needs_power = 0;
+    World *world = make_world(data, 24);
+    uint16_t index = building_spawn(world, 0, TURRET, 10, 10, true, true, true);
+    GameObject *turret = side_object(&world->sides[0], index);
+    int target_x = (turret->as.building.x >> 16) + 200, target_y = turret->as.building.y >> 16;
+    const Side *side = &world->sides[0];
+    /* each call turns the turret one step until it faces the target, then fires */
+    for (int call = 0; call < 40 && side->lists[OBJECT_EXPLOSION].count == 0; call++) {
+        building_shoot(world, &world->sides[0], turret, target_x, target_y, NO_OBJECT, 1, OBJECT_UNIT);
+    }
+    bool found = false;
+    for (uint16_t i = side_first(side, OBJECT_EXPLOSION); i != NO_OBJECT; i = side_object_const(side, i)->next) {
+        const Explosion *e = &side_object_const(side, i)->as.explosion;
+        int x0 = turret->as.building.x / 65536, y0 = turret->as.building.y / 65536;
+        found |= e->x >> 16 == x0 + 3 + 18 && e->y >> 16 == y0 - 2 - 18;
+    }
+    EXPECT(found);
+    data->sprites.images = NULL;
+    data->sprites.count = 0;
+    free(world);
+    free(data);
+}
+
 /* An enemy turret firing out of the shroud at the local side uncovers its
    own cell (ShootTarget argument 6 is the target side, 0x47e644). */
 static void test_shot_from_shroud(void)
@@ -834,6 +876,7 @@ int main(void)
     test_weapon_choice_and_range();
     test_fire_and_damage();
     test_turret();
+    test_building_muzzle_uses_full_width();
     test_shot_from_shroud();
     test_homing_missile();
     test_bullet_direction_frames();
