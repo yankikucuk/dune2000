@@ -491,6 +491,271 @@ static void test_bullet_timing_and_heights(void)
     free(data);
 }
 
+
+/* InRange (0x47f3d0) works on the low 16 bits of every argument, and
+   CanUnitAttackTile takes the target cell as a byte. */
+static void test_range_test_widths(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    EXPECT(combat_in_range(0x10000, 0, 0, 0, 1));             /* x is 0 in 16 bits */
+    EXPECT(combat_in_range(0, 0, 3, 4, 0x10005) && !combat_in_range(0, 0, 3, 4, 0x10004));
+    uint16_t tank = unit_spawn(world, 0, TANK, 5, 5, 5, 5, 0, 0);
+    GameObject *tank_object = side_object(&world->sides[0], tank);
+    EXPECT(unit_can_attack_tile(world, tank_object, 256 + 8, 5, false));    /* cell 264 is cell 8 */
+    free(world);
+    free(data);
+}
+
+/* NewBestBullet (0x486c50): with equal ranges out of reach the primary
+   wins (0x486dfe), and a kind-2 target is read as a building whatever
+   its slot holds: a unit counts by the building template its low x byte
+   names, never as an aircraft. */
+static void test_best_bullet_rules(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    data->templates.bullets[MISSILE].range = data->templates.bullets[GUN].range;
+    EXPECT(combat_best_bullet(world, GUN, MISSILE, 200 * 200, 0xff, NO_OBJECT, OBJECT_FREE) == GUN);
+    EXPECT(combat_best_bullet(world, MISSILE, GUN, 200 * 200, 0xff, NO_OBJECT, OBJECT_FREE) == MISSILE);
+    /* in reach, the larger percent * damage wins (armour 0: 60 * 100
+       against 120 * 10); a tie goes to the secondary */
+    EXPECT(combat_best_bullet(world, MISSILE, GUN, 4 * 4, 0xff, NO_OBJECT, OBJECT_FREE) == GUN);
+    data->armour.percent[1][0] = 50;
+    EXPECT(combat_best_bullet(world, GUN, MISSILE, 4 * 4, 0xff, NO_OBJECT, OBJECT_FREE) == MISSILE);
+    data->armour.percent[1][0] = 10;
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 8, 5, 8, 5, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], foot)->as.unit;
+    unit->flags |= UNIT_AIR;
+    data->templates.bullets[GUN].anti_air = 1;
+    /* kind 1: the aircraft asks for the anti-air gun */
+    EXPECT(combat_best_bullet(world, MISSILE, GUN, 4 * 4, 1, foot, OBJECT_UNIT) == GUN);
+    /* kind 2: no air test; the armour of building template (x & 0xff) */
+    data->templates.buildings[TURRET].armour_class = 3;
+    data->armour.percent[1][3] = 0;    /* the missile does nothing to class 3 */
+    unit->x = (8 * 32 + 16) << 16;     /* low byte 0: building template 0 */
+    EXPECT(combat_best_bullet(world, MISSILE, GUN, 4 * 4, 1, foot, OBJECT_BUILDING) == GUN);
+    data->armour.percent[1][3] = 100;
+    data->armour.percent[0][3] = 0;
+    EXPECT(combat_best_bullet(world, GUN, MISSILE, 4 * 4, 1, foot, OBJECT_BUILDING) == MISSILE);
+    free(world);
+    free(data);
+}
+
+/* EnemyBuildingInRange (0x4a1bd0) tests the start cell first, skips
+   walls (class 0xe), with class_only takes turrets (class 0x10) only, and
+   still answers a dying building. */
+static void test_building_search(void)
+{
+    GameData *data = make_data();
+    data->templates.building_count = 2;
+    data->templates.buildings[1] = data->templates.buildings[TURRET];
+    data->templates.buildings[1].kind = BUILDING_KIND_WALL;
+    World *world = make_world(data, 24);
+    uint16_t turret = building_spawn(world, 1, TURRET, 10, 10, true, true, true);
+    building_spawn(world, 1, 1, 11, 10, true, true, true);
+    TargetSearch found;
+    EXPECT(combat_find_enemy_building(world, 0, 10 * 32 + 16, 10 * 32 + 16, GUN, 0xff, true, &found));
+    EXPECT(found.index == turret && found.x == 10 * 32 + 16 && found.y == 10 * 32 + 16);
+    /* from the wall's cell the wall is never answered; the dying turret is */
+    side_object(&world->sides[1], turret)->as.building.state = BUILDING_STATE_DYING;
+    EXPECT(combat_find_enemy_building(world, 0, 11 * 32 + 16, 10 * 32 + 16, GUN, 0xff, false, &found));
+    EXPECT(found.index == turret);
+    data->templates.buildings[TURRET].kind = BUILDING_KIND_REFINERY;
+    EXPECT(!combat_find_enemy_building(world, 0, 11 * 32 + 16, 10 * 32 + 16, GUN, 0xff, true, &found));
+    EXPECT(combat_find_enemy_building(world, 0, 11 * 32 + 16, 10 * 32 + 16, GUN, 0xff, false, &found));
+    free(world);
+    free(data);
+}
+
+/* ShootTarget (0x47deb0): no shot at the unit's own pixel; without a
+   turret image (+0x18 == -1) the flash takes the body facing even for a
+   unit that aims with its turret. */
+static void test_shot_details(void)
+{
+    GameData *data = make_data();
+    data->templates.units[TANK].has_turret = 1;
+    data->templates.units[TANK].turret_element = -1;
+    data->templates.units[TANK].muzzle_explosion = 1;
+    data->templates.explosion_frames[1] = 4;
+    World *world = make_world(data, 24);
+    Side *side = &world->sides[0];
+    uint16_t tank = unit_spawn(world, 0, TANK, 5, 5, 5, 5, 0, 0);
+    GameObject *object = side_object(side, tank);
+    Unit *unit = &object->as.unit;
+    unit->reload_countdown = 0;
+    unit_shoot(world, side, object, unit->x / 65536, unit->y / 65536, NO_OBJECT, 0xff, OBJECT_FREE);
+    EXPECT(side->lists[OBJECT_BULLET].count == 0 && unit->reload_countdown == 0);
+    int target_x = 8 * 32 + 16, target_y = 5 * 32 + 16;
+    unit->turret_facing = (uint8_t)facing_towards(unit->x / 65536, unit->y / 65536, target_x, target_y);
+    unit->facing = 3;
+    unit_shoot(world, side, object, target_x, target_y, NO_OBJECT, 0xff, OBJECT_FREE);
+    EXPECT(side->lists[OBJECT_BULLET].count == 1 && side->lists[OBJECT_EXPLOSION].count == 1);
+    uint16_t flash = side_first(side, OBJECT_EXPLOSION);
+    EXPECT(side_object(side, flash)->as.explosion.frame == 3);
+    free(world);
+    free(data);
+}
+
+/* AttackUnit (0x47ede0) tests the ground range even for an aircraft and
+   gives the target up when its next cell is off the map; AttackBuilding
+   (0x47eff0) aims at the nearest solid cell by squared distance and sets
+   the destination to its own blockTo cell when it fires. */
+static void test_attack_decisions(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 24);
+    Side *side = &world->sides[0];
+    uint16_t tank = unit_spawn(world, 0, TANK, 5, 5, 5, 5, 0, 0);
+    GameObject *object = side_object(side, tank);
+    Unit *unit = &object->as.unit;
+    uint16_t plane = unit_spawn(world, 1, INFANTRY, 8, 5, 8, 5, 0, 0);
+    Unit *target = &side_object(&world->sides[1], plane)->as.unit;
+    target->flags |= UNIT_AIR;    /* the gun is no anti-air weapon */
+    unit->target_side = 1;
+    unit->target_index = plane;
+    unit->reload_countdown = 0;
+    unit->facing = unit->turret_facing = (uint8_t)facing_towards(unit->x / 65536, unit->y / 65536, target->x / 65536,
+                                                                 target->y / 65536);
+    EXPECT(combat_unit_attack_unit(world, side, object));
+    EXPECT(side->lists[OBJECT_BULLET].count == 1 && unit->reload_countdown != 0);
+    target->next_tile_x = 30;    /* off the 24-cell map: gone */
+    EXPECT(!combat_unit_attack_unit(world, side, object));
+    free(world);
+    free(data);
+
+    data = make_data();
+    data->templates.buildings[TURRET].solid_mask = 0x33;    /* 2 x 2 */
+    data->templates.buildings[TURRET].height_px = 64;
+    world = make_world(data, 24);
+    side = &world->sides[0];
+    uint16_t building = building_spawn(world, 1, TURRET, 10, 10, true, true, true);
+    tank = unit_spawn(world, 0, TANK, 13, 11, 13, 11, 0, 0);
+    object = side_object(side, tank);
+    unit = &object->as.unit;
+    unit->target_side = 1;
+    unit->target_index = building;
+    unit->reload_countdown = 0;
+    int cell_x = -1, cell_y = -1;
+    EXPECT(unit_can_attack_building(world, object, &side_object(&world->sides[1], building)->as.building, &cell_x, &cell_y));
+    EXPECT(cell_x == 11 && cell_y == 11);
+    unit->next_tile_x = 13;
+    unit->next_tile_y = 12;
+    unit->facing = unit->turret_facing = (uint8_t)facing_towards(unit->x / 65536, unit->y / 65536, 11 * 32 + 16, 11 * 32 + 16);
+    EXPECT(combat_unit_attack_building(world, side, object));
+    EXPECT(side->lists[OBJECT_BULLET].count == 1 && unit->destination_x == 13 && unit->destination_y == 12);
+    free(world);
+    free(data);
+}
+
+/* The building shot (0x47e330) picks its bullet for its own stored target
+   with kind 2, and BuildingAutoTarget (0x47ea70) stores a new target only
+   after that shot. */
+static void test_building_shot_target(void)
+{
+    GameData *data = make_data();
+    data->templates.buildings[TURRET].secondary_weapon = MISSILE;
+    data->templates.buildings[TURRET].needs_power = 0;
+    data->templates.bullets[MISSILE].range = data->templates.bullets[GUN].range;
+    data->templates.bullets[MISSILE].flags = 0;
+    data->templates.buildings[TURRET].armour_class = 3;
+    data->armour.percent[0][3] = 0;    /* against template 0's armour the gun is useless */
+    World *world = make_world(data, 24);
+    Side *side = &world->sides[0];
+    uint16_t turret = building_spawn(world, 0, TURRET, 10, 10, true, true, true);
+    GameObject *object = side_object(side, turret);
+    Building *building = &object->as.building;
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 12, 10, 12, 10, 0, 0);
+    Unit *unit = &side_object(&world->sides[1], foot)->as.unit;
+    building->turret_facing = (uint8_t)facing_towards(10 * 32 + 16, 10 * 32 + 16, unit->x / 65536, unit->y / 65536);
+    building->reload_countdown = 0;
+    /* no stored target yet: armour 0, the gun's 60 * 100 beats the
+       missile's 120 * 10 */
+    EXPECT(combat_building_auto_target(world, side, object));
+    EXPECT(building->target_index == foot && building->target_side == 1);
+    uint16_t first = side_first(side, OBJECT_BULLET);
+    EXPECT(first != NO_OBJECT && side_object(side, first)->as.bullet.type == GUN);
+    /* now the stored unit counts as building template 0 (armour 3), where
+       the gun does nothing */
+    building->reload_countdown = 0;
+    EXPECT(combat_building_attack_unit(world, side, object));
+    bool missile = false;
+    for (uint16_t i = side_first(side, OBJECT_BULLET); i != NO_OBJECT; i = side_object(side, i)->next) {
+        if (side_object(side, i)->as.bullet.type == MISSILE) missile = true;
+    }
+    EXPECT(missile);
+    free(world);
+    free(data);
+}
+
+/* RemoveSideObjects (0x4575d0): buildings go to the dying state with the
+   no-survivor bit, units die except sandworms, the side is unused; a
+   DamageTiles burst still reaches the removed side's worm, and kills are
+   counted by victim side and template. */
+static void test_remove_side(void)
+{
+    GameData *data = make_data();
+    data->templates.units[FREMEN].special_kind = KIND_SANDWORM;
+    data->templates.units[FREMEN].infantry = 0;
+    World *world = make_world(data, 24);
+    uint16_t turret = building_spawn(world, 1, TURRET, 10, 10, true, true, true);
+    uint16_t foot = unit_spawn(world, 1, INFANTRY, 5, 5, 5, 5, 0, 0);
+    uint16_t worm = unit_spawn(world, 1, FREMEN, 15, 15, 15, 15, 0, 0);
+    combat_remove_side_objects(world, 1);
+    Side *side = &world->sides[1];
+    EXPECT(!side->active);
+    const Building *building = &side_object(side, turret)->as.building;
+    EXPECT(building->state == BUILDING_STATE_DYING && (building->flags & BUILDING_NO_SURVIVORS));
+    EXPECT(side_object(side, foot)->as.unit.state == UNIT_STATE_DYING);
+    Unit *sandworm = &side_object(side, worm)->as.unit;
+    EXPECT(sandworm->state != UNIT_STATE_DYING);
+    int32_t before = sandworm->hit_points;
+    combat_damage_tiles(world, 15 * 32 + 16, 15 * 32 + 16, 0, GUN, 0, NO_OBJECT);
+    EXPECT(sandworm->hit_points < before);
+    unit_spawn(world, 2, INFANTRY, 3, 12, 3, 12, 0, 0);
+    data->templates.bullets[GUN].damage = 1000;
+    combat_damage_tiles(world, 3 * 32 + 16, 12 * 32 + 16, 0, GUN, 0, 7);
+    EXPECT(world->sides[0].units_killed_per_victim[2 + INFANTRY * SIDE_COUNT] == 1);
+    free(world);
+    free(data);
+}
+
+/* KillUnit (0x485030) places its explosions on whole pixels; an
+   explosion that ends resets its frame (0x4860dc); DestroyBuilding
+   (0x484c70) runs again on a dying building and restarts its countdown. */
+static void test_whole_pixel_explosions(void)
+{
+    GameData *data = make_data();
+    data->templates.units[TANK].death_explosion = 2;
+    data->templates.special_ids[58] = 3;    /* EX_WHITEN1 */
+    data->templates.explosion_frames[2] = 2;
+    data->templates.explosion_frames[3] = 2;
+    World *world = make_world(data, 24);
+    Side *side = &world->sides[0];
+    uint16_t tank = unit_spawn(world, 0, TANK, 5, 5, 5, 5, 0, 0);
+    Unit *unit = &side_object(side, tank)->as.unit;
+    unit->x += 0x8000;    /* half a pixel */
+    unit_kill(world, 0, tank);
+    EXPECT(side->lists[OBJECT_EXPLOSION].count == 2);
+    for (uint16_t i = side_first(side, OBJECT_EXPLOSION); i != NO_OBJECT; i = side_object(side, i)->next) {
+        EXPECT((side_object(side, i)->as.explosion.x & 0xffff) == 0);
+    }
+    GameObject *flash = side_object(side, side_first(side, OBJECT_EXPLOSION));
+    int ticks = 0;
+    while (explosion_tick(world, side, flash) && ticks < 20) ticks++;
+    EXPECT(flash->as.explosion.frame == 0 && ticks < 20);
+    data->templates.buildings[TURRET].death_explosion = 2;
+    uint16_t turret = building_spawn(world, 0, TURRET, 10, 10, true, true, true);
+    Building *building = &side_object(side, turret)->as.building;
+    building_destroy(world, 0, turret, false);
+    int count = side->lists[OBJECT_EXPLOSION].count;
+    building->death_countdown = 3;
+    building_destroy(world, 0, turret, false);
+    EXPECT(side->lists[OBJECT_EXPLOSION].count > count && building->death_countdown == 30);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
     test_weapon_choice_and_range();
@@ -507,5 +772,13 @@ int main(void)
     test_neutral_becomes_hostile();
     test_worm_pass();
     test_bullet_timing_and_heights();
+    test_range_test_widths();
+    test_best_bullet_rules();
+    test_building_search();
+    test_shot_details();
+    test_attack_decisions();
+    test_building_shot_target();
+    test_remove_side();
+    test_whole_pixel_explosions();
     return 0;
 }

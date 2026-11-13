@@ -1434,14 +1434,6 @@ static GameObject *target_of(World *world, const Unit *unit)
     return object_by_index(world, unit->target_side, unit->target_index);
 }
 
-static bool target_alive(World *world, const Unit *unit, ObjectKind kind)
-{
-    GameObject *target = target_of(world, unit);
-    if (target == NULL || target->kind != kind) return false;
-    if (kind == OBJECT_UNIT) return target->as.unit.state != UNIT_STATE_DYING;
-    return target->as.building.state != BUILDING_STATE_DYING;
-}
-
 static void go_to_destination_then_idle(World *world, GameObject *object)
 {
     Unit *unit = &object->as.unit;
@@ -1450,115 +1442,16 @@ static void go_to_destination_then_idle(World *world, GameObject *object)
     unit->previous_state = 1;
 }
 
-/* AttackUnit (0x47ede0): false when the target is gone. */
+/* AttackUnit (0x47ede0) and AttackBuilding (0x47eff0) live with the
+   combat code (core/combat.c); false when the target is gone. */
 static bool attack_unit(World *world, Side *side, GameObject *object)
 {
-    Unit *unit = &object->as.unit;
-    if (unit->target_index == NO_OBJECT || !target_alive(world, unit, OBJECT_UNIT)) {
-        if (unit->steps_left > 0) {
-            move_unit(world, side, object);
-            return true;
-        }
-        return false;
-    }
-    const Unit *target = &target_of(world, unit)->as.unit;
-    if (!map_contains(&world->map, target->next_tile_x, target->next_tile_y)) return false;
-    if (unit_can_attack_tile(world, object, target->tile_x, target->tile_y, (target->flags & UNIT_AIR) != 0)
-        && unit->steps_left == 0) {
-        if (unit->reload_countdown > 0) return true;
-        unit->destination_x = unit->tile_x;
-        unit->destination_y = unit->tile_y;
-        unit_shoot(world, side, object, target->x >> 16, target->y >> 16, unit->target_index, unit->target_side, OBJECT_UNIT);
-        return true;
-    }
-    unit->destination_x = target->next_tile_x;
-    unit->destination_y = target->next_tile_y;
-    move_unit(world, side, object);
-    return true;
+    return combat_unit_attack_unit(world, side, object);
 }
 
-/* AttackBuilding (0x47eff0). */
 static bool attack_building(World *world, Side *side, GameObject *object)
 {
-    Unit *unit = &object->as.unit;
-    if (unit->target_index == NO_OBJECT || !target_alive(world, unit, OBJECT_BUILDING)) {
-        if (unit->steps_left > 0) {
-            move_unit(world, side, object);
-            return true;
-        }
-        return false;
-    }
-    GameObject *target = target_of(world, unit);
-    const Building *building = &target->as.building;
-    int kind = template_of(world, unit)->special_kind;
-    /* the nearest solid cell of the building (0x47f670 stand-in) */
-    const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
-    int best_x = building->origin_x, best_y = building->origin_y, best = 0x7fffffff;
-    for (int row = 0; row < 4; row++) {
-        for (int column = 0; column < 4; column++) {
-            if (!((template->solid_mask >> (row * 4 + column)) & 1u)) continue;
-            int cx = building->origin_x + column, cy = building->origin_y + row;
-            int d = abs(cx - unit->tile_x) + abs(cy - unit->tile_y);
-            if (d < best) { best = d; best_x = cx; best_y = cy; }
-        }
-    }
-    if (kind == KIND_ENGINEER || kind == KIND_SABOTEUR) {
-        /* 0x47f177: once a solid cell of the building lies within one tile,
-           diagonals included (0x4a13e0), and no step is pending, the unit
-           goes in - or idles when the building is being entered, sold or
-           removed, or is not one it may enter (engineers 0x400, saboteurs
-           0x200). Going in releases its cells, uses it up, marks the
-           building and drops any cloak (0x487800). */
-        int cell_x = 0, cell_y = 0;
-        bool touching = false;
-        int unit_tile_x = (unit->x >> 16) / TILE_PIXELS, unit_tile_y = (unit->y >> 16) / TILE_PIXELS;
-        for (int row = 0; row < 4 && !touching; row++) {
-            for (int column = 0; column < 4 && !touching; column++) {
-                if (!((template->solid_mask >> (row * 4 + column)) & 1u)) continue;
-                int cx = building->origin_x + column, cy = building->origin_y + row;
-                if (abs(cx - unit_tile_x) <= 1 && abs(cy - unit_tile_y) <= 1) {
-                    touching = true;
-                    cell_x = cx;
-                    cell_y = cy;
-                }
-            }
-        }
-        if (touching && unit->steps_left == 0) {
-            uint32_t needed = kind == KIND_ENGINEER ? BUILDING_CAPTURABLE : BUILDING_REAL;
-            if ((building->flags & (BUILDING_BEING_ENTERED | BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW))
-                || !(building->flags & needed)) {
-                unit_set_state(world, object, UNIT_STATE_IDLE);
-                return true;
-            }
-            unit_release_cells(world, object, side->index);
-            unit->destination_x = (uint8_t)cell_x;
-            unit->destination_y = (uint8_t)cell_y;
-            unit_set_state(world, object, UNIT_STATE_ENTER_BUILDING);
-            unit->flags |= UNIT_CONSUMED;
-            target->as.building.flags |= BUILDING_BEING_ENTERED;
-            if ((unit->flags & UNIT_HIDDEN) && unit->cloak_timer == 0) {
-                unit->flags &= ~(uint32_t)UNIT_HIDDEN;
-                unit->cloak_timer = 22;
-            }
-            return true;
-        }
-        unit->destination_x = (uint8_t)best_x;
-        unit->destination_y = (uint8_t)best_y;
-        move_unit(world, side, object);
-        return true;
-    }
-    if (unit_can_attack_tile(world, object, best_x, best_y, false) && unit->steps_left == 0) {
-        if (unit->reload_countdown > 0) return true;
-        unit->destination_x = unit->tile_x;
-        unit->destination_y = unit->tile_y;
-        unit_shoot(world, side, object, best_x * TILE_PIXELS + 16, best_y * TILE_PIXELS + 16, unit->target_index,
-                   unit->target_side, OBJECT_BUILDING);
-        return true;
-    }
-    unit->destination_x = (uint8_t)best_x;
-    unit->destination_y = (uint8_t)best_y;
-    move_unit(world, side, object);
-    return true;
+    return combat_unit_attack_building(world, side, object);
 }
 
 /* 0x47f2d0: shoot the destination tile when in range; false when standing on it. */

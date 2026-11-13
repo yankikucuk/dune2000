@@ -637,7 +637,9 @@ void order_execute(World *world, const Order *order)
     case ORDER_UPGRADE_CANCEL: production_cancel_upgrade(world, side, order->list[0]); break;
     case ORDER_SPECIAL_WEAPON: execute_special_weapon(world, side, order); break;
     case ORDER_PLAYER_LEFT:
-        side->active = false;
+        /* 0x4406e5: RemoveSideObjects 0x4575d0 (core/combat.c) destroys
+           what the side owns and marks it unused */
+        combat_remove_side_objects(world, side->index);
         break;
     default:
         break;    /* "Invalid Order Type" */

@@ -619,12 +619,14 @@ void building_destroy(World *world, int side_index, uint16_t index, bool no_surv
     Building *building = &object->as.building;
     const Templates *templates = &world->data->templates;
     const BuildingTemplate *template = template_of(world, building);
-    if (building->state == BUILDING_STATE_DYING) return;
+    /* no state test: a building already dying explodes again and its
+       countdown starts over (0x484c70 only checks the slot) */
+    if (object->kind != OBJECT_BUILDING) return;
     building->selected = 0;
     int death = (int8_t)template->death_explosion;
     if (death >= 0) {
-        int left = building->x >> 16;
-        int top = (building->y >> 16) - template->height_px;
+        int left = building->x / 65536;
+        int top = (uint16_t)(building->y / 65536 - template->height_px);
         int solid = 0;
         for (int bit = 0; bit < 16; bit++) solid += (template->solid_mask >> bit) & 1;
         world_sound_at(world, templates->explosions[death].sound, left / TILE_PIXELS, top / TILE_PIXELS);
@@ -656,7 +658,9 @@ void building_destroy(World *world, int side_index, uint16_t index, bool no_surv
             if (debris_count == 0 || debris_count == 0xff) continue;
             int debris = templates->special_ids[SPECIAL_ID_DEBRIS_FIRST + rng_next(&world->rng) % (uint32_t)debris_count];
             int start_delay = (int)(rng_next(&world->rng) & 15) + 8;
-            uint16_t piece = bullet_spawn(world, side_index, debris, start_delay, NO_OBJECT, centre_x, centre_y,
+            /* the building is the firer (ModelAddBullet argument 4, 0x484e4b..); its slot is forgotten
+               on the bullet's first tick, the building being dying */
+            uint16_t piece = bullet_spawn(world, side_index, debris, start_delay, index, centre_x, centre_y,
                                           centre_x, centre_y, NO_OBJECT, NO_SIDE);
             if (piece == NO_OBJECT) continue;
             Bullet *bullet = &side_object(side, piece)->as.bullet;
@@ -685,102 +689,6 @@ static void remove_building(World *world, Side *side, GameObject *object)
         release_cells(world, object);
     }
     production_recompute_buildable(world, side);
-}
-
-/* 0x47f670: the solid cell of a building nearest (squared distance, the
-   first one on a tie) to a tile. */
-static void nearest_solid_cell(const World *world, const Building *building, int from_x, int from_y, int *out_x, int *out_y)
-{
-    const BuildingTemplate *template = template_of((World *)world, building);
-    int best = -1;
-    *out_x = building->origin_x;
-    *out_y = building->origin_y;
-    for (int row = 0; row < FOOTPRINT_SIZE; row++) {
-        for (int column = 0; column < FOOTPRINT_SIZE; column++) {
-            if (!footprint_bit(template->solid_mask, column, row)) continue;
-            int cx = building->origin_x + column, cy = building->origin_y + row;
-            int distance = (cx - from_x) * (cx - from_x) + (cy - from_y) * (cy - from_y);
-            if (best < 0 || distance < best) {
-                best = distance;
-                *out_x = cx;
-                *out_y = cy;
-            }
-        }
-    }
-}
-
-/* Guard (0x47ea70): keep shooting a unit in range, or a turret building at
-   its nearest solid cell; otherwise (out of range, another kind of
-   building, or no target) search again, units first (0x4a14f0, a sandworm
-   with something on its cell is left alone), then buildings (0x4a1bd0). */
-static void building_guard(World *world, Side *side, GameObject *object)
-{
-    Building *building = &object->as.building;
-    const BuildingTemplate *template = template_of(world, building);
-    if (building->reload_countdown > 0) return;
-    if (template->primary_weapon == 0xff && template->secondary_weapon == 0xff) return;
-    int x = (building->x >> 16) + 16;
-    int y = (building->y >> 16) - template->height_px + 16;
-    int tile_x = x / TILE_PIXELS, tile_y = y / TILE_PIXELS;
-    if (building->target_index != NO_OBJECT && building->target_side != side->index && building->target_side < SIDE_COUNT) {
-        GameObject *target = side_object(&world->sides[building->target_side], building->target_index);
-        if (target->kind == OBJECT_UNIT) {
-            const Unit *unit = &target->as.unit;
-            int ux = unit->x >> 16, uy = unit->y >> 16;
-            if (building_can_attack_tile(world, object, ux / TILE_PIXELS, uy / TILE_PIXELS, false)) {
-                building_shoot(world, side, object, ux, uy, building->target_index, building->target_side, OBJECT_UNIT);
-                return;
-            }
-        } else if (target->kind == OBJECT_BUILDING && template_of(world, &target->as.building)->kind == BUILDING_KIND_TURRET) {
-            int cx, cy;
-            nearest_solid_cell(world, &target->as.building, tile_x, tile_y, &cx, &cy);
-            if (building_can_attack_tile(world, object, cx, cy, false)) {
-                building_shoot(world, side, object, cx * TILE_PIXELS + 16, cy * TILE_PIXELS + 16, building->target_index,
-                               building->target_side, OBJECT_BUILDING);
-                return;
-            }
-        }
-    }
-    TargetSearch found;
-    if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true, &found)) {
-        const Unit *unit = &side_object(&world->sides[found.side], found.index)->as.unit;
-        if (world->data->templates.units[unit->template_index].special_kind == KIND_SANDWORM) {
-            /* a worm with something standing on its cell is not shot at (0x47ed00) */
-            const MapCell *cell = map_cell(&world->map, unit->tile_x, unit->tile_y);
-            if (cell->flags & (CELL_VEHICLE_OR_BUILDING | CELL_INFANTRY_SLOTS)) return;
-        }
-        building->target_side = found.side;
-        building->target_index = found.index;
-        building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_UNIT);
-        return;
-    }
-    if (combat_find_enemy_building(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, &found)) {
-        building->target_side = found.side;
-        building->target_index = found.index;
-        building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_BUILDING);
-    }
-}
-
-/* Attack building, state 5 (0x47f980): any building that is not dying,
-   at its nearest solid cell, whenever the turret has reloaded. False (no
-   target, not a building, dying) sends the building back to state 2; out
-   of range only warns ("Building out of range - should never happen"). */
-static bool building_attack_building(World *world, Side *side, GameObject *object)
-{
-    Building *building = &object->as.building;
-    if (building->target_index == NO_OBJECT || building->target_side >= SIDE_COUNT) return false;
-    GameObject *target = side_object(&world->sides[building->target_side], building->target_index);
-    if (target->kind != OBJECT_BUILDING || target->as.building.state == BUILDING_STATE_DYING) return false;
-    const BuildingTemplate *template = template_of(world, building);
-    int tile_x = ((building->x >> 16) + 16) / TILE_PIXELS;
-    int tile_y = ((building->y >> 16) - template->height_px + 16) / TILE_PIXELS;
-    int cx, cy;
-    nearest_solid_cell(world, &target->as.building, tile_x, tile_y, &cx, &cy);
-    if (!building_can_attack_tile(world, object, cx, cy, false)) return true;
-    if (building->reload_countdown != 0) return true;
-    building_shoot(world, side, object, cx * TILE_PIXELS + 16, cy * TILE_PIXELS + 16, building->target_index,
-                   building->target_side, OBJECT_BUILDING);
-    return true;
 }
 
 static void state_dying(World *world, Side *side, GameObject *object, bool *alive)
@@ -921,22 +829,6 @@ static void smoke(World *world, Side *side, Building *building, const BuildingTe
     if ((world->ticks & 3) == 0) building->smoke_timer--;
 }
 
-/* Attack unit, state 4 (0x47f8b0): the ordered unit while it lives and is
-   in range (its tile and air flag, 0x47f420), shot whenever the turret
-   has reloaded. False sends the building back to state 2. */
-static bool building_attack_unit(World *world, Side *side, GameObject *object)
-{
-    Building *building = &object->as.building;
-    if (building->target_index == NO_OBJECT || building->target_side >= SIDE_COUNT) return false;
-    const GameObject *target = side_object(&world->sides[building->target_side], building->target_index);
-    if (target->kind != OBJECT_UNIT || target->as.unit.state == UNIT_STATE_DYING) return false;
-    const Unit *unit = &target->as.unit;
-    if (!building_can_attack_tile(world, object, unit->tile_x, unit->tile_y, (unit->flags & UNIT_AIR) != 0)) return false;
-    if (building->reload_countdown != 0) return true;
-    building_shoot(world, side, object, unit->x >> 16, unit->y >> 16, building->target_index, building->target_side, OBJECT_UNIT);
-    return true;
-}
-
 bool building_update(World *world, Side *side, GameObject *object)
 {
     /* the building tick 0x483a80, in its order */
@@ -971,14 +863,14 @@ bool building_update(World *world, Side *side, GameObject *object)
         break;
     case BUILDING_STATE_IDLE:
         if (template->is_turret && ((world->ticks & 7) == (uint32_t)(object->index & 7) || building->target_index != NO_OBJECT)) {
-            building_guard(world, side, object);
+            combat_building_auto_target(world, side, object);    /* BuildingAutoTarget 0x47ea70 */
         }
         break;
     case BUILDING_STATE_ATTACK_UNIT:
-        if (!building_attack_unit(world, side, object)) building->state = BUILDING_STATE_IDLE;
+        if (!combat_building_attack_unit(world, side, object)) building->state = BUILDING_STATE_IDLE;    /* 0x47f8b0 */
         break;
     case BUILDING_STATE_ATTACK_BUILDING:
-        if (!building_attack_building(world, side, object)) building->state = BUILDING_STATE_IDLE;
+        if (!combat_building_attack_building(world, side, object)) building->state = BUILDING_STATE_IDLE;    /* 0x47f980 */
         break;
     case BUILDING_STATE_ATTACK_TILE:
         if (building_can_attack_tile(world, object, building->target_tile_x, building->target_tile_y, false)

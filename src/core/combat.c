@@ -1,3 +1,7 @@
+/* Combat (engine-spec-v2 area 4): range tests, weapon choice, target
+   search, firing, the attack decisions of units and buildings, damage,
+   deaths and the removal of a side. Every function names the original
+   address it reproduces; docs/coverage-v2/combat.md lists them all. */
 #include "core/combat.h"
 #include "core/transport.h"
 #include "core/building.h"
@@ -19,6 +23,8 @@
 #define STATE_THUMPER 32
 #define OCCUPANCY_MASK 0x3e8u
 #define INFANTRY_SLOT_MASK 0x3e0u
+#define ARMOUR_CLASSES 12                  /* bytes per warhead row before its radius (0x789090) */
+#define TRIG_ENTRIES (FACING_COUNT * TRIG_RADIUS_COUNT)
 
 static const Templates *templates_of(const World *world)
 {
@@ -30,96 +36,190 @@ static const UnitTemplate *unit_template(const World *world, const Unit *unit)
     return &templates_of(world)->units[unit->template_index];
 }
 
+static const BuildingTemplate *building_template(const World *world, const Building *building)
+{
+    return &templates_of(world)->buildings[building->template_index];
+}
+
+static const BulletTemplate *bullet_template(const World *world, int type)
+{
+    return &templates_of(world)->bullets[type];
+}
+
+/* The object slot `index` of side `side` (GetSide 0x4a1250 + 0x30 +
+   index * 0x94), whatever it holds. The original ends the program for a
+   side of 8 or more and reads past the pool for a slot of 1000 or more;
+   the port answers NULL for both. */
 static GameObject *object_of(World *world, int side, uint16_t index)
 {
     if (side < 0 || side >= SIDE_COUNT || index >= SIDE_POOL_SIZE) return NULL;
     return side_object(&world->sides[side], index);
 }
 
+/* A 16.16 position in pixels, rounded toward zero like the original's
+   cdq / and 0xffff / add / sar 0x10. */
+static int pixels_of(int32_t fixed)
+{
+    return fixed / 65536;
+}
+
+/* An entry of the sine / cosine tables of 0x432e70 by the linear index
+   the original computes (facing * 512 + column). An index past the table
+   reads other memory in the original; the port answers 0 (awaiting
+   decision, docs/KNOWN-DIFFERENCES.md). */
+static int32_t trig_entry(const int32_t table[FACING_COUNT][TRIG_RADIUS_COUNT], uint32_t index)
+{
+    if (index >= TRIG_ENTRIES) return 0;
+    return table[index / TRIG_RADIUS_COUNT][index % TRIG_RADIUS_COUNT];
+}
+
+/* The warhead row of 0x789090 read at `armour`. Classes 12 and up fall
+   into the radius bytes of the row in the original; the port answers 0
+   for them and for warheads past the 30 rows (awaiting decision). */
+static uint32_t warhead_percent(const World *world, int warhead, int armour)
+{
+    if (warhead < 0 || warhead >= 30 || armour < 0 || armour >= ARMOUR_CLASSES) return 0;
+    return world->data->armour.percent[warhead][armour];
+}
+
+/* 0x47f3d0: range * range >= dx * dx + dy * dy. All five arguments are
+   cut to their low 16 bits; the products and the compare are 32-bit and
+   signed, so they wrap like the original's. */
 bool combat_in_range(int x, int y, int tx, int ty, int range)
 {
-    int64_t dx = tx - x, dy = ty - y;
-    return (int64_t)range * range >= dx * dx + dy * dy;
+    int32_t dx = (int32_t)((uint32_t)x & 0xffff) - (int32_t)((uint32_t)tx & 0xffff);
+    int32_t dy = (int32_t)((uint32_t)y & 0xffff) - (int32_t)((uint32_t)ty & 0xffff);
+    uint32_t radius = (uint32_t)range & 0xffff;
+    int32_t reach = (int32_t)(radius * radius);
+    int32_t distance = (int32_t)((uint32_t)dx * (uint32_t)dx + (uint32_t)dy * (uint32_t)dy);
+    return reach >= distance;
 }
 
-static int weapon_range(const World *world, int weapon)
-{
-    return weapon == NO_WEAPON ? 0 : templates_of(world)->bullets[weapon].range;
-}
-
-static bool weapon_anti_air(const World *world, int weapon)
-{
-    return weapon != NO_WEAPON && templates_of(world)->bullets[weapon].anti_air != 0;
-}
-
-/* The range to test with (CanUnitAttackTile / 0x47f420): the larger
-   range, or for an air target the larger anti-air range. */
-static bool effective_range(const World *world, int primary, int secondary, bool air_target, int *range)
+/* The range choice shared by CanUnitAttackTile (0x47f591..0x47f654) and
+   CanBuildingAttackTile (0x47f456..0x47f53b): without a primary weapon
+   the test fails; otherwise the larger range of both weapons, or with
+   `only_anti_air` (a target with unit flag 0x40) only the weapons whose
+   byte +0x14 is set, failing when neither has it. */
+static bool weapon_test_range(const World *world, int primary, int secondary, bool only_anti_air, uint32_t *range)
 {
     if (primary == NO_WEAPON) return false;
-    int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
-    if (!air_target) {
-        *range = r1 > r2 ? r1 : r2;
+    uint8_t flag1 = bullet_template(world, primary)->anti_air;
+    uint32_t range1 = (uint32_t)bullet_template(world, primary)->range;
+    uint8_t flag2 = 0;
+    uint32_t range2 = 0;
+    if (secondary != NO_WEAPON) {
+        flag2 = bullet_template(world, secondary)->anti_air;
+        range2 = (uint32_t)bullet_template(world, secondary)->range;
+    }
+    if (!only_anti_air) {
+        *range = range1 > range2 ? range1 : range2;
         return true;
     }
-    bool aa1 = weapon_anti_air(world, primary), aa2 = weapon_anti_air(world, secondary);
-    if (!aa1 && !aa2) return false;
-    if (aa1 && aa2) *range = r1 > r2 ? r1 : r2;
-    else *range = aa1 ? r1 : r2;
+    if (flag1 == 0) {
+        if (flag2 == 0) return false;
+        *range = range2;
+        return true;
+    }
+    *range = (flag2 != 0 && range2 > range1) ? range2 : range1;
     return true;
+}
+
+/* The aim point of a building: the centre of its top-left cell,
+   x / 0x10000 + 16 and y / 0x10000 - template +0x86 + 16 (0x47e377,
+   0x47eae6, 0x47f456). */
+static void building_aim_point(const World *world, const Building *building, int *x, int *y)
+{
+    *x = pixels_of(building->x) + 16;
+    *y = pixels_of(building->y) - building_template(world, building)->height_px + 16;
 }
 
 bool unit_can_attack_tile(World *world, const GameObject *object, int tile_x, int tile_y, bool air_target)
 {
+    /* 0x47f550: from the centre of the unit's blockFrom cell (+0x4a) to
+       the centre of the target cell, which arrives as a byte; the
+       'unit->pos.steps not zero' check only warns */
     const Unit *unit = &object->as.unit;
     const UnitTemplate *template = unit_template(world, unit);
-    int range;
-    if (!effective_range(world, template->primary_weapon, template->secondary_weapon, air_target, &range)) return false;
-    return combat_in_range(unit->tile_x * TILE_PIXELS + 16, unit->tile_y * TILE_PIXELS + 16,
-                           tile_x * TILE_PIXELS + 16, tile_y * TILE_PIXELS + 16, range);
+    uint32_t range;
+    if (!weapon_test_range(world, template->primary_weapon, template->secondary_weapon, air_target, &range)) return false;
+    int target_x = (uint8_t)tile_x * TILE_PIXELS + 16, target_y = (uint8_t)tile_y * TILE_PIXELS + 16;
+    return combat_in_range(unit->tile_x * TILE_PIXELS + 16, unit->tile_y * TILE_PIXELS + 16, target_x, target_y,
+                           (int)(range & 0xffff));
 }
 
 bool building_can_attack_tile(World *world, const GameObject *object, int tile_x, int tile_y, bool air_target)
 {
+    /* 0x47f420 (transcribed with area 3): the building's aim point to the
+       centre of the target cell, which arrives as a byte */
     const Building *building = &object->as.building;
-    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
-    int range;
-    if (!effective_range(world, template->primary_weapon, template->secondary_weapon, air_target, &range)) return false;
-    int x = (building->x >> 16) + 16;
-    int y = (building->y >> 16) - template->height_px + 16;
-    return combat_in_range(x, y, tile_x * TILE_PIXELS + 16, tile_y * TILE_PIXELS + 16, range);
+    const BuildingTemplate *template = building_template(world, building);
+    uint32_t range;
+    if (!weapon_test_range(world, template->primary_weapon, template->secondary_weapon, air_target, &range)) return false;
+    int x, y;
+    building_aim_point(world, building, &x, &y);
+    return combat_in_range(x, y, (uint8_t)tile_x * TILE_PIXELS + 16, (uint8_t)tile_y * TILE_PIXELS + 16,
+                           (int)(range & 0xffff));
 }
 
-int combat_best_bullet(World *world, int primary, int secondary, int64_t distance_squared, int target_side,
+/* Byte +0x34 of an object slot, which NewBestBullet reads as a
+   building's template index for target kind 2 whatever the slot holds:
+   the template of a building, the low byte of a unit's x (+0x34), of a
+   bullet's vertical speed (+0x34) or of an explosion's y velocity
+   (+0x34). The port keeps no stale contents for a free slot and answers
+   0 there. */
+static int slot_byte_34(const GameObject *record)
+{
+    switch (record->kind) {
+    case OBJECT_BUILDING: return record->as.building.template_index;
+    case OBJECT_UNIT: return (uint8_t)(uint32_t)record->as.unit.x;
+    case OBJECT_BULLET: return (uint8_t)(uint32_t)record->as.bullet.vertical_velocity;
+    case OBJECT_EXPLOSION: return (uint8_t)(uint32_t)record->as.explosion.velocity_y;
+    default: return 0;
+    }
+}
+
+int combat_best_bullet(World *world, int primary, int secondary, uint32_t distance_squared, int target_side,
                        uint16_t target_index, ObjectKind target_kind)
 {
     const Templates *templates = templates_of(world);
-    if (primary == NO_WEAPON) return secondary;    /* "no primary weapon" */
-    if (secondary == NO_WEAPON) return primary;
+    /* 0x486c50. "no primary weapon" only warns; the original then reads
+       the bullet record before the table (-1) unless the secondary is
+       also 0xff. The port answers the secondary (awaiting decision). */
+    if (primary == NO_WEAPON) return secondary;
     int armour = 0;
     bool air = false;
-    GameObject *target = object_of(world, target_side, target_index);
-    if (target != NULL && target_kind == OBJECT_UNIT && target->kind == OBJECT_UNIT) {
-        armour = unit_template(world, &target->as.unit)->armour_class;
-        air = (target->as.unit.flags & UNIT_AIR) != 0;
-    } else if (target != NULL && target_kind == OBJECT_BUILDING && target->kind == OBJECT_BUILDING) {
-        armour = templates->buildings[target->as.building.template_index].armour_class;
+    GameObject *target = target_index != NO_OBJECT ? object_of(world, target_side, target_index) : NULL;
+    if (target != NULL && target_kind == OBJECT_UNIT) {
+        /* the slot is read as a unit: template +0x2 and flag 0x40; the
+           callers only pass kind 1 with a slot that holds a unit */
+        if (target->kind == OBJECT_UNIT) {
+            armour = unit_template(world, &target->as.unit)->armour_class;
+            air = (target->as.unit.flags & UNIT_AIR) != 0;
+        }
+    } else if (target != NULL && target_kind == OBJECT_BUILDING) {
+        /* the slot is read as a building (byte +0x34, template +0x5);
+           a template index past the 100 templates reads other memory in
+           the original, the port takes armour 0 (awaiting decision) */
+        int template_index = slot_byte_34(target);
+        if (template_index < MAX_BUILDING_TEMPLATES) armour = templates->buildings[template_index].armour_class;
     }
     if (air) {
-        if (weapon_anti_air(world, primary)) return primary;
-        if (weapon_anti_air(world, secondary)) return secondary;
+        if (bullet_template(world, primary)->anti_air) return primary;
+        if ((int8_t)secondary >= 0 && bullet_template(world, secondary)->anti_air) return secondary;
         return primary;    /* "Trying to shoot air unit with no AA weapon" */
     }
-    int short_weapon = weapon_range(world, primary) <= weapon_range(world, secondary) ? primary : secondary;
-    int long_weapon = short_weapon == primary ? secondary : primary;
-    int64_t short_range = weapon_range(world, short_weapon);
-    if (short_range * short_range >= distance_squared) {
-        const ArmourTable *armour_table = &world->data->armour;
-        int64_t value_primary = (int64_t)armour_table->percent[templates->bullets[primary].warhead][armour] * templates->bullets[primary].damage;
-        int64_t value_secondary = (int64_t)armour_table->percent[templates->bullets[secondary].warhead][armour] * templates->bullets[secondary].damage;
-        return value_primary > value_secondary ? primary : secondary;    /* a tie goes to the secondary (0x486df1) */
+    if (secondary == NO_WEAPON) return primary;
+    const BulletTemplate *first = bullet_template(world, primary), *second = bullet_template(world, secondary);
+    uint32_t range1 = (uint32_t)first->range, range2 = (uint32_t)second->range;
+    uint32_t value1 = warhead_percent(world, first->warhead, armour) * (uint32_t)first->damage;
+    uint32_t value2 = warhead_percent(world, second->warhead, armour) * (uint32_t)second->damage;
+    if (range1 < range2) {
+        if (range1 * range1 < distance_squared) return secondary;    /* the primary does not reach */
+        return value1 <= value2 ? secondary : primary;
     }
-    return long_weapon;
+    /* 0x486dfe: equal ranges come here, so out of range the primary wins */
+    if (range2 * range2 < distance_squared) return primary;
+    return value1 <= value2 ? secondary : primary;
 }
 
 /* ---- target search ---- */
@@ -184,35 +284,46 @@ GameObject *combat_unit_on_tile(World *world, int px, int py, bool skip_hidden, 
     return nearest;
 }
 
-/* Square spiral around a tile (tables 0x4e710c..), as in EnemyUnitInRange
-   (0x4a15ca): each cell is reached by a step before it is examined, so the
-   centre tile is never visited; `legs` legs are walked, two of each length
-   1, 2, ... The callback returns true to stop. */
+/* The square spiral of the target searches (direction tables 0x4e710c,
+   0x4e7110, leg growth 0x4e7114): legs of 1, 1, 2, 2, 3, 3 ... cells,
+   west, south, east, north, until the leg length reaches
+   (2 * range) / 32 + 2. EnemyUnitInRange (0x4a15ca) steps before it
+   tests, so its start cell is never examined; EnemyBuildingInRange
+   (0x4a1c77) tests before it steps, so it examines the start cell and
+   not the last cell reached. The cells are bytes: a step west of column
+   0 wraps to 255 and so lies off the map. The visitor returns true to
+   stop. */
 typedef bool (*SpiralVisitor)(World *world, int x, int y, void *context);
 
-static bool spiral_search(World *world, int centre_x, int centre_y, int legs, SpiralVisitor visit, void *context)
+static bool spiral_search(World *world, int centre_x, int centre_y, uint32_t range, bool start_cell_first,
+                          SpiralVisitor visit, void *context)
 {
-    static const int DX[4] = {-1, 0, 1, 0};
-    static const int DY[4] = {0, 1, 0, -1};
-    static const int LEG_GROWTH[4] = {0, 1, 0, 1};
-    int x = centre_x, y = centre_y;
-    int leg = 1, direction = 0;
-    for (int walked = 0; walked < legs; walked++) {
-        for (int step = 0; step < leg; step++) {
-            x += DX[direction];
-            y += DY[direction];
-            if (map_contains(&world->map, x, y) && visit(world, x, y, context)) return true;
+    static const int8_t DX[4] = {-1, 0, 1, 0};
+    static const int8_t DY[4] = {0, 1, 0, -1};
+    static const int8_t LEG_GROWTH[4] = {0, 1, 0, 1};
+    int limit = (int)(range * 2) / 32 + 2;
+    if (limit <= 1) return false;
+    uint8_t x = (uint8_t)centre_x, y = (uint8_t)centre_y;
+    int leg = 1, left = 1, direction = 0;
+    do {
+        if (start_cell_first && x < world->map.width && y < world->map.height && visit(world, x, y, context)) return true;
+        x = (uint8_t)(x + DX[direction]);
+        y = (uint8_t)(y + DY[direction]);
+        if (--left == 0) {
+            leg += LEG_GROWTH[direction];
+            left = leg;
+            direction = (direction + 1) & 3;
         }
-        leg += LEG_GROWTH[direction];
-        direction = (direction + 1) & 3;
-    }
+        if (!start_cell_first && x < world->map.width && y < world->map.height && visit(world, x, y, context)) return true;
+    } while (leg < limit);
     return false;
 }
 
 typedef struct UnitSearch {
     int side;
     int x, y;
-    int range;
+    uint32_t range;
+    bool class_only;
     TargetSearch *out;
 } UnitSearch;
 
@@ -240,7 +351,7 @@ static bool visit_ground_unit(World *world, int x, int y, void *context)
     int found_side;
     GameObject *object = combat_unit_on_tile(world, px, py, true, &found_side);
     if (object == NULL || object->as.unit.state == UNIT_STATE_DYING) return false;
-    if (!combat_in_range(search->x, search->y, px, py, search->range)) return false;
+    if (!combat_in_range(search->x, search->y, px, py, (int)(search->range & 0xffff))) return false;
     return found_unit(search, &object->as.unit, object->index, found_side);
 }
 
@@ -260,7 +371,8 @@ static bool visit_air_unit(World *world, int x, int y, void *context)
             const Unit *unit = &side_object(owner, i)->as.unit;
             if (!(unit->flags & UNIT_AIR) || unit->template_index == frigate) continue;
             if (!((unit->next_tile_x == x || unit->tile_x == x) && (unit->tile_y == y || unit->next_tile_y == y))) continue;
-            if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, search->range)) continue;
+            if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16,
+                                 (int)(search->range & 0xffff))) continue;
             return found_unit(search, unit, i, s);
         }
     }
@@ -280,34 +392,39 @@ static bool visit_sandworm(World *world, int x, int y, void *context)
             const Unit *unit = &side_object(owner, i)->as.unit;
             if (unit->state != UNIT_STATE_WORM_HUNT || (unit->flags & UNIT_HIDDEN)) continue;
             if (unit->tile_x != x || unit->tile_y != y) continue;
-            if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, search->range)) continue;
+            if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16,
+                                 (int)(search->range & 0xffff))) continue;
             return found_unit(search, unit, i, s);
         }
     }
     return false;
 }
 
+static uint32_t weapon_range(const World *world, int weapon)
+{
+    return weapon == NO_WEAPON ? 0 : (uint32_t)bullet_template(world, weapon)->range;
+}
+
+static bool weapon_anti_air(const World *world, int weapon)
+{
+    return weapon != NO_WEAPON && bullet_template(world, weapon)->anti_air != 0;
+}
+
 /* The air pass range (0x4a171d..0x4a17a5): both weapons anti-air, the
    larger range; only the primary, its range; only the secondary, the
    ground search range (the larger of both) is kept. False when neither
    weapon reaches aircraft. */
-static bool air_search_range(const World *world, int primary, int secondary, int ground_range, int *range)
+static bool air_search_range(const World *world, int primary, int secondary, uint32_t ground_range, uint32_t *range)
 {
     bool aa1 = weapon_anti_air(world, primary), aa2 = weapon_anti_air(world, secondary);
     if (!aa1 && !aa2) return false;
     if (aa1 && aa2) {
-        int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+        uint32_t r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
         *range = r1 > r2 ? r1 : r2;
     } else {
         *range = aa1 ? weapon_range(world, primary) : ground_range;
     }
     return true;
-}
-
-static int spiral_legs(int range)
-{
-    /* the walk stops once the leg length reaches 2r / 32 + 2 (0x4a16f9) */
-    return (2 * range / TILE_PIXELS + 1) * 2;
 }
 
 bool combat_find_enemy_unit(World *world, int side, int x, int y, int range, int primary, int secondary,
@@ -317,21 +434,26 @@ bool combat_find_enemy_unit(World *world, int side, int x, int y, int range, int
     /* "Primary bullet invalid" only warns in the original, which then
        reads the range of bullet -1 before its table; the port stops */
     if (primary == NO_WEAPON && range == 0) return false;
-    int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
-    int ground_range = range != 0 ? range : (r1 > r2 ? r1 : r2);
-    UnitSearch search = {side, x, y, ground_range, out};
+    uint32_t r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+    uint32_t ground_range = range != 0 ? (uint32_t)range : (r1 > r2 ? r1 : r2);
+    UnitSearch search = {side, x, y, ground_range, false, out};
     int centre_x = x / TILE_PIXELS, centre_y = y / TILE_PIXELS;
-    if (spiral_search(world, centre_x, centre_y, spiral_legs(ground_range), visit_ground_unit, &search)) return true;
-    /* the air and sandworm passes run only without an explicit range (0x4a1709) */
+    if (spiral_search(world, centre_x, centre_y, ground_range, false, visit_ground_unit, &search)) return true;
+    /* the air and sandworm passes run only without an explicit range
+       (0x4a1709); every caller without one sets both switches */
     if (range != 0 || !include_air) return false;
     if (air_search_range(world, primary, secondary, ground_range, &search.range)
-        && spiral_search(world, centre_x, centre_y, spiral_legs(search.range), visit_air_unit, &search)) {
+        && spiral_search(world, centre_x, centre_y, search.range, false, visit_air_unit, &search)) {
         return true;
     }
     search.range = r1 > r2 ? r1 : r2;
-    return spiral_search(world, centre_x, centre_y, spiral_legs(search.range), visit_sandworm, &search);
+    return spiral_search(world, centre_x, centre_y, search.range, false, visit_sandworm, &search);
 }
 
+/* EnemyBuildingInRange's cell test (0x4a1c77..0x4a1d49): a building cell
+   of a hostile side whose building (BuildingOnCell 0x4a2240) is not of
+   class 0xe (walls), is of class 0x10 (turrets) when the search asks for
+   that class only, and lies in range. A dying building still counts. */
 static bool visit_building(World *world, int x, int y, void *context)
 {
     UnitSearch *search = context;
@@ -341,190 +463,67 @@ static bool visit_building(World *world, int x, int y, void *context)
     if (world->diplomacy[search->side][occupant] != 1) return false;
     int owner;
     GameObject *object = building_on_cell(world, x, y, &owner);
-    if (object == NULL || object->as.building.state == BUILDING_STATE_DYING) return false;
-    if (!combat_in_range(search->x, search->y, x * TILE_PIXELS + 16, y * TILE_PIXELS + 16, search->range)) return false;
-    search->out->x = x * TILE_PIXELS + 16;
-    search->out->y = y * TILE_PIXELS + 16;
+    if (object == NULL) return false;
+    int kind = building_template(world, &object->as.building)->kind;
+    if (kind == BUILDING_KIND_WALL || (search->class_only && kind != BUILDING_KIND_TURRET)) return false;
+    int px = x * TILE_PIXELS + 16, py = y * TILE_PIXELS + 16;
+    if (!combat_in_range(search->x, search->y, px, py, (int)(search->range & 0xffff))) return false;
+    search->out->x = px & 0xffff;
+    search->out->y = py & 0xffff;
     search->out->index = object->index;
     search->out->side = (uint8_t)owner;
     search->out->kind = OBJECT_BUILDING;
     return true;
 }
 
-bool combat_find_enemy_building(World *world, int side, int x, int y, int range, int primary, int secondary,
+bool combat_find_enemy_building(World *world, int side, int x, int y, int primary, int secondary, bool class_only,
                                 TargetSearch *out)
 {
+    /* 0x4a1bd0: always the larger range of both weapons. Without a
+       primary the original reads the range of bullet -1; the port stops */
     out->index = NO_OBJECT;
-    if (primary == NO_WEAPON && range == 0) return false;
-    UnitSearch search = {side, x, y, range, out};
-    if (range == 0) {
-        int r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
-        search.range = r1 > r2 ? r1 : r2;
-    }
-    int legs = (2 * search.range / TILE_PIXELS + 1) * 2;
-    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, legs, visit_building, &search);
+    out->side = 0;
+    if (primary == NO_WEAPON) return false;
+    uint32_t r1 = weapon_range(world, primary), r2 = weapon_range(world, secondary);
+    UnitSearch search = {side, x, y, r2 > r1 ? r2 : r1, class_only, out};
+    return spiral_search(world, x / TILE_PIXELS, y / TILE_PIXELS, search.range, true, visit_building, &search);
 }
 
-#define SPECIAL_ID_WHITEN 58             /* 0x6cec52: EX_WHITEN1 */
-#define SPECIAL_ID_SARDAUKAR_DEATH 24    /* 0x6cec30: the SARDDEATH bullet */
-#define SPECIAL_ID_QUIET_BULLET 50       /* 0x6cec4a: a bullet that makes no enemies and no attacker record */
-
-/* ---- firing ---- */
-
-/* The common part of ShootTarget (0x47deb0) and the turret's shot
-   (0x47e370): the best bullet for the squared distance from the origin,
-   the spread ((distance >> 5) << 2 pixels each way), the fire sound at the
-   origin tile, the firer's own cell uncovered when it shoots at the local
-   side (argument 6 of ShootTarget is the target side, 0x47e1e3 / 0x47e644:
-   an enemy unit or turret firing out of the shroud shows where it stands;
-   that cell cleared, the 5 x 5 edges recomputed, 0x4349d0) and the bullet
-   leaving the origin. */
-static void launch(World *world, Side *side, int firer_index, int origin_x, int origin_y, int primary, int secondary,
-                   int target_x, int target_y, uint16_t target_index, int target_side, ObjectKind target_kind,
-                   int reveal_x, int reveal_y)
+bool combat_building_cell_near(const World *world, const Building *building, int px, int py, int *out_x, int *out_y)
 {
-    const Templates *templates = templates_of(world);
-    int64_t ddx = target_x - origin_x, ddy = target_y - origin_y;
-    int bullet = combat_best_bullet(world, primary, secondary, ddx * ddx + ddy * ddy, target_side, target_index, target_kind);
-    if (bullet == NO_WEAPON) return;
-    int distance = (int)sqrt((double)(ddx * ddx + ddy * ddy));
-    int spread = (distance >> 5) << 2;
-    if (spread > 0) {
-        target_x += (int)(rng_next(&world->rng) % (uint32_t)(2 * spread)) - spread;
-        target_y += (int)(rng_next(&world->rng) % (uint32_t)(2 * spread)) - spread;
-    }
-    world_sound_at(world, templates->bullets[bullet].fire_sound, origin_x / TILE_PIXELS, origin_y / TILE_PIXELS);
-    if (target_side == world->local_side && map_contains(&world->map, reveal_x, reveal_y)) {
-        MapCell *cell = map_cell(&world->map, reveal_x, reveal_y);
-        if (cell->shroud & 0xf) {
-            cell->shroud = 0;
-            radar_set_pixel(&world->radar, &world->map, reveal_x, reveal_y);
+    /* 0x4a13e0: the footprint from the building's top-left cell, the
+       point's cell by an unsigned shift, row by row, the first cell
+       within one cell (Chebyshev) of the point's cell */
+    const BuildingTemplate *template = building_template(world, building);
+    int left = pixels_of(building->x) / TILE_PIXELS;
+    int top = (pixels_of(building->y) - template->height_px) / TILE_PIXELS;
+    int16_t cell_x = (int16_t)((uint32_t)px >> 5), cell_y = (int16_t)((uint32_t)py >> 5);
+    uint32_t bit = 1;
+    for (int row = 0; row < 4; row++) {
+        for (int column = 0; column < 4; column++, bit <<= 1) {
+            if (!(template->solid_mask & bit)) continue;
+            if (abs(cell_x - column - (int16_t)left) > 1 || abs(cell_y - row - (int16_t)top) > 1) continue;
+            *out_x = (int16_t)left + column;
+            *out_y = (int16_t)top + row;
+            return true;
         }
-        shroud_recompute_edges(&world->map, reveal_x - 2, reveal_y - 2, reveal_x + 2, reveal_y + 2, &world->radar);
     }
-    uint16_t bullet_target = target_kind == OBJECT_UNIT ? target_index : NO_OBJECT;
-    int bullet_target_side = target_kind == OBJECT_UNIT ? target_side : NO_SIDE;
-    bullet_spawn(world, side->index, bullet, 0, (uint16_t)firer_index, origin_x, origin_y, target_x, target_y,
-                 bullet_target, bullet_target_side);
-}
-
-/* A muzzle explosion whose frame is the facing it fires along (the
-   original writes the facing into the record byte the frame lives in). */
-static void spawn_muzzle(World *world, Side *side, int type, int x, int y, int facing)
-{
-    if (type == 0xff) return;
-    uint16_t flash = explosion_spawn(world, side->index, type, x << 16, y << 16, 0, 0, 0, 0, 0);
-    if (flash != NO_OBJECT) side_object(side, flash)->as.explosion.frame = (uint8_t)(facing & 31);
-}
-
-/* Rounds a 16.16 value towards zero (the original's cdq / and / sar). */
-static int fixed_to_int(int32_t value)
-{
-    return (value + (value < 0 ? 0xffff : 0)) >> 16;
-}
-
-void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,
-                int target_side, ObjectKind target_kind)
-{
-    Unit *unit = &object->as.unit;
-    const UnitTemplate *template = unit_template(world, unit);
-    if (template->primary_weapon == NO_WEAPON) return;
-    int x = unit->x >> 16, y = unit->y >> 16;
-    int wanted = facing_towards(x, y, target_x, target_y);
-    int current = template->has_turret ? unit->turret_facing : unit->facing;
-    if (current != wanted) {
-        if (template->has_turret) {
-            unit_turn_turret(world, unit, wanted);
-            if (unit->flags & UNIT_TURRET_LOCKED) {
-                unit->body_turn_countdown = 0;
-                unit_turn_body(world, unit, wanted);
-            }
-        } else {
-            unit_turn_body(world, unit, wanted);
-        }
-        return;
-    }
-    if (unit_is_hidden(unit)) {
-        /* 0x47df9e: a hidden or still fading unit does not fire; it starts
-           to decloak (0x487800, only once no transition runs) and shoots
-           when the fade is nearly over */
-        unit_decloak(unit);
-        return;
-    }
-    /* the flash at the unit's centre along the body (or turret) facing, the
-       bullet from the muzzle point tpl+0x37 * 32 out along that facing */
-    int facing = (template->has_turret ? unit->turret_facing : unit->facing) & 31;
-    spawn_muzzle(world, side, template->muzzle_explosion, x, y, facing);
-    int radius = (template->muzzle_distance * 32) & (TRIG_RADIUS_COUNT - 1);
-    int muzzle_x = x + fixed_to_int(world->trig.sine[facing][radius]);
-    int muzzle_y = y - fixed_to_int(world->trig.cosine[facing][radius]);
-    launch(world, side, object->index, muzzle_x, muzzle_y, template->primary_weapon, template->secondary_weapon,
-           target_x, target_y, target_index, target_side, target_kind, unit->next_tile_x, unit->next_tile_y);
-    unit->flags |= UNIT_FIRED;
-    unit->reload_countdown = template->rate_of_fire;
-    unit->ticks_since_shot = 0;
-    if (template->infantry) unit_set_animation(world, unit, ANIMATION_FIRE);
-}
-
-void building_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,
-                    int target_side, ObjectKind target_kind)
-{
-    Building *building = &object->as.building;
-    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
-    if (template->primary_weapon == NO_WEAPON) return;
-    /* aim and fire from 16 pixels inside the top-left corner of the
-       building's area (0x47e377 .. 0x47e3bf) */
-    int x = (building->x >> 16) + 16;
-    int y = (building->y >> 16) - template->height_px + 16;
-    int wanted = facing_towards(x, y, target_x, target_y);
-    if (!template->is_turret) return;
-    /* low power silences the turrets whose template byte +0x4e is set (the
-       large gun turret), 0x47e40b */
-    if (side->power_ratio < 100 && template->needs_power) return;
-    if (building->turret_facing != wanted) {
-        if (building->turret_turn_countdown > 0) {
-            building->turret_turn_countdown--;
-            return;
-        }
-        int diff = abs(building->turret_facing - wanted);
-        int next = diff < 16 ? (building->turret_facing > wanted ? building->turret_facing - 1 : building->turret_facing + 1)
-                             : (building->turret_facing > wanted ? building->turret_facing + 1 : building->turret_facing - 1);
-        building->turret_facing = (uint8_t)((next + 32) & 31);
-        building->turret_turn_countdown = template->turret_turn_delay;
-        return;
-    }
-    if (template->muzzle_explosion != 0xff) {
-        /* the flash at the turret image: (x + ex + w / 2, y + ey - w / 2), w the
-           turret frame's width (0x47e5aa) */
-        int half_width = 0;
-        int turret = template->turret_element;
-        if (turret >= 0 && turret < MAX_GRAPHICS_ELEMENTS) {
-            int facing_frame = template->turret_facing_frame[building->turret_facing & 31];
-            int sprite = world->data->sprite_index.building_frame[turret][facing_frame < BUILDING_FRAMES ? facing_frame : 0];
-            if (sprite >= 0 && (size_t)sprite < world->data->sprites.count) half_width = world->data->sprites.images[sprite].width / 2;
-        }
-        spawn_muzzle(world, side, template->muzzle_explosion, (building->x >> 16) + template->exit_x + half_width,
-                     (building->y >> 16) + template->exit_y - half_width, building->turret_facing);
-    }
-    launch(world, side, object->index, x, y, template->primary_weapon, template->secondary_weapon, target_x, target_y,
-           target_index, target_side, target_kind, x / TILE_PIXELS, y / TILE_PIXELS);
-    building->reload_countdown = template->rate_of_fire;
+    return false;
 }
 
 void combat_nearest_building_cell(const World *world, const Building *building, int from_x, int from_y, int *out_x,
                                   int *out_y)
 {
-    const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
-    int left = (building->x / 65536 + 16) / TILE_PIXELS;
-    int top = (building->y / 65536 - template->height_px + 16) / TILE_PIXELS;
-    unsigned best = 0;
-    *out_x = left;
-    *out_y = top;
+    /* 0x47f670: the outputs are written only when a cell is found */
+    const BuildingTemplate *template = building_template(world, building);
+    int left = (pixels_of(building->x) + 16) / TILE_PIXELS;
+    int top = (pixels_of(building->y) - template->height_px + 16) / TILE_PIXELS;
+    uint32_t best = 0;
     for (int row = 0; row < 4; row++) {
         for (int column = 0; column < 4; column++) {
             if (!(template->solid_mask & (1u << (row * 4 + column)))) continue;
-            int dx = left + column - from_x, dy = top + row - from_y;
-            unsigned distance = (unsigned)(dx * dx) + (unsigned)(dy * dy);
+            uint32_t dx = (uint32_t)(left + column - from_x), dy = (uint32_t)(top + row - from_y);
+            uint32_t distance = dx * dx + dy * dy;
             /* 0x47f72c: while the best is 0 every later cell wins */
             if (distance >= best && best != 0) continue;
             best = distance;
@@ -534,51 +533,273 @@ void combat_nearest_building_cell(const World *world, const Building *building, 
     }
 }
 
-/* GuardFire's kept target (0x47e7a5..0x47e8ec): a unit is shot at while
-   it is in ground range (CanUnitAttackTile with air 0, whatever the
-   target is); a building only when it is a turret, aimed at its cell
-   nearest to the guard's tile (0x47f670). */
-static bool fire_at_kept_target(World *world, Side *side, GameObject *object)
+bool unit_can_attack_building(World *world, const GameObject *object, const Building *building, int *out_x, int *out_y)
 {
+    /* 0x47f830: the footprint cell nearest the cell under the unit's
+       pixel position (signed / 0x10000, then an unsigned shift), then the
+       ground range test on it */
+    const Unit *unit = &object->as.unit;
+    int cell_x = 0, cell_y = 0;
+    combat_nearest_building_cell(world, building, (int)((uint32_t)pixels_of(unit->x) >> 5),
+                                 (int)((uint32_t)pixels_of(unit->y) >> 5), &cell_x, &cell_y);
+    *out_x = cell_x;
+    *out_y = cell_y;
+    return unit_can_attack_tile(world, object, cell_x, cell_y, false);
+}
+
+bool building_can_attack_building(World *world, const GameObject *object, const Building *target, int *out_x,
+                                  int *out_y)
+{
+    /* 0x47f770 (transcribed with area 3): the target's footprint cell
+       nearest the attacker's own cell; the outputs are whole dwords */
+    int x, y;
+    building_aim_point(world, &object->as.building, &x, &y);
+    int cell_x = 0, cell_y = 0;
+    combat_nearest_building_cell(world, target, x / TILE_PIXELS, y / TILE_PIXELS, &cell_x, &cell_y);
+    *out_x = cell_x;
+    *out_y = cell_y;
+    return building_can_attack_tile(world, object, cell_x, cell_y, false);
+}
+
+#define SPECIAL_ID_WHITEN 58             /* 0x6cec52: EX_WHITEN1 */
+#define SPECIAL_ID_SARDAUKAR_DEATH 24    /* 0x6cec30: the SARDDEATH bullet */
+#define SPECIAL_ID_QUIET_BULLET 50       /* 0x6cec4a: a bullet that makes no enemies and no attacker record */
+
+/* ---- firing ---- */
+
+/* The distance part of both shots (0x47e0d1..0x47e157, 0x47e46a..0x47e4d8):
+   the squared distance from the low 16 bits of the origin is read as an
+   unsigned 32-bit value, its square root truncated; NewBestBullet gets
+   the square of its low 16 bits and the scatter is (dist / 32) * 4 on
+   16 bits. */
+static uint32_t shot_distance(int origin_x, int origin_y, int target_x, int target_y)
+{
+    int32_t dx = (origin_x & 0xffff) - target_x, dy = (origin_y & 0xffff) - target_y;
+    uint32_t squared = (uint32_t)dx * (uint32_t)dx + (uint32_t)dy * (uint32_t)dy;
+    return (uint32_t)sqrt((double)squared);
+}
+
+static uint16_t shot_spread(uint32_t distance)
+{
+    return (uint16_t)(((uint16_t)distance >> 5) << 2);
+}
+
+/* The scatter of both shots: one unsigned draw per axis, x first,
+   rand % (2 * spread) - spread. */
+static void scatter(World *world, uint16_t spread, int *target_x, int *target_y)
+{
+    if (spread == 0) return;
+    uint32_t width = (uint32_t)spread * 2;
+    *target_x = (int)((uint32_t)*target_x + (rng_next(&world->rng) % width - spread));
+    *target_y = (int)((uint32_t)*target_y + (rng_next(&world->rng) % width - spread));
+}
+
+/* The local side is shot at: the shooter's cell is uncovered (cell +0x8
+   cleared) and the shroud edges of the rectangle (x - 2, y - 2) ..
+   (x + 2, y + 2), right and bottom exclusive, are worked out again by
+   0x4349d0, which also copies the radar pixel of every cell it leaves
+   uncovered (0x47e1e3, 0x47e644). */
+static void reveal_shooter(World *world, int cell_x, int cell_y)
+{
+    if (!map_contains(&world->map, cell_x, cell_y)) return;
+    MapCell *cell = map_cell(&world->map, cell_x, cell_y);
+    if (cell->shroud & 0xf) radar_set_pixel(&world->radar, &world->map, cell_x, cell_y);
+    cell->shroud = 0;
+    shroud_recompute_edges(&world->map, cell_x - 2, cell_y - 2, cell_x + 1, cell_y + 1, &world->radar);
+}
+
+/* The bullet of a shot: homing on the target slot only for target kind 1
+   (0x47e252, 0x47e6be). */
+static void add_shot_bullet(World *world, int side_index, int bullet, uint16_t firer_index, int x, int y,
+                            int target_x, int target_y, uint16_t target_index, int target_side, ObjectKind target_kind)
+{
+    if (target_kind == OBJECT_UNIT) {
+        bullet_spawn(world, side_index, bullet, 0, firer_index, x, y, target_x, target_y, target_index, target_side);
+    } else {
+        bullet_spawn(world, side_index, bullet, 0, firer_index, x, y, target_x, target_y, NO_OBJECT, NO_SIDE);
+    }
+}
+
+/* A muzzle explosion whose frame byte (+0x1) receives the facing it
+   fires along. The allocator 0x43e820 keeps the low 16 bits of each
+   pixel coordinate. */
+static void spawn_muzzle(World *world, int side_index, int type, int x, int y, int facing)
+{
+    uint16_t flash = explosion_spawn(world, side_index, type, (int32_t)((uint32_t)(uint16_t)x << 16),
+                                     (int32_t)((uint32_t)(uint16_t)y << 16), 0, 0, 0, 0, 0);
+    if (flash != NO_OBJECT) side_object(&world->sides[side_index], flash)->as.explosion.frame = (uint8_t)facing;
+}
+
+void unit_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,
+                int target_side, ObjectKind target_kind)
+{
+    /* ShootTarget (0x47deb0). 'Unit %s told to shoot' (no primary) and
+       'enemyIndex > kMaxUnitsPerSide' only warn. */
     Unit *unit = &object->as.unit;
-    GameObject *target = object_of(world, unit->target_side, unit->target_index);
-    if (target == NULL) return false;
-    if (target->kind == OBJECT_UNIT) {
-        int tx = target->as.unit.x / 65536, ty = target->as.unit.y / 65536;
-        if (!unit_can_attack_tile(world, object, tx / TILE_PIXELS, ty / TILE_PIXELS, false)) return false;
-        unit_shoot(world, side, object, tx, ty, unit->target_index, unit->target_side, OBJECT_UNIT);
-        return true;
+    const UnitTemplate *template = unit_template(world, unit);
+    int x = pixels_of(unit->x), y = pixels_of(unit->y);
+    if ((x & 0xffff) == target_x && (y & 0xffff) == target_y) return;    /* 0x47df32 */
+    int wanted = facing_towards(x & 0xffff, y & 0xffff, target_x, target_y);
+    bool turret = template->has_turret != 0;
+    int current = turret ? unit->turret_facing : unit->facing;
+    if (current != wanted) {
+        /* 0x47e2dd: one step of the turret, and of the body too while the
+           turret is locked (flag 0x8000); without a turret the body */
+        if (turret) {
+            unit_turn_turret(world, unit, wanted);
+            if (!(unit->flags & UNIT_TURRET_LOCKED)) return;
+            unit->body_turn_countdown = 0;
+        }
+        unit_turn_body(world, unit, wanted);
+        return;
     }
-    if (target->kind != OBJECT_BUILDING
-        || templates_of(world)->buildings[target->as.building.template_index].kind != BUILDING_KIND_TURRET) {
-        return false;
+    if (unit_is_hidden(unit)) {
+        /* 0x47df9e: a hidden or still fading unit does not fire; it starts
+           to decloak (0x487800, only once no transition runs) */
+        unit_decloak(unit);
+        return;
     }
-    int cx, cy;
-    combat_nearest_building_cell(world, &target->as.building, unit->tile_x, unit->tile_y, &cx, &cy);
-    if (!unit_can_attack_tile(world, object, cx, cy, false)) return false;
-    unit_shoot(world, side, object, cx * TILE_PIXELS + 16, cy * TILE_PIXELS + 16, unit->target_index, unit->target_side,
-               OBJECT_BUILDING);
-    return true;
+    /* 0x47dfbb: without a turret image (+0x18 == -1) the flash and the
+       muzzle follow the body facing, else the turret facing; the flash
+       sits at the unit's centre */
+    int facing = template->turret_element == -1 ? unit->facing : unit->turret_facing;
+    if (template->muzzle_explosion != 0xff) spawn_muzzle(world, side->index, template->muzzle_explosion, x, y, facing);
+    /* 0x47e086: the bullet starts at entry facing * 512 + column * 32 of
+       the offset tables, column template +0x37 */
+    uint32_t entry = (uint32_t)facing * TRIG_RADIUS_COUNT + (uint32_t)template->muzzle_distance * 32;
+    x += trig_entry(world->trig.sine, entry) / 65536;
+    y += -(trig_entry(world->trig.cosine, entry) / 65536);
+    uint32_t distance = shot_distance(x, y, target_x, target_y);
+    int bullet = combat_best_bullet(world, template->primary_weapon, template->secondary_weapon,
+                                    (distance & 0xffff) * (distance & 0xffff), target_side, target_index, target_kind);
+    /* "NewBestBullet failed to find weapon" only warns; the original then
+       reads bullet -1 before its table. The port does not fire (awaiting
+       decision). */
+    if ((int8_t)bullet < 0) return;
+    unit->ticks_since_shot = 0;
+    int aim_x = target_x, aim_y = target_y;
+    scatter(world, shot_spread(distance), &aim_x, &aim_y);
+    world_sound_at(world, bullet_template(world, bullet)->fire_sound, (int)((uint32_t)x >> 5), (int)((uint32_t)y >> 5));
+    if (target_side == world->local_side) reveal_shooter(world, unit->next_tile_x, unit->next_tile_y);
+    add_shot_bullet(world, side->index, bullet, object->index, x, y, aim_x, aim_y, target_index, target_side, target_kind);
+    unit->flags |= UNIT_FIRED;
+    unit->reload_countdown = template->rate_of_fire;
+    if (template->infantry) unit_set_animation(world, unit, ANIMATION_FIRE);
+}
+
+/* TurnBuildingTurret (0x47c300): one step of +0x21 toward `wanted`, the
+   shorter way round (an unsigned byte compare picks the direction), then
+   the turn delay +0x36 from template +0x6; while the delay runs it only
+   counts down. */
+static void building_turn_turret(Building *building, const BuildingTemplate *template, int wanted)
+{
+    int current = building->turret_facing;
+    if (current == wanted) return;
+    if (building->turret_turn_countdown != 0) {
+        building->turret_turn_countdown--;
+        return;
+    }
+    int step;
+    if (abs(current - wanted) < 16) step = current > wanted ? current + 0x1f : current + 0x21;
+    else step = current > wanted ? current + 0x21 : current + 0x1f;
+    building->turret_facing = (uint8_t)(step % 32);
+    building->turret_turn_countdown = template->turret_turn_delay;
+}
+
+/* The width of the turret frame the building shows for its facing
+   (template +0x64 by facing into the frame table of image +0x18),
+   halved; 0 when the port has no such frame. */
+static int turret_half_width(const World *world, const Building *building, const BuildingTemplate *template)
+{
+    int turret = template->turret_element;
+    if (turret < 0 || turret >= MAX_GRAPHICS_ELEMENTS) return 0;
+    int frame = template->turret_facing_frame[building->turret_facing & 31];
+    int sprite = world->data->sprite_index.building_frame[turret][frame < BUILDING_FRAMES ? frame : 0];
+    if (sprite < 0 || (size_t)sprite >= world->data->sprites.count) return 0;
+    return (uint16_t)world->data->sprites.images[sprite].width >> 1;
+}
+
+void building_shoot(World *world, Side *side, GameObject *object, int target_x, int target_y, uint16_t target_index,
+                    int target_side, ObjectKind target_kind)
+{
+    /* BuildingShootTarget (0x47e330) */
+    Building *building = &object->as.building;
+    const BuildingTemplate *template = building_template(world, building);
+    int x, y;
+    building_aim_point(world, building, &x, &y);
+    int wanted = facing_towards(x & 0xffff, y & 0xffff, target_x, target_y);
+    if (!template->is_turret) return;                                     /* template +0xf */
+    if ((uint32_t)side->power_ratio < 100 && template->needs_power) return;   /* 0x47e40b */
+    if (building->turret_facing != wanted) {
+        building_turn_turret(building, template, wanted);
+        return;
+    }
+    uint32_t distance = shot_distance(x, y, target_x, target_y);
+    /* NewBestBullet gets the building's own target (+0x3c, +0x2c) as
+       kind 2 whatever it is (0x47e4b6): a unit target counts by the
+       building template its low x byte names, and anti-air does not
+       count (kept as original, docs/KNOWN-DIFFERENCES.md) */
+    int bullet = combat_best_bullet(world, template->primary_weapon, template->secondary_weapon,
+                                    (distance & 0xffff) * (distance & 0xffff), building->target_side,
+                                    building->target_index, OBJECT_BUILDING);
+    if ((int8_t)bullet < 0) return;    /* "NewBestBullet failed to find weapon", see unit_shoot */
+    int aim_x = target_x, aim_y = target_y;
+    scatter(world, shot_spread(distance), &aim_x, &aim_y);
+    if (template->muzzle_explosion != 0xff) {
+        /* 0x47e539: the flash at (x0 + ex + w / 2, y0 + ey - w / 2) from the
+           building's own position, w the turret frame's width */
+        int half = turret_half_width(world, building, template);
+        int x0 = pixels_of(building->x), y0 = pixels_of(building->y);
+        spawn_muzzle(world, side->index, template->muzzle_explosion, template->exit_x + x0 + half,
+                     template->exit_y + y0 - half, building->turret_facing);
+    }
+    int cell_x = (uint16_t)x >> 5, cell_y = (uint16_t)y >> 5;
+    world_sound_at(world, bullet_template(world, bullet)->fire_sound, cell_x, cell_y);
+    if (target_side == world->local_side) reveal_shooter(world, cell_x & 0xff, cell_y & 0xff);
+    add_shot_bullet(world, side->index, bullet, object->index, x, y, aim_x, aim_y, target_index, target_side, target_kind);
+    building->reload_countdown = template->rate_of_fire;
 }
 
 bool unit_guard_fire(World *world, Side *side, GameObject *object)
 {
+    /* UnitAutoTarget (0x47e760) */
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = unit_template(world, unit);
-    if (unit->reload_countdown > 0) return true;
+    if (unit->reload_countdown != 0) return true;
     if (template->primary_weapon == NO_WEAPON && template->secondary_weapon == NO_WEAPON) return false;
-    if (unit->target_index != NO_OBJECT && unit->target_side != side->index && fire_at_kept_target(world, side, object)) {
-        return true;
+    if (unit->target_index != NO_OBJECT && unit->target_side != side->index) {
+        /* 0x47e7a5: the kept target; a unit is shot while in ground range,
+           a building only when it is of class 0x10, at its footprint cell
+           nearest the unit's blockFrom cell */
+        GameObject *target = object_of(world, unit->target_side, unit->target_index);
+        if (target != NULL && target->kind == OBJECT_UNIT) {
+            int fx = pixels_of(target->as.unit.x), fy = pixels_of(target->as.unit.y);
+            if (unit_can_attack_tile(world, object, fx / TILE_PIXELS, fy / TILE_PIXELS, false)) {
+                unit_shoot(world, side, object, fx, fy, unit->target_index, unit->target_side, OBJECT_UNIT);
+                return true;
+            }
+        } else if (target != NULL && target->kind == OBJECT_BUILDING
+                   && building_template(world, &target->as.building)->kind == BUILDING_KIND_TURRET) {
+            int cell_x = 0, cell_y = 0;
+            combat_nearest_building_cell(world, &target->as.building, unit->tile_x, unit->tile_y, &cell_x, &cell_y);
+            if (unit_can_attack_tile(world, object, cell_x, cell_y, false)) {
+                unit_shoot(world, side, object, cell_x * TILE_PIXELS + 16, cell_y * TILE_PIXELS + 16, unit->target_index,
+                           unit->target_side, OBJECT_BUILDING);
+                return true;
+            }
+        }
     }
-    /* the searches start from the centre of the unit's tile (0x47e92e) */
+    /* 0x47e8fd: search from the centre of the blockFrom cell */
     int x = unit->tile_x * TILE_PIXELS + 16, y = unit->tile_y * TILE_PIXELS + 16;
     TargetSearch found;
-    if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true, &found)) {
+    if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true,
+                               &found)) {
         unit->target_side = found.side;
         unit->target_index = found.index;
         GameObject *target = object_of(world, found.side, found.index);
         if (target == NULL || target->kind != OBJECT_UNIT) return true;
-        /* a worm is not shot at while a unit shares its tile (0x47e9a8) */
+        /* a class-5 target (the sandworm) is not shot while UnitOnTile
+           finds a unit at its point (0x47e9a8) */
         int occupant;
         if (unit_template(world, &target->as.unit)->special_kind == KIND_SANDWORM
             && combat_unit_on_tile(world, found.x, found.y, false, &occupant) != NULL) {
@@ -587,13 +808,232 @@ bool unit_guard_fire(World *world, Side *side, GameObject *object)
         unit_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_UNIT);
         return true;
     }
-    if (combat_find_enemy_building(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, &found)) {
-        unit->target_side = found.side;
-        unit->target_index = found.index;
-        unit_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_BUILDING);
+    /* 0x47e9f1: units look only for class-0x10 buildings */
+    if (!combat_find_enemy_building(world, side->index, x, y, template->primary_weapon, template->secondary_weapon,
+                                    true, &found)) {
+        return false;
+    }
+    unit->target_side = found.side;
+    unit->target_index = found.index;
+    unit_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_BUILDING);
+    return true;
+}
+
+bool combat_building_auto_target(World *world, Side *side, GameObject *object)
+{
+    /* BuildingAutoTarget (0x47ea70). A side the computer does not play
+       (opponent record byte +0x1 clear) looks only for class-0x10
+       buildings. */
+    Building *building = &object->as.building;
+    const BuildingTemplate *template = building_template(world, building);
+    bool class_only = !world->opponents[side->index].active;
+    if (building->reload_countdown != 0) return false;
+    if (template->primary_weapon == NO_WEAPON && template->secondary_weapon == NO_WEAPON) return false;
+    int x, y;
+    building_aim_point(world, building, &x, &y);
+    if (building->target_index != NO_OBJECT && building->target_side != side->index) {
+        GameObject *target = object_of(world, building->target_side, building->target_index);
+        if (target != NULL && target->kind == OBJECT_UNIT) {
+            int fx = pixels_of(target->as.unit.x), fy = pixels_of(target->as.unit.y);
+            if (building_can_attack_tile(world, object, fx / TILE_PIXELS, fy / TILE_PIXELS, false)) {
+                building_shoot(world, side, object, fx, fy, building->target_index, building->target_side, OBJECT_UNIT);
+                return true;
+            }
+        } else if (target != NULL && target->kind == OBJECT_BUILDING
+                   && building_template(world, &target->as.building)->kind == BUILDING_KIND_TURRET) {
+            int cell_x = 0, cell_y = 0;
+            combat_nearest_building_cell(world, &target->as.building, x / TILE_PIXELS, y / TILE_PIXELS, &cell_x, &cell_y);
+            if (building_can_attack_tile(world, object, cell_x, cell_y, false)) {
+                building_shoot(world, side, object, cell_x * TILE_PIXELS + 16, cell_y * TILE_PIXELS + 16,
+                               building->target_index, building->target_side, OBJECT_BUILDING);
+                return true;
+            }
+        }
+    }
+    /* 0x47eca9: the shot comes before the new target is stored, so the
+       shot's weapon choice still sees the old target (0x47edb2) */
+    TargetSearch found;
+    if (combat_find_enemy_unit(world, side->index, x, y, 0, template->primary_weapon, template->secondary_weapon, true,
+                               &found)) {
+        GameObject *target = object_of(world, found.side, found.index);
+        if (target != NULL && target->kind == OBJECT_UNIT) {
+            int occupant;
+            if (unit_template(world, &target->as.unit)->special_kind == KIND_SANDWORM
+                && combat_unit_on_tile(world, found.x, found.y, false, &occupant) != NULL) {
+                return true;    /* the target is not stored either */
+            }
+            building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_UNIT);
+        }
+        building->target_side = found.side;
+        building->target_index = found.index;
         return true;
     }
-    return false;
+    if (!combat_find_enemy_building(world, side->index, x, y, template->primary_weapon, template->secondary_weapon,
+                                    class_only, &found)) {
+        return false;
+    }
+    building_shoot(world, side, object, found.x, found.y, found.index, found.side, OBJECT_BUILDING);
+    building->target_side = found.side;
+    building->target_index = found.index;
+    return true;
+}
+
+/* ---- attack decisions ---- */
+
+/* The common "target gone" ending of AttackUnit and AttackBuilding
+   (0x47ef88, 0x47f29c): a unit still stepping finishes its step. */
+static bool attack_target_gone(World *world, Side *side, GameObject *object)
+{
+    if (object->as.unit.steps_left == 0) return false;
+    move_unit(world, side, object);
+    return true;
+}
+
+bool combat_unit_attack_unit(World *world, Side *side, GameObject *object)
+{
+    /* AttackUnit (0x47ede0). Its 'is waiting with To and From blocks
+       different' and slot range messages only warn. */
+    Unit *unit = &object->as.unit;
+    if (unit->target_index == NO_OBJECT) return attack_target_gone(world, side, object);
+    GameObject *record = object_of(world, unit->target_side, unit->target_index);
+    if (record == NULL || record->kind != OBJECT_UNIT) return attack_target_gone(world, side, object);
+    const Unit *target = &record->as.unit;
+    /* 0x47eeaf: a dying target, or one whose next cell lies off the map, is gone */
+    if (target->state == UNIT_STATE_DYING || target->next_tile_x >= world->map.width
+        || target->next_tile_y >= world->map.height) {
+        return attack_target_gone(world, side, object);
+    }
+    /* the ground range to the target's blockFrom cell, aircraft or not */
+    if (unit_can_attack_tile(world, object, target->tile_x, target->tile_y, false) && unit->steps_left == 0) {
+        if (unit->reload_countdown != 0) return true;
+        unit->destination_x = unit->tile_x;
+        unit->destination_y = unit->tile_y;
+        unit_shoot(world, side, object, pixels_of(target->x), pixels_of(target->y), unit->target_index,
+                   unit->target_side, OBJECT_UNIT);
+        return true;
+    }
+    /* 0x47ef64: head for the target's next cell */
+    unit->destination_x = target->next_tile_x;
+    unit->destination_y = target->next_tile_y;
+    move_unit(world, side, object);
+    return true;
+}
+
+/* 0x47f177..0x47f250: an engineer (class 3) or saboteur (class 4) next to
+   the building goes in, unless the building is being entered, sold or
+   removed (0x100000c), or is not one this class may enter (engineers
+   need 0x400, saboteurs 0x200); then it only idles (state 2). Going in
+   releases its cells (0x435dd0), heads for the cell, takes state 0x17,
+   is used up, marks the building and drops its cloak (0x487800). */
+static void enter_building(World *world, Side *side, GameObject *object, Building *building, int kind, int cell_x,
+                           int cell_y)
+{
+    Unit *unit = &object->as.unit;
+    uint32_t flags = building->flags;
+    if ((flags & (BUILDING_SELL_ANIMATION | BUILDING_REMOVE_NOW | BUILDING_BEING_ENTERED))
+        || (kind == KIND_ENGINEER && !(flags & BUILDING_CAPTURABLE)) || (kind == KIND_SABOTEUR && !(flags & BUILDING_REAL))) {
+        unit_set_state(world, object, UNIT_STATE_IDLE);
+        return;
+    }
+    unit_release_cells(world, object, side->index);
+    unit->destination_x = (uint8_t)cell_x;
+    unit->destination_y = (uint8_t)cell_y;
+    unit_set_state(world, object, UNIT_STATE_ENTER_BUILDING);
+    unit->flags |= UNIT_CONSUMED;
+    building->flags |= BUILDING_BEING_ENTERED;
+    unit_decloak(unit);
+}
+
+bool combat_unit_attack_building(World *world, Side *side, GameObject *object)
+{
+    /* AttackBuilding (0x47eff0) */
+    Unit *unit = &object->as.unit;
+    if (unit->target_index == NO_OBJECT) return attack_target_gone(world, side, object);
+    GameObject *record = object_of(world, unit->target_side, unit->target_index);
+    if (record == NULL || record->kind != OBJECT_BUILDING || record->as.building.state == BUILDING_STATE_DYING) {
+        return attack_target_gone(world, side, object);
+    }
+    Building *building = &record->as.building;
+    int px = pixels_of(unit->x), py = pixels_of(unit->y);
+    int kind = unit_template(world, unit)->special_kind;
+    int cell_x = 0, cell_y = 0;
+    if (kind != KIND_ENGINEER && kind != KIND_SABOTEUR) {
+        if (unit_can_attack_building(world, object, building, &cell_x, &cell_y) && unit->steps_left == 0) {
+            if (unit->reload_countdown != 0) return true;
+            /* 0x47f125: the destination becomes the unit's blockTo cell */
+            unit->destination_y = unit->next_tile_y;
+            unit->destination_x = unit->next_tile_x;
+            unit_shoot(world, side, object, cell_x * TILE_PIXELS + 16, cell_y * TILE_PIXELS + 16, unit->target_index,
+                       unit->target_side, OBJECT_BUILDING);
+            return true;
+        }
+    } else if (combat_building_cell_near(world, building, px, py, &cell_x, &cell_y) && unit->steps_left == 0) {
+        enter_building(world, side, object, building, kind, cell_x, cell_y);
+        return true;
+    }
+    /* 0x47f256: walk toward the footprint cell nearest the unit's pixel cell */
+    combat_nearest_building_cell(world, building, (int)((uint32_t)px >> 5), (int)((uint32_t)py >> 5), &cell_x, &cell_y);
+    unit->destination_x = (uint8_t)cell_x;
+    unit->destination_y = (uint8_t)cell_y;
+    move_unit(world, side, object);
+    return true;
+}
+
+bool combat_building_attack_unit(World *world, Side *side, GameObject *object)
+{
+    /* BuildingAttackUnit (0x47f8b0): an aircraft target needs a weapon
+       with byte +0x14 */
+    Building *building = &object->as.building;
+    if (building->target_index == NO_OBJECT) return false;
+    GameObject *record = object_of(world, building->target_side, building->target_index);
+    if (record == NULL || record->kind != OBJECT_UNIT || record->as.unit.state == UNIT_STATE_DYING) return false;
+    const Unit *target = &record->as.unit;
+    if (!building_can_attack_tile(world, object, target->tile_x, target->tile_y, (target->flags & UNIT_AIR) != 0)) {
+        return false;
+    }
+    if (building->reload_countdown != 0) return true;
+    building_shoot(world, side, object, pixels_of(target->x), pixels_of(target->y), building->target_index,
+                   building->target_side, OBJECT_UNIT);
+    return true;
+}
+
+bool combat_building_attack_building(World *world, Side *side, GameObject *object)
+{
+    /* BuildingAttackBuildingTarget (0x47f980). Out of range only warns
+       ('Building out of range - should never happen') and holds fire. */
+    Building *building = &object->as.building;
+    if (building->target_index == NO_OBJECT) return false;
+    GameObject *record = object_of(world, building->target_side, building->target_index);
+    if (record == NULL || record->kind != OBJECT_BUILDING || record->as.building.state == BUILDING_STATE_DYING) return false;
+    int cell_x, cell_y;
+    if (!building_can_attack_building(world, object, &record->as.building, &cell_x, &cell_y)) return true;
+    if (building->reload_countdown != 0) return true;
+    building_shoot(world, side, object, cell_x * TILE_PIXELS + 16, cell_y * TILE_PIXELS + 16, building->target_index,
+                   building->target_side, OBJECT_BUILDING);
+    return true;
+}
+
+void combat_remove_side_objects(World *world, int side_index)
+{
+    /* RemoveSideObjects (0x4575d0, order kind 0x31): every building not
+       dying is destroyed with flag 1, every unit not dying and not of
+       class 5 is killed; each next link is read before the call */
+    Side *side = &world->sides[side_index];
+    uint16_t next;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = next) {
+        GameObject *object = side_object(side, i);
+        next = object->next;
+        if (object->as.building.state != BUILDING_STATE_DYING) building_destroy(world, side_index, i, true);
+    }
+    for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = next) {
+        GameObject *object = side_object(side, i);
+        next = object->next;
+        if (object->as.unit.state != UNIT_STATE_DYING
+            && unit_template(world, &object->as.unit)->special_kind != KIND_SANDWORM) {
+            unit_kill(world, side_index, i);
+        }
+    }
+    side->active = false;
 }
 
 /* ---- deaths ---- */
@@ -616,18 +1056,19 @@ void combat_neutral_becomes_hostile(World *world, int victim_side, int attacker_
 /* The two explosions of KillUnit (0x4851a4..0x4852bf): EX_WHITEN1 on the
    ground, the death explosion's sound at the unit's tile, then the death
    explosion at the unit's height. Both drift with the unit's speed along
-   its facing; only aircraft explosions keep moving (flag 0x1000). */
-static void death_explosions(World *world, int side_index, const Unit *unit, int death)
+   its facing (entry facing * 512 + (speed << 5) >> 16 of the tables);
+   only aircraft explosions keep moving (flag 0x1000). The positions are
+   whole pixels: the allocator 0x43e820 shifts them left by 16. */
+static void death_explosions(World *world, int side_index, const Unit *unit, int death, uint32_t moving)
 {
-    uint32_t moving = (unit->flags & UNIT_AIR) ? EXPLOSION_MOVES : 0;
-    int radius = (unit->step >> 11) & (TRIG_RADIUS_COUNT - 1);
-    int32_t velocity_x = world->trig.sine[unit->facing & 31][radius];
-    int32_t velocity_y = -world->trig.cosine[unit->facing & 31][radius];
+    uint32_t entry = (((uint32_t)unit->step << 5) >> 16) + ((uint32_t)unit->facing << 9);
+    int32_t velocity_x = trig_entry(world->trig.sine, entry);
+    int32_t velocity_y = -trig_entry(world->trig.cosine, entry);
+    int x = pixels_of(unit->x), y = pixels_of(unit->y);
     int whiten = templates_of(world)->special_ids[SPECIAL_ID_WHITEN];
-    explosion_spawn(world, side_index, whiten, unit->x, unit->y, 0, moving, 0, velocity_x, velocity_y);
-    world_sound_at(world, templates_of(world)->explosions[death].sound, (unit->x >> 16) / TILE_PIXELS,
-                   (unit->y >> 16) / TILE_PIXELS);
-    explosion_spawn(world, side_index, death, unit->x, unit->y, unit->altitude, moving, 0, velocity_x, velocity_y);
+    explosion_spawn(world, side_index, whiten, x << 16, y << 16, 0, moving, 0, velocity_x, velocity_y);
+    world_sound_at(world, templates_of(world)->explosions[death].sound, x / TILE_PIXELS, y / TILE_PIXELS);
+    explosion_spawn(world, side_index, death, x << 16, y << 16, unit->altitude, moving, 0, velocity_x, velocity_y);
 }
 
 void unit_kill(World *world, int side_index, uint16_t index)
@@ -637,8 +1078,11 @@ void unit_kill(World *world, int side_index, uint16_t index)
     if (object->kind != OBJECT_UNIT) return;    /* 0x4a12a0 found no unit */
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = unit_template(world, unit);
-    /* 0x485066: a carried unit is consumed with its carrier */
-    if (!(unit->flags & UNIT_AIR) && (unit->flags & UNIT_CARRIED)) unit->flags |= UNIT_CONSUMED;
+    /* 0x485066: an aircraft's explosions move on; a carried unit is
+       consumed with its carrier */
+    uint32_t moving = 0;
+    if (unit->flags & UNIT_AIR) moving = EXPLOSION_MOVES;
+    else if (unit->flags & UNIT_CARRIED) unit->flags |= UNIT_CONSUMED;
     if ((unit->flags & (UNIT_CARRIED | UNIT_AIR)) == (UNIT_CARRIED | UNIT_AIR) && template->special_kind == KIND_CARRYALL
         && unit->target_index != NO_OBJECT) {
         unit_kill(world, side_index, unit->target_index);    /* the cargo dies too */
@@ -657,13 +1101,13 @@ void unit_kill(World *world, int side_index, uint16_t index)
         }
     }
     int death = (int8_t)template->death_explosion;
-    if (death >= 0 && unit->state != UNIT_STATE_DYING) death_explosions(world, side_index, unit, death);
+    if (death >= 0 && unit->state != UNIT_STATE_DYING) death_explosions(world, side_index, unit, death, moving);
     if (template->infantry && unit->state != UNIT_STATE_ENTER_BUILDING) {
         /* one of the nine death cries */
         char cry[16];
         snprintf(cry, sizeof cry, "S_MANDYING%d", (int)(rng_next(&world->rng) % 9) + 1);
         int sound = uib_find_key(&world->data->samples, cry);
-        if (sound >= 0) world_sound_at(world, sound, (unit->x >> 16) / TILE_PIXELS, (unit->y >> 16) / TILE_PIXELS);
+        if (sound >= 0) world_sound_at(world, sound, pixels_of(unit->x) / TILE_PIXELS, pixels_of(unit->y) / TILE_PIXELS);
     }
     unit->hit_points = 0;
     unit_set_state(world, object, UNIT_STATE_DYING);
@@ -755,9 +1199,14 @@ static void damage_building(World *world, int victim_side, GameObject *object, u
             if (neutral) combat_neutral_becomes_hostile(world, victim_side, firer_side);
             building->attacker_side = (uint8_t)firer_side;
             building->attacker_index = firer_index;
-            /* own kills count too; the original indexes side 255 out of
-               its table for a missing firer, the port skips that write */
-            if (valid_side(firer_side)) world->sides[firer_side].enemy_buildings_destroyed++;
+            /* own kills count too; for a missing firer the original asks
+               GetSide for side 255, which ends the program; the port
+               skips the counters */
+            if (valid_side(firer_side)) {
+                Side *firer = &world->sides[firer_side];
+                firer->buildings_killed_per_victim[victim_side + building->template_index * SIDE_COUNT]++;
+                firer->enemy_buildings_destroyed++;
+            }
         }
         side->buildings_lost++;
         building_destroy(world, victim_side, object->index, false);
@@ -771,7 +1220,8 @@ static void damage_building(World *world, int victim_side, GameObject *object, u
     }
     int32_t left = building->hit_points - (int32_t)damage;
     building->hit_points = left > 0 ? left : 0;
-    if ((uint32_t)building->hit_points < (uint32_t)template->hit_points / 2 && (template->initial_flags & BUILDING_REAL)) {
+    /* 0x4859b3: a signed compare with the template's hit points shifted right */
+    if (building->hit_points < (int32_t)((uint32_t)template->hit_points >> 1) && (template->initial_flags & BUILDING_REAL)) {
         building->smoke_timer = (uint8_t)((rng_next(&world->rng) & 0x7f) + 0x40);
         building->smoke_emitters |= (uint32_t)rng_next(&world->rng);
     }
@@ -791,7 +1241,13 @@ static void damage_kills_unit(World *world, int victim_side, GameObject *object,
         }
         unit->attacker_side = (uint8_t)firer_side;
         unit->attacker_index = firer_index;
-        if (valid_side(firer_side)) world->sides[firer_side].enemy_units_destroyed++;    /* own kills count too */
+        /* own kills count too; the original ends the program (GetSide's
+           range error) for a missing firer, the port skips the counters */
+        if (valid_side(firer_side)) {
+            Side *firer = &world->sides[firer_side];
+            firer->units_killed_per_victim[victim_side + unit->template_index * SIDE_COUNT]++;
+            firer->enemy_units_destroyed++;
+        }
     }
     if (template->infantry) {
         unit_set_animation(world, unit, ANIMATION_DEATH_FIRST + world->data->armour.infantry_death[warhead]);
@@ -930,7 +1386,8 @@ static void burst_buildings(World *world, int side_index, const Burst *burst)
         if (building->state == BUILDING_STATE_DYING
             || (building->flags & (BUILDING_BUILD_UP_ANIMATION | BUILDING_SELL_ANIMATION))) continue;
         int cell_x, cell_y;
-        closest_building_tile(world, building, burst->x / TILE_PIXELS, burst->y / TILE_PIXELS, &cell_x, &cell_y);
+        closest_building_tile(world, building, (int)((uint32_t)burst->x >> 5), (int)((uint32_t)burst->y >> 5), &cell_x,
+                              &cell_y);
         const BuildingTemplate *template = &templates_of(world)->buildings[building->template_index];
         uint32_t base = base_damage(world, burst->bullet, burst->warhead, template->armour_class);
         int32_t damage = splash_damage(burst->x - cell_x * TILE_PIXELS - 16, burst->y - cell_y * TILE_PIXELS - 16,
@@ -969,19 +1426,21 @@ void combat_damage_tiles_deviating(World *world, int x, int y, int32_t height, i
     bool air_burst = (uint32_t)height > (6u << 16);    /* 0x48553a */
     /* a ground burst on a mature spice bloom sets it off and hurts
        nothing (0x485550..0x4855e3) */
-    if (!air_burst && specials_hit_bloom(world, x / TILE_PIXELS, y / TILE_PIXELS)) return;
+    int cell_x = (int)((uint32_t)x >> 5), cell_y = (int)((uint32_t)y >> 5);
+    if (!air_burst && specials_hit_bloom(world, cell_x, cell_y)) return;
     const Templates *templates = templates_of(world);
     if (bullet_type < 0 || bullet_type >= MAX_BULLET_TEMPLATES) return;    /* "Invalid bulletType" */
     Burst burst = {x, y, 0, 0, &templates->bullets[bullet_type], false, deviates, firer_side, firer_index};
     burst.warhead = burst.bullet->warhead < 30 ? burst.bullet->warhead : 0;
     burst.radius = world->data->armour.radius[burst.warhead];
     burst.quiet = bullet_type == templates->special_ids[SPECIAL_ID_QUIET_BULLET];
+    /* every one of the eight sides, in use or not (gSideCount_7942d0 is 8
+       once a game runs): a removed side's sandworm can still be hit */
     for (int s = 0; s < SIDE_COUNT; s++) {
-        if (!world->sides[s].active) continue;
         if (!air_burst) burst_buildings(world, s, &burst);
         burst_units(world, s, &burst, air_burst);
     }
-    wear_ground(world, x / TILE_PIXELS, y / TILE_PIXELS, burst.bullet, air_burst);
+    wear_ground(world, cell_x, cell_y, burst.bullet, air_burst);
 }
 
 /* ---- cloaking ---- */

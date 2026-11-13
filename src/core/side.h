@@ -102,6 +102,10 @@ typedef struct Side {
     int32_t units_lost_per_template[MAX_UNIT_TEMPLATES];    /* +0x24a10 */
     int32_t enemy_units_destroyed;     /* +0x24c90 */
     int32_t enemy_buildings_destroyed; /* +0x24c94 */
+    /* Kills by victim side and template, index victim + template * 8,
+       counted by DamageTiles (0x485bd8, 0x4858eb); no reader is known. */
+    int32_t units_killed_per_victim[MAX_UNIT_TEMPLATES * SIDE_COUNT];         /* +0x24c98 */
+    int32_t buildings_killed_per_victim[MAX_BUILDING_TEMPLATES * SIDE_COUNT]; /* +0x25418 */
 
     uint16_t last_unit_added;     /* +0x260b0 */
     uint16_t primary[PRIMARY_KIND_COUNT]; /* +0x26098.. primary building per kind, NO_OBJECT */
