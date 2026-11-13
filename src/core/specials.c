@@ -85,10 +85,15 @@ static void bloom_reset(World *world, SpecialEntry *entry)
     }
 }
 
+/* EruptSpiceMound (0x436ba0): 2 r^2 SpiceExpl bullets; each draws a
+   direction, a delay and a distance, and a target inside the map (row and
+   column 0 excluded) on sand or spice gets a bullet owned by the next side
+   in use, the counter starting at side 0 (the argument byte cleared,
+   0x436bd3), so the first bullet belongs to the first live side after 0. */
 void specials_spread_spice(World *world, int x, int y, int radius)
 {
     int bursts = 2 * radius * radius;
-    int side = world->local_side;
+    int side = 0;
     for (int i = 0; i < bursts; i++) {
         int facing = rng_next(&world->rng) & 0x1f;
         int delay = rng_next(&world->rng) & 0xf;

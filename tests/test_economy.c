@@ -410,6 +410,21 @@ static void test_delivery_carryall_refused(void)
     release(world, data);
 }
 
+/* ---- EruptSpiceMound 0x436ba0 ---- */
+
+/* The bullet owner counter starts at side 0, not at the local side. */
+static void test_spice_mound_owner_starts_at_zero(void)
+{
+    GameData *data = make_data();
+    data->templates.special_ids[SPECIAL_ID_SPICE_BULLET] = 1;
+    World *world = make_world(data, 24, 5000);
+    int expected = world_next_active_side(world, 0);
+    EXPECT(expected != world_next_active_side(world, world->local_side) || world->local_side == 0);
+    specials_spread_spice(world, 10, 10, 1);    /* distance rand % 1 = 0: the bloom cell itself */
+    EXPECT(side_first(&world->sides[expected], OBJECT_BULLET) != NO_OBJECT);
+    release(world, data);
+}
+
 int main(void)
 {
     test_smoke_uses_full_height();
@@ -425,5 +440,6 @@ int main(void)
     test_starport_list_by_group();
     test_starport_pick_counts_offers();
     test_delivery_carryall_refused();
+    test_spice_mound_owner_starts_at_zero();
     return 0;
 }
