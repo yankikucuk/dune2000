@@ -147,35 +147,33 @@ uint32_t world_last_message_tick(const World *world)
     return last_message_tick;
 }
 
-void world_place_buildings(World *world)
+/* The campaign part of SetupMission (0x452ac9..0x452c3b): the map's
+   objects in map order (rows top to bottom, cells left to right),
+   buildings and units mixed, so the slots of the side pools are taken in
+   that order. A building code (bit 31) goes to the building allocator
+   0x43dde0 with the side's house version of its group (0x455370); a unit
+   code to ModelAddUnit 0x43d2e0 with the side's version of its group
+   (0x455490), placed on its cell and heading for it. The codes
+   0x800000c8..ca (map values 60..62, concrete slabs of side 7 through
+   0x43dc40) never reach this list with the shipped TILEDATA.BIN, which
+   has -1 for those values; the port does not lay them
+   (docs/KNOWN-DIFFERENCES.md). */
+void world_place_map_objects(World *world)
 {
     for (int i = 0; i < world->preplaced_count; i++) {
         const PreplacedObject *object = &world->preplaced[i];
-        if (!tile_data_is_building(object->tile_data)) continue;
         int side = (int)(object->tile_data >> 16) & 7;
-        int type = (int)(object->tile_data & 0xff);
-        if (object->tile_data >= 0x800000c8u && object->tile_data <= 0x800000cau) {
-            continue;    /* start-code markers: special buildings of the campaign milestone */
+        int group = (int)(object->tile_data & 0xff);
+        if (tile_data_is_building(object->tile_data)) {
+            if (object->tile_data >= 0x800000c8u && object->tile_data <= 0x800000cau) continue;
+            int template_index = building_house_version(world, &world->sides[side], group);
+            if (template_index < 0) continue;
+            building_spawn(world, side, template_index, object->x, object->y, true, false, true);
+        } else if (tile_data_is_unit(object->tile_data)) {
+            int template_index = unit_house_version(world, &world->sides[side], group);
+            if (template_index < 0) continue;
+            unit_spawn(world, side, template_index, object->x, object->y, object->x, object->y, 0, 0);
         }
-        int template_index = building_house_version(world, &world->sides[side], type);
-        if (template_index < 0) continue;
-        building_spawn(world, side, template_index, object->x, object->y, true, false, true);
-    }
-}
-
-void world_place_units(World *world)
-{
-    for (int i = 0; i < world->preplaced_count; i++) {
-        const PreplacedObject *object = &world->preplaced[i];
-        if (!tile_data_is_unit(object->tile_data)) {
-            continue;
-        }
-        /* 0x452be6: the low byte is a unit type id; the side's own version
-           of it is placed (MyVersionOfUnit 0x455490) */
-        int side = (int)(object->tile_data >> 16) & 7;
-        int template_index = unit_house_version(world, &world->sides[side], (int)(object->tile_data & 0xff));
-        if (template_index < 0) continue;
-        unit_spawn(world, side, template_index, object->x, object->y, object->x, object->y, 0, 0);
     }
 }
 
@@ -219,16 +217,16 @@ void world_resolve_specials(World *world)
             } else if (value >= SPECIAL_BLOOM_FIRST && value <= SPECIAL_BLOOM_LAST) {
                 resolve_bloom(world, x, y, bloom_bursts[value - SPECIAL_BLOOM_FIRST]);
             } else if (world->preplaced_count < MAX_PREPLACED) {
-                uint32_t entry;
-                if (value >= SPECIAL_MARKER_FIRST && value <= SPECIAL_MARKER_LAST) {
-                    entry = 0x800000c8u + (value - SPECIAL_MARKER_FIRST);
-                } else if (value < TILE_DATA_ENTRIES) {
-                    entry = world->data->tile_data.entry[value];
-                } else {
-                    continue;
-                }
+                /* 0x4529ae: the TILEDATA.BIN code of the value; -1 places
+                   nothing, and values 60..62 store the slab codes only when
+                   their entry is not -1 */
+                if (value >= TILE_DATA_ENTRIES) continue;
+                uint32_t entry = world->data->tile_data.entry[value];
                 if (entry == 0xffffffffu) {
                     continue;
+                }
+                if (value >= SPECIAL_MARKER_FIRST && value <= SPECIAL_MARKER_LAST) {
+                    entry = 0x800000c8u + (value - SPECIAL_MARKER_FIRST);
                 }
                 PreplacedObject *object = &world->preplaced[world->preplaced_count++];
                 object->x = (uint8_t)x;
@@ -268,7 +266,9 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
                 world->diplomacy[i][j] = (i == j) ? 0 : 1;
             }
         }
-        side->colour = side->house;
+        /* LoadObjectives 0x437afd: the campaign keeps the houses as the
+           side colours; a skirmish has drawn its slot colours before */
+        if (type != GAME_SKIRMISH) side->colour = side->house;
         side_colour[i] = side->colour;
     }
     world->mission_timer = mission != NULL ? mission->timer : -1;
@@ -360,12 +360,27 @@ static void model_tick(World *world)
 
 void world_begin_mission(World *world)
 {
-    shroud_reveal_side(world, world->local_side);
+    /* GameLoop 0x4308d3..0x430951: BuildableSet, the starting cash
+       (0x454c40) and the icon counts taken as heard, for every side */
     for (int s = 0; s < SIDE_COUNT; s++) {
-        /* 0x4308eb: BuildableSet for every side, the icons taken as heard */
-        production_recompute_buildable(world, &world->sides[s]);
-        production_forget_new_options(&world->sides[s]);
+        Side *side = &world->sides[s];
+        production_recompute_buildable(world, side);
+        side->cash = side->starting_cash;
+        production_forget_new_options(side);
     }
+    /* 0x43095a: ActivateAI for every opponent record with byte +1 set */
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        if (world->opponents[s].active) opponent_activate(world, &world->opponents[s]);
+    }
+    /* 0x4309dd: the icon tables again (0x455560 + BuildableSet) for the sides in use */
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        if (world->sides[s].active) production_recompute_buildable(world, &world->sides[s]);
+    }
+    /* 0x430a6e: RevealAllAfterShroudCrate 0x487730 for the local side */
+    shroud_reveal_side(world, world->local_side);
+    /* 0x430bc4: ISideList 0x4576c0 for every side, then the side status
+       of all sixteen halves (RefreshAllSideStatus 0x437390, 0x430bf0) */
+    for (int s = 0; s < SIDE_COUNT; s++) production_starport_offers(world, &world->sides[s]);
     campaign_refresh_all(world);
 }
 

@@ -421,40 +421,38 @@ static bool start_mission(Session *session)
         return false;
     }
     world_init(&session->world, &session->data, (uint32_t)platform_ticks_ms() + 1);
+    /* GameLoop 0x432328: a skirmish draws its slot colours after
+       LoadGraphics' draws (world_init) and before the mission and map */
+    if (skirmish) skirmish_choose_colours(&session->world, &session->skirmish);
     if (!load_map(options, session, &session->world.map)) return false;
     map_file_apply_attributes(&session->world.map, &session->attributes);
     GameType type = session->house ? GAME_CAMPAIGN : GAME_SKIRMISH;
-    /* the player's side is the house of the campaign (gSideId: A 0, H 1, O 2, spec 3.1);
+    /* the player's side is the house of the campaign (gSideId: A 0, H 1, O 2, LoadMission 0x45d7a5);
        skirmish players take side 0 */
     int local_side = session->house ? house_index(session->house) : 0;
     world_start(&session->world, session->has_mission ? &session->mission : NULL, local_side, type,
                 skirmish ? session->skirmish.difficulty : session->campaign_difficulty);
-    /* 0x452aa9: a campaign mission places every building and unit of the
-       map; a skirmish places none of them and sets the players up from the
-       flags instead (MCV, starting units and the map's sandworms) */
+    /* SetupMission 0x452aa9: a campaign mission places every building and
+       unit of the map; a skirmish places none of them and sets the players
+       up from the flags instead (MCV, starting units and the map's sandworms) */
     if (skirmish) {
         skirmish_setup(&session->world, &session->skirmish);
     } else {
-        world_place_buildings(&session->world);
-        world_place_units(&session->world);
+        world_place_map_objects(&session->world);
     }
     palette_apply_house_colours(&session->game_palette, &session->data.palette,
                                 (const uint16_t (*)[16])session->data.house_colours);
     use_palette(session, &session->game_palette);
     if (session->menu.data != NULL) menu_set_game_palette(&session->menu, &session->game_palette);
-    /* computer control (ActivateAI for every record with byte +1, spec 3.1 step 12): the
-       mission's opponent records, or every other side that owns something; never the
-       player's side, whose record the practice and Harkonnen / Ordos missions also mark */
+    /* computer control: world_begin_mission runs ActivateAI for every
+       record with byte +1 (0x43095a), as the mission file or the skirmish
+       set-up left them. A bare map without a mission file (port only,
+       the --map option) hands every other side that owns something to the
+       computer. */
     World *started = &session->world;
-    started->opponents[local_side].active = false;
-    for (int side = 0; side < SIDE_COUNT && !skirmish; side++) {
-        if (side == local_side) continue;
+    for (int side = 0; side < SIDE_COUNT && !session->has_mission; side++) {
         bool owns = started->sides[side].lists[OBJECT_UNIT].count > 0 || started->sides[side].lists[OBJECT_BUILDING].count > 0;
-        if ((session->has_mission && started->opponents[side].active) || (!session->has_mission && owns)) {
-            world_activate_opponent(started, side);
-        } else {
-            started->opponents[side].active = false;
-        }
+        started->opponents[side].active = side != local_side && owns;
     }
     interface_init(&session->interface, &session->world, local_side);
     hud_forget_radar_picture(&session->radar_picture);

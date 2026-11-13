@@ -6,14 +6,26 @@
 #include "core/unit.h"
 #include "data/templates.h"
 
-#include <stdlib.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
+/* FindCellSpiral radius of the MCV and the starting units (0x452f29, 0x453071). */
 #define PLACEMENT_RADIUS 6
-#define MAX_PLAYERS 6            /* six unique colours exist (0..7 without 4 and 7) */
 
-static const int COMPUTER_CASH[3] = {7000, 10500, 14000};
+/* The MCV is looked for among the first 60 unit templates (0x452d82). */
+#define MCV_SEARCH_TEMPLATES 60
+
+/* gTechPos_6b13c8: 100 records of five bytes, ten per tech level. */
+#define TECHPOS_RECORDS 100
+#define TECHPOS_PER_LEVEL 10
+
+/* Colour values the slot draw rejects (0x43238a): 4 and 7. */
+#define REJECTED_COLOUR_A 4
+#define REJECTED_COLOUR_B 7
+
+/* Computer sides' money by the word 0x4e3084 (LoadObjectives 0x437a95..0x437ac6). */
+static const int32_t COMPUTER_CASH_BY_LEVEL[3] = {7000, 10500, 14000};
 
 void skirmish_options_default(SkirmishOptions *options)
 {
@@ -28,80 +40,124 @@ void skirmish_options_default(SkirmishOptions *options)
     options->worms = 1;
 }
 
-/* 0x452ded..0x452f15: the first player (the local side) takes a random
-   flag (rand() % flag count); every later player takes the free flag
-   whose nearest taken flag is farthest away, the distance being the
-   square root truncated to an integer, the first flag winning a tie. */
-static void assign_flags(World *world, int players, int chosen[])
+/* rand & 7, drawn again while it is 4 or 7 (0x43236c..0x43238f). */
+static uint8_t draw_colour(World *world)
 {
-    bool used[MAX_FLAGS] = {false};
-    for (int p = 0; p < players; p++) {
-        int best = -1;
-        if (p == 0) {
-            if (world->flag_count > 0) best = rng_next(&world->rng) % world->flag_count;
-        } else {
-            long best_distance = 0;
-            for (int f = 0; f < world->flag_count; f++) {
-                if (used[f]) continue;
-                long nearest = 0xfffff;
-                for (int q = 0; q < world->flag_count; q++) {
-                    if (!used[q]) continue;
-                    long dx = world->flag_x[f] - world->flag_x[q];
-                    long dy = world->flag_y[f] - world->flag_y[q];
-                    long distance = (long)sqrt((double)(dx * dx + dy * dy));
-                    if (distance < nearest) nearest = distance;
-                }
-                if (nearest > best_distance) {
-                    best = f;
-                    best_distance = nearest;
-                }
-            }
-        }
-        chosen[p] = best;
-        if (best >= 0) used[best] = true;
+    uint8_t colour = (uint8_t)(rng_next(&world->rng) & 7);
+    while (colour == REJECTED_COLOUR_A || colour == REJECTED_COLOUR_B) colour = (uint8_t)(rng_next(&world->rng) & 7);
+    return colour;
+}
+
+/* An earlier slot, or the player's slot, already has the colour (0x4323a5..0x4323cc). */
+static bool colour_taken(const uint8_t colours[], int slot, uint8_t colour)
+{
+    for (int earlier = 0; earlier < slot; earlier++) {
+        if (colours[earlier] == colour || colours[0] == colour) return true;
+    }
+    return false;
+}
+
+void skirmish_choose_colours(World *world, const SkirmishOptions *options)
+{
+    /* GameLoop 0x432328..0x43246f: slot 0 (gSideId 0) keeps the chosen
+       colour; every other slot of the six draws until its colour is
+       neither 4 nor 7 and not used by an earlier slot */
+    uint8_t colours[SKIRMISH_COLOUR_SLOTS];
+    colours[0] = (uint8_t)options->player_colour;
+    for (int slot = 1; slot < SKIRMISH_COLOUR_SLOTS; slot++) {
+        uint8_t colour = draw_colour(world);
+        while (colour_taken(colours, slot, colour)) colour = draw_colour(world);
+        colours[slot] = colour;
+    }
+    for (int slot = 0; slot < SKIRMISH_COLOUR_SLOTS; slot++) world->sides[slot].colour = colours[slot];
+}
+
+/* LoadObjectives 0x437a19..0x437ac6 for a skirmish: the houses chosen in
+   the menu survive the read of _PRAC.MIS (side 0 the player's house, the
+   others their index, 0x43232a..0x432339), every side gets the tech level
+   and the credits of the options, and every side but the player's the
+   computer money of the difficulty word. */
+static void apply_options(World *world, const SkirmishOptions *options)
+{
+    int level = options->difficulty >= 0 && options->difficulty < 3 ? options->difficulty : 0;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        Side *side = &world->sides[s];
+        side->house = (uint8_t)(s == 0 ? options->player_house : s);
+        side->tech_level = (uint8_t)options->tech_level;
+        side->starting_cash = options->credits;
+        if (s != world->local_side) side->starting_cash = COMPUTER_CASH_BY_LEVEL[level];
+        side->cash = side->starting_cash;
     }
 }
 
-static void place_side(World *world, int side_index, int flag, const SkirmishOptions *options)
+/* 0x452e1c..0x452ee9: the free flag whose nearest taken flag is farthest
+   away, (int)sqrt(dx * dx + dy * dy) compared unsigned; a tie keeps the
+   lower index and with no free flag the previous choice stays. */
+static int farthest_free_flag(const World *world, const bool taken[], int previous)
+{
+    uint32_t best = 0;
+    int chosen = previous;
+    for (int f = 0; f < world->flag_count; f++) {
+        if (taken[f]) continue;
+        uint32_t nearest = 0xfffff;
+        for (int g = 0; g < world->flag_count; g++) {
+            if (f == g || !taken[g]) continue;
+            int dx = world->flag_x[f] - world->flag_x[g];
+            int dy = world->flag_y[f] - world->flag_y[g];
+            uint32_t distance = (uint32_t)(int64_t)sqrt((double)(dx * dx + dy * dy));
+            if (distance < nearest) nearest = distance;
+        }
+        if (nearest > best) {
+            best = nearest;
+            chosen = f;
+        }
+    }
+    return chosen;
+}
+
+/* 0x452d6f..0x452d92: the last template of class 6 among the first 60. */
+static int mcv_template(const Templates *templates)
+{
+    int found = -1;
+    int count = templates->unit_count < MCV_SEARCH_TEMPLATES ? templates->unit_count : MCV_SEARCH_TEMPLATES;
+    for (int t = 0; t < count; t++) {
+        if (templates->units[t].special_kind == KIND_MCV) found = t;
+    }
+    return found;
+}
+
+/* 0x452ef0..0x453096: the MCV of the side's house beside the flag, then
+   the TECHPOS entries of the start tech level, each at the spiral cell
+   around flag + offset (clamped to the map). The results of the spiral
+   search are not checked (FindCellSpiral 0x4a2ce0): with no free cell the
+   unit is added on the cell asked for. */
+static void place_side(World *world, int side_index, int flag, int mcv, const SkirmishOptions *options)
 {
     Side *side = &world->sides[side_index];
     const Templates *templates = &world->data->templates;
     int flag_x = world->flag_x[flag], flag_y = world->flag_y[flag];
-    /* 0x452efd: the MCV (template 0x776d91 + side * 0x100 through the house
-       version) on the first free cell of the square spiral around the flag
-       (0x4a2ce0, radius 6; the flag's own cell is never taken). The result
-       of the search is not checked: with no free cell the MCV is added on
-       the flag itself. */
-    int mcv_type = templates_find_unit_type(templates, "MCV");
-    int mcv = mcv_type >= 0 ? unit_house_version(world, side, mcv_type) : -1;
-    if (mcv >= 0) {
-        int x = flag_x, y = flag_y;
-        movement_free_cell_spiral(world, &x, &y, PLACEMENT_RADIUS);
-        unit_spawn(world, side_index, mcv, x, y, x, y, 0, 0);
-    }
-    int tech = options->tech_level;
-    if (tech < 0) tech = 0;
-    if (tech > 9) tech = 9;
-    int count = options->starting_units > 10 ? 10 : options->starting_units;
-    for (int i = 0; i < count; i++) {
-        const StartingUnit *entry = &world->data->starting_units[tech][i];
-        int house = side->house < 3 ? side->house : 0;    /* "Illegal side!" for the others */
-        /* 0x452fa4: an entry is empty when its first (Atreides) column is 0xff */
-        if (entry->template_by_house[0] == 0xff) continue;
-        int template_index = entry->template_by_house[house];
-        int type_id = templates->units[template_index].type_id;
-        int version = unit_house_version(world, side, type_id);
-        if (version < 0) version = template_index;
+    int x = flag_x, y = flag_y;
+    movement_free_cell_spiral(world, &x, &y, PLACEMENT_RADIUS);
+    int mcv_version = unit_house_version(world, side, templates->units[mcv].type_id);    /* group +0x1 (0x776d91) */
+    if (mcv_version >= 0) unit_spawn(world, side_index, mcv_version, x, y, x, y, 0, 0);
+    const StartingUnit *records = &world->data->starting_units[0][0];
+    for (int k = 0; k < options->starting_units; k++) {
+        /* record (level * 10 + k): an entry past the level is the next level's */
+        int record = options->tech_level * TECHPOS_PER_LEVEL + k;
+        if (record < 0 || record >= TECHPOS_RECORDS) break;
+        const StartingUnit *entry = &records[record];
+        if (entry->template_by_house[0] == 0xff) continue;    /* 0x452fa4: the house-0 group decides */
         int target_x = flag_x + entry->dx, target_y = flag_y + entry->dy;
         if (target_x < 0) target_x = 0;
         if (target_y < 0) target_y = 0;
         if (target_x > world->map.width - 1) target_x = world->map.width - 1;
         if (target_y > world->map.height - 1) target_y = world->map.height - 1;
-        /* 0x453066: the same spiral around flag + TECHPOS offset, again
-           without checking the result */
-        int x = target_x, y = target_y;
+        int house = side->house < 3 ? side->house : 0;    /* "Illegal side!" ends the original (0x45304e) */
+        int version = unit_house_version(world, side, entry->template_by_house[house]);    /* bytes 0..2: groups */
+        x = target_x;
+        y = target_y;
         movement_free_cell_spiral(world, &x, &y, PLACEMENT_RADIUS);
-        unit_spawn(world, side_index, version, x, y, x, y, 0, 0);
+        if (version >= 0) unit_spawn(world, side_index, version, x, y, x, y, 0, 0);
     }
 }
 
@@ -109,7 +165,8 @@ static void place_side(World *world, int side_index, int flag, const SkirmishOpt
    where the map puts them, while the running count of worms met (kept
    across the players) does not exceed the worms option. The count is not
    reset per player, so with more worms allowed than the map holds the
-   next player's pass adds the first worms a second time on the same cells. */
+   next player's pass adds the first worms a second time on the same cells
+   (original defect, kept). */
 static void place_worms(World *world, int allowed, int *seen)
 {
     for (int i = 0; i < world->preplaced_count; i++) {
@@ -126,60 +183,38 @@ static void place_worms(World *world, int allowed, int *seen)
 
 void skirmish_setup(World *world, const SkirmishOptions *options)
 {
-    int players = 1 + options->opponents;
-    if (players > MAX_PLAYERS) players = MAX_PLAYERS;
-    if (players > world->flag_count) players = world->flag_count;
-    if (players < 1) return;
-    /* houses: the player's choice, random for the computer; unique random colours 0..7 without 4 and 7 */
-    static const uint8_t COLOURS[MAX_PLAYERS] = {0, 1, 2, 3, 5, 6};
-    uint8_t order[MAX_PLAYERS];
-    memcpy(order, COLOURS, sizeof order);
-    for (int i = MAX_PLAYERS - 1; i > 0; i--) {
-        int j = rng_next(&world->rng) % (i + 1);
-        uint8_t swap = order[i];
-        order[i] = order[j];
-        order[j] = swap;
-    }
-    /* the player keeps the chosen colour; it swaps places with whoever drew it */
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        if (order[i] == options->player_colour) {
-            order[i] = order[0];
-            order[0] = (uint8_t)options->player_colour;
-            break;
-        }
-    }
-    for (int s = 0; s < SIDE_COUNT; s++) {
-        Side *side = &world->sides[s];
-        if (s < players) {
-            side->house = (uint8_t)(s == 0 ? options->player_house % 3 : rng_next(&world->rng) % 3);
-            side->colour = order[s];
-            side->tech_level = (uint8_t)options->tech_level;
-            side->starting_cash = s == 0 ? options->credits : COMPUTER_CASH[options->difficulty >= 0 && options->difficulty < 3 ? options->difficulty : 1];
-            side->cash = side->starting_cash;
-        } else {
-            side->active = false;      /* unused sides take no part */
-        }
-    }
+    apply_options(world, options);
     world->local_side = 0;
     world->crates_enabled = options->crates;
-    world->worms_option = (uint8_t)options->worms;
-    int chosen[MAX_PLAYERS];
-    assign_flags(world, players, chosen);
-    int worms_seen = 0;
-    for (int p = 0; p < players; p++) {
-        if (chosen[p] < 0) continue;
-        world->sides[p].active = true;
-        place_side(world, p, chosen[p], options);
-        place_worms(world, options->worms, &worms_seen);
+    world->worms_option = options->worms != 0;
+    /* 0x452c7e..0x452d4f: one human player; every opponent record loses
+       its computer flag (+1), records 1..7 become copies of record 0 with
+       their own index, and the sides after the player are computer sides
+       with a random house */
+    int players = 1;
+    for (int s = 0; s < SIDE_COUNT; s++) {
+        world->opponents[s].params[1] = 0;
+        world->opponents[s].active = false;
     }
-    /* computer control (0x452c8e..0x452d4f): every record is switched off,
-       records 1..7 become copies of record 0 of _PRAC.MIS with their own
-       side byte, and the computer sides - the sides after the human ones -
-       are switched on; ActivateAI then runs for them in side order */
-    for (int s = 0; s < SIDE_COUNT; s++) world->opponents[s].active = false;
     for (int s = 1; s < SIDE_COUNT; s++) opponent_copy_record(&world->opponents[s], &world->opponents[0]);
-    for (int p = 1; p < players; p++) {
-        world->opponents[p].active = true;
-        world_activate_opponent(world, p);
+    int total = players + options->opponents;
+    if (total > SIDE_COUNT) total = SIDE_COUNT;    /* 'totalPlayers has silly value' ends the original */
+    for (int s = players; s < total; s++) {
+        world->sides[s].house = (uint8_t)(rng_next(&world->rng) % 3);
+        world->opponents[s].params[0] = (uint8_t)s;
+        world->opponents[s].params[1] = 1;
+        world->opponents[s].active = true;
+    }
+    int mcv = mcv_template(&world->data->templates);
+    if (mcv < 0 || world->flag_count == 0) return;    /* 'There is no MCV!' / the flag check end the original */
+    bool taken[MAX_FLAGS] = {false};
+    int flag = 0;
+    int worms_seen = 0;
+    for (int p = 0; p < total; p++) {
+        if (p == 0) flag = rng_next(&world->rng) % world->flag_count;    /* 0x452df1 */
+        else flag = farthest_free_flag(world, taken, flag);
+        taken[flag] = true;
+        place_side(world, p, flag, mcv, options);
+        place_worms(world, options->worms, &worms_seen);
     }
 }

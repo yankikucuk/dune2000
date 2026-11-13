@@ -275,6 +275,23 @@ or a port-only behaviour; the owner decides whether it stays),
   value up in `TILEDATA.BIN` and skips the cell when the entry is -1
   (`0x4529ae..0x4529b8`); the shipped `TILEDATA.BIN` has -1 at 60..62, so
   retail never lays them. The port skips them the same way.
+- **open — concrete slabs of modified data.** With a TILEDATA.BIN entry
+  other than -1 for the values 60..62 the original lays the slab through
+  `0x43dc40` (side 7, masks 0x33 / 0x777 / 0xffff, `0x452b32..0x452bae`);
+  the port keeps the code in the object list but lays nothing. Unreachable
+  with the shipped files.
+- **awaiting decision — fatal paths of the mission set-up (original
+  defects, not reproduced).** SetupMission ends the program for a value 3
+  cell ('SuperDense spice', `0x45278a`), a ninth start flag (`0x4527b3`),
+  a skirmish map without exactly 8 flags (`0x452a52`), a campaign map
+  without a sandworm (`0x452c4b`), no MCV template (`0x45319c`), more than
+  8 players (`0x452dd0`) and a computer house above 2 ('Illegal side!',
+  `0x45304e`); its object list of 1000 entries has no bound
+  (`0x4529fe`). The port places nothing for value 3, ignores the extra
+  flags, plays a map with other flag counts (a later side keeps the last
+  flag when none is free, as the original's search does), caps the list
+  at 1000 and the players at 8, and uses the Atreides column for such a
+  house. None of them occurs with the shipped maps and menus.
 
 ## Production, palace items and survivors
 
@@ -789,14 +806,6 @@ or a port-only behaviour; the owner decides whether it stays),
   until the speech is over (`0x431a37..0x431a6d`, `0x431c38..0x431c6e`),
   so the world stands still meanwhile; the port keeps ticking. Playing
   the two voices belongs to the audio and menu side.
-- **open — Setup's random tables.** After the 64 numbers of the spice
-  pattern `0x789050` Setup draws 32 more for the renderer tables
-  `0x4fc9e0` / `0x4fb930` (`0x44f327..0x44f373`); the port does not draw
-  them, so the random stream starts 32 numbers early.
-- **open — skirmish set-up order.** Colours are rerolled `rand & 7` per
-  player until not 4 or 7 and unique (`0x4324e8..0x4325dc`); the port
-  shuffles. Computer houses are drawn (`rand % 3`, `0x452cfa`) after the
-  opponent record is copied; the port draws them earlier.
 - **open — crates.** The hide crate re-reveals the own units and base
   through `0x487730` (`0x4870e2`), now `shroud_reveal_side`; the explode
   crate, the pick-up explosions and sounds and the unit crate's house
@@ -805,9 +814,14 @@ or a port-only behaviour; the owner decides whether it stays),
   claimed cell on `0x4a1e70`, which leaves out carryalls, frigates,
   ornithopters, Death Hands and sandworms and picks the nearest infantry;
   the port asks `movement_unit_on_tile`, which has no kind filter.
-- **unverified — the player's opponent record at mission start.**
-  `main.c` switches off the computer record of the player's side; H1V1 and
-  O1V1 do not mark it, so the reason given there should be checked.
+- **awaiting decision — the random seed of a mission (port only).** The
+  original seeds `rand` only in SetModelLatency `0x42ef10`: a campaign
+  mission with `time()` (`0x42ff5d`, after LoadGraphics' 96 draws, which
+  so come from the previous state), a skirmish never (`0x42ef90` skips
+  it), so a skirmish goes on from the state the menus and the last game
+  left, starting from the C runtime's seed 1 after the program start.
+  The port seeds every mission from the clock in `world_init`, before
+  LoadGraphics' draws.
 - **deferred — network game parts of the tick.** The per-tick random word
   `0x510528` (`0x43186b`), the map reveal and status refresh on a win or
   loss (`0x431aee`, `0x431cec`) and the network countdown run only in

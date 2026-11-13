@@ -117,11 +117,9 @@ uint32_t world_last_message_tick(const World *world);   /* the game tick the mes
 /* ActivateAI for a side (spec 9.1); the mission's record marks the computer sides. */
 void world_activate_opponent(World *world, int side);
 
-/* Spawn the pre-placed buildings of the map (after the units). */
-void world_place_buildings(World *world);
-
-/* Spawn the pre-placed units of the map (buildings wait for their milestone). */
-void world_place_units(World *world);
+/* The campaign part of SetupMission (0x452ac9): every building and unit
+   of the map in map order, each as its side's house version. */
+void world_place_map_objects(World *world);
 
 /* CreateSide for the eight sides, trig tables, random seed; the map must
    be loaded into world->map by the caller before world_start. */
@@ -137,9 +135,11 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
    round it (0x452a95). Called by world_start. */
 void world_resolve_specials(World *world);
 
-/* The mission prologue steps after the objects are placed (GameLoop
-   0x430a98, 0x430bf0): the local side sees around its units and
-   buildings (0x487730) and every side's status is refreshed (0x437390). */
+/* The mission start after SetupMission, in GameLoop's order
+   (0x4308d3..0x430bf0): BuildableSet, starting cash and heard icon counts
+   per side, ActivateAI for the opponent records marked active, the icon
+   tables again, the local side's reveal (0x487730), ISideList per side and
+   the side status of all sides (0x437390). */
 void world_begin_mission(World *world);
 
 /* 0x4329c0: the cash drip step (0x4556f0, S_MONEYTICK for the local

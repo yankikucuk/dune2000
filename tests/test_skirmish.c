@@ -1,5 +1,7 @@
-/* Skirmish set-up (spec 3.1, 0x452e40..0x4530b4): start flags, the MCV,
-   the TECHPOS starting units, option overrides and computer control. */
+/* Skirmish start: the slot colours of GameLoop 0x432328, the option
+   overrides of LoadObjectives 0x437a5b and SetupMission 0x452c7e..0x4531ae
+   (computer houses, start flags, the MCV, the TECHPOS starting units,
+   computer control). */
 #include "core/skirmish.h"
 #include "core/shroud.h"
 #include "core/unit.h"
@@ -88,12 +90,11 @@ int main(void)
     options.difficulty = 2;
     skirmish_setup(world, &options);
 
-    /* three sides active with the option overrides */
-    EXPECT(world->sides[0].active && world->sides[1].active && world->sides[2].active && !world->sides[3].active);
-    EXPECT(world->sides[0].house == 1 && world->sides[0].colour == 5 && world->sides[0].tech_level == 3);
-    EXPECT(world->sides[0].cash == 4000 && world->sides[1].cash == 14000 && world->sides[2].cash == 14000);
-    EXPECT(world->sides[1].house < 3 && world->sides[1].colour != 5 && world->sides[1].colour != world->sides[2].colour);
-    EXPECT(world->sides[1].colour != 4 && world->sides[1].colour != 7);
+    /* every side stays in use; all eight take the option overrides */
+    for (int s = 0; s < SIDE_COUNT; s++) EXPECT(world->sides[s].active && world->sides[s].tech_level == 3);
+    EXPECT(world->sides[0].house == 1);
+    EXPECT(world->sides[0].cash == 4000 && world->sides[1].cash == 14000 && world->sides[7].cash == 14000);
+    EXPECT(world->sides[1].house < 3 && world->sides[2].house < 3 && world->sides[3].house == 3 && world->sides[7].house == 7);
 
     /* an MCV and the two starting units per side; the Harkonnen column gives a quad as the second one */
     for (int s = 0; s < 3; s++) {
@@ -141,13 +142,39 @@ int main(void)
     EXPECT(!world->opponents[0].active && world->opponents[1].active && world->opponents[2].active);
     EXPECT(world->crates_enabled && world->local_side == 0);
 
-    /* more opponents than flags: capped at the flag count */
+    /* more players than flags: once no flag is free the later sides keep
+       the last choice (0x452e1c), so sides 4..7 share side 3's flag */
     World *crowded = make_world(data);
     options.opponents = 7;
     skirmish_setup(crowded, &options);
-    int active = 0;
-    for (int s = 0; s < SIDE_COUNT; s++) active += crowded->sides[s].active;
-    EXPECT(active == 4);
+    for (int s = 0; s < SIDE_COUNT; s++) EXPECT(count_units(crowded, s, MCV_TEMPLATE) == 1);
+    const Unit *third_mcv = &crowded->sides[3].pool[crowded->sides[3].lists[OBJECT_UNIT].head].as.unit;
+    const Unit *last_mcv = &crowded->sides[7].pool[crowded->sides[7].lists[OBJECT_UNIT].head].as.unit;
+    EXPECT(abs(third_mcv->tile_x - last_mcv->tile_x) <= 3 && abs(third_mcv->tile_y - last_mcv->tile_y) <= 3);
+
+    /* the slot colours: slot 0 keeps the player's, slots 1..5 draw rand & 7
+       until neither 4 nor 7 nor an earlier slot's colour (0x43236c..0x432465) */
+    World *coloured = make_world(data);
+    rng_seed(&coloured->rng, 99);
+    Rng replay = coloured->rng;
+    options.player_colour = 2;
+    skirmish_choose_colours(coloured, &options);
+    uint8_t expected[SKIRMISH_COLOUR_SLOTS] = {2};
+    for (int slot = 1; slot < SKIRMISH_COLOUR_SLOTS; slot++) {
+        for (;;) {
+            uint8_t colour = (uint8_t)(rng_next(&replay) & 7);
+            if (colour == 4 || colour == 7) continue;
+            bool used = false;
+            for (int earlier = 0; earlier < slot; earlier++) used = used || expected[earlier] == colour;
+            if (!used) {
+                expected[slot] = colour;
+                break;
+            }
+        }
+    }
+    for (int slot = 0; slot < SKIRMISH_COLOUR_SLOTS; slot++) EXPECT(coloured->sides[slot].colour == expected[slot]);
+    EXPECT(coloured->rng.seed == replay.seed);
+    free(coloured);
 
     free(crowded);
     free(world);
