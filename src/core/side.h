@@ -157,6 +157,12 @@ uint16_t side_allocate(Side *side, ObjectKind kind);
    (0x454cd0). */
 void side_release(Side *side, uint16_t index);
 
+/* Take the top record off the free list without linking it anywhere
+   (0x454c60 alone): the record stays free in kind but is never handed out
+   or released again. ModelAddBullet does this when it refuses a bullet
+   after taking its slot (0x43e76f). Returns NO_OBJECT on an empty list. */
+uint16_t side_leak_free_slot(Side *side);
+
 static inline GameObject *side_object(Side *side, uint16_t index)
 {
     return &side->pool[index];

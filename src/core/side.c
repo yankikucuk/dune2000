@@ -76,3 +76,9 @@ void side_release(Side *side, uint16_t index)
     object->previous = NO_OBJECT;
     side->free_stack[side->free_count++] = index;
 }
+
+uint16_t side_leak_free_slot(Side *side)
+{
+    if (side->free_count == 0) return NO_OBJECT;
+    return side->free_stack[--side->free_count];
+}

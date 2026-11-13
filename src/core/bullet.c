@@ -40,6 +40,9 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     int32_t square_sum = (int32_t)((uint32_t)dx * (uint32_t)dx + (uint32_t)dy * (uint32_t)dy);
     int32_t distance = square_sum < 0 ? 0 : (int32_t)sqrt((double)square_sum);
     if (distance == 0 && !(template->flags & BULLET_DROPPED)) {
+        /* 0x43e628 .. 0x43e76f: the slot was taken from the free list
+           first (0x43e4a8) and is neither linked nor given back: it leaks */
+        side_leak_free_slot(side);
         return NO_OBJECT;
     }
     uint16_t index = side_allocate(side, OBJECT_BULLET);

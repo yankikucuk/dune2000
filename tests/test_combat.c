@@ -521,7 +521,8 @@ static void test_worm_pass(void)
 /* ModelAddBullet (0x43e4b7..0x43e650) keeps the target as 16-bit words and
    measures from them: a target 5 pixels left of the map's edge is x 65531,
    the squares wrap in 32 bits, the wrapped negative sum has no root and
-   __ftol makes the distance 0, so a gun bullet is refused and a dropped
+   __ftol makes the distance 0, so a gun bullet is refused (its slot leaks)
+   and a dropped
    bomb (flag 1) is made standing (no steps, no velocity: the Death Hand's
    bombs at the top edge); a target 39994 pixels away fits the square but
    not distance << 16, so the steps come out negative. */
@@ -530,7 +531,13 @@ static void test_bullet_target_words(void)
     GameData *data = make_data();
     World *world = make_world(data, 24);
     Side *side = &world->sides[0];
+    /* the refused bullet's slot was taken first and leaks (0x43e4a8,
+       0x43e76f): one record fewer on the free list, none on any list */
+    int free_before = side->free_count;
+    uint16_t top_before = side->free_stack[side->free_count - 1];
     EXPECT(bullet_spawn(world, 0, GUN, 0, NO_OBJECT, 64, 6, -5, 6, NO_OBJECT, NO_SIDE) == NO_OBJECT);
+    EXPECT(side->free_count == free_before - 1 && side_object(side, top_before)->kind == OBJECT_FREE);
+    EXPECT(side->lists[OBJECT_BULLET].count == 0);
     uint32_t gun_flags = data->templates.bullets[GUN].flags;
     data->templates.bullets[GUN].flags = BULLET_DROPPED;
     uint16_t bomb = bullet_spawn(world, 0, GUN, 0, NO_OBJECT, 64, 6, 64, -2, NO_OBJECT, NO_SIDE);
