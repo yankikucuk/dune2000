@@ -20,6 +20,7 @@
 
 #define SCENARIO_MAX_ORDERS 256
 #define SCENARIO_MAX_DUMPS 1024
+#define SCENARIO_MAX_WORDS 96      /* words on one line; more is an error */
 #define SCENARIO_MAX_LIST 64
 
 /* How the mission is started. */

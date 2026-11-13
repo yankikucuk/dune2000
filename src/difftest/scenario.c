@@ -290,14 +290,19 @@ bool scenario_load(const char *path, Scenario *scenario, char *error, int error_
     while (ok && fgets(line, sizeof line, file) != NULL) {
         line_number++;
         strip_line(line);
-        char *words[96];
+        char *words[SCENARIO_MAX_WORDS];
         int word_count = 0;
-        for (char *word = strtok(line, " \t\r\n"); word != NULL && word_count < 96; word = strtok(NULL, " \t\r\n")) {
+        bool too_many = false;
+        for (char *word = strtok(line, " \t\r\n"); word != NULL; word = strtok(NULL, " \t\r\n")) {
+            if (word_count == SCENARIO_MAX_WORDS) {
+                too_many = true;    /* an error, not a silently shortened line */
+                break;
+            }
             words[word_count++] = word;
         }
         if (word_count == 0) continue;
-        const char *reason = "";
-        if (!parse_line(words, word_count, scenario, &reason)) {
+        const char *reason = "too many words on the line (split a long dump list)";
+        if (too_many || !parse_line(words, word_count, scenario, &reason)) {
             snprintf(error, (size_t)error_size, "%s:%d: %s", path, line_number, reason);
             ok = false;
         }
