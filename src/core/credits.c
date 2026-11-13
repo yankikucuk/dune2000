@@ -7,18 +7,24 @@
 #define REFINERY_CAPACITY 2000
 #define SILO_CAPACITY 1500
 
+/* Spend (0x455640): refused when the price is above the sum of the four
+   money terms (signed); otherwise the spice drip pays while spice plus its
+   drip is above the price, else all the spice goes (drip = -spice) and the
+   cash drip pays the rest. A negative price (a production step of 0 whose
+   rounding leaves the paid total above the float total) is paid back the
+   same way. */
 bool credits_take(Side *side, int32_t amount)
 {
-    if (amount > credits_total(side)) {
-        return false;
+    int32_t spice = side->spice;
+    int32_t spice_drip = side->spice_drip;
+    int32_t cash_drip = side->cash_drip;
+    if (amount > side->cash + spice + spice_drip + cash_drip) return false;
+    if (spice + spice_drip > amount) {
+        side->spice_drip = spice_drip - amount;
+        return true;
     }
-    int32_t spice_available = side->spice + side->spice_drip;
-    int32_t from_spice = amount < spice_available ? amount : spice_available;
-    if (from_spice < 0) {
-        from_spice = 0;
-    }
-    side->spice_drip -= from_spice;
-    side->cash_drip -= amount - from_spice;
+    side->cash_drip = cash_drip - (amount - (spice_drip + spice));    /* 0x455688 */
+    side->spice_drip = -spice;
     return true;
 }
 

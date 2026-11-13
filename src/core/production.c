@@ -891,33 +891,38 @@ static void power_transition_sounds(World *world, Side *side)
     side->shown_power_ratio = ratio < POWER_BAR_HEIGHT ? ratio : POWER_BAR_HEIGHT;
 }
 
+/* UpdatePower (0x455920): producers (template +0x3c negative) give |power|
+   scaled by their whole hit point percentage, both divisions unsigned and
+   truncating; consumers take their full value; every building in the list
+   counts, dying ones included. Anything produced adds 200 to both sums; no
+   use gives 200 %, no buildings at all 0 %. */
 void production_update_power(World *world, Side *side)
 {
-    /* 0x455920: producers give |power| scaled by their whole hit point
-       percentage, consumers take their full value; every building in the
-       list counts, dying ones included. Supply > 0 adds 200 to both sides
-       of the ratio; no demand gives 200 %, no buildings at all 0 %. */
     const Templates *templates = templates_of(world);
-    int32_t supply = 0, demand = 0;
+    uint32_t made = 0, used = 0;
     bool any = false;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
         const BuildingTemplate *template = &templates->buildings[building->template_index];
         any = true;
         if (template->power < 0) {
-            int32_t percent = building->hit_points * 100 / (template->hit_points > 0 ? template->hit_points : 1);
-            supply += -template->power * percent / 100;
+            /* a template with 0 hit points divides by zero in the original
+               (docs/KNOWN-DIFFERENCES.md) */
+            uint32_t maximum = template->hit_points != 0 ? (uint32_t)template->hit_points : 1u;
+            uint32_t percent = (uint32_t)building->hit_points * 100u / maximum;
+            made += (uint32_t)(-template->power) * percent / 100u;
         } else {
-            demand += template->power;
+            used += (uint32_t)template->power;
         }
     }
-    if (supply > 0) {
-        supply += 200;
-        demand += 200;
+    if (made != 0) {
+        made += 200;
+        used += 200;
     }
-    side->power_supply = supply;
-    side->power_demand = demand;
-    side->power_ratio = !any ? 0 : demand > 0 ? supply * 100 / demand : 200;
+    side->power_supply = (int32_t)made;
+    side->power_demand = (int32_t)used;
+    if (!any) side->power_ratio = 0;
+    else side->power_ratio = used == 0 ? 200 : (int32_t)(made * 100u / used);
     if (side->index == world->local_side) power_transition_sounds(world, side);
 }
 

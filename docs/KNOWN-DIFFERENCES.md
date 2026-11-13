@@ -299,7 +299,8 @@ or a port-only behaviour; the owner decides whether it stays),
   (`0x43b877`), a starport price variation of 0 (`0x456d63`), a building
   activity rate of 0 (`0x483b6d`), a smoke period of 0 (`0x483ddc`) and
   the capture of a storage building from a side with capacity 0
-  (`0x4567b2`) divide by zero in the original. The port answers false,
+  (`0x4567b2`) and a power producer template with 0 hit points
+  (UpdatePower `0x455970`) divide by zero in the original. The port answers false,
   keeps the plain price, uses rate / period 1 and moves no spice. No
   shipped value reaches them.
 - **open — the rest of the production audit.** Held unit slot keeps the
@@ -365,6 +366,12 @@ or a port-only behaviour; the owner decides whether it stays),
   emitter count byte of the 0x21-byte record `0x775ee0` without checking
   it against the eight slots. The port stops at eight; the shipped
   `bin\*.bin` table has at most eight.
+
+- **awaiting decision — fatal money errors (not reproduced: they end the
+  program).** UpdateCashDrip `0x4556f0` stops the game with 'Invalid cash
+  amount real %d + drip %d' / 'Invalid spice amount ...' when a balance
+  plus its drip is negative. The port never reaches that state through
+  Spend and goes on without a check.
 
 ## Units and transport
 

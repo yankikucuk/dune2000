@@ -244,6 +244,24 @@ static void test_building_cost_dword(void)
     release(world, data);
 }
 
+/* ---- money 0x455640 ---- */
+
+/* Spend 0x455640: a negative price is booked on the spice drip while the
+   spice covers it; a price equal to spice + drip takes the second path. */
+static void test_spend_paths(void)
+{
+    Side side;
+    memset(&side, 0, sizeof side);
+    side.spice = 100;
+    side.cash = 50;
+    EXPECT(credits_take(&side, -5) && side.spice_drip == 5 && side.cash_drip == 0);
+    side.spice_drip = 0;
+    EXPECT(credits_take(&side, 100) && side.spice_drip == -100 && side.cash_drip == 0);
+    side.spice_drip = 0;
+    EXPECT(credits_take(&side, 130) && side.spice_drip == -100 && side.cash_drip == -30);
+    EXPECT(!credits_take(&side, 21) && credits_take(&side, 20));
+}
+
 int main(void)
 {
     test_smoke_uses_full_height();
@@ -251,5 +269,6 @@ int main(void)
     test_ground_free_around_row_quirk();
     test_unit_speed_high_tech_one_way();
     test_building_cost_dword();
+    test_spend_paths();
     return 0;
 }
