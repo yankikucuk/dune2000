@@ -424,7 +424,7 @@ static void test_harvesting(void)
     }
     EXPECT(map_spice_level(spice) == 0 && unit->cargo == 2 && unit->tile_x == 8 && unit->tile_y == 8);
     EXPECT(spice->tile >= 48 && spice->tile <= 71);
-    EXPECT(kept_while_thin && *radar_pixel == world->radar.colours.sand);
+    EXPECT(kept_while_thin && *radar_pixel == world->radar.colours.sand.index);
     while (unit->state != UNIT_STATE_UNLOAD && ticks < 6000) {
         world_tick(world);
         ticks++;

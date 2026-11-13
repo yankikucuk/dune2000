@@ -580,60 +580,81 @@ static void draw_score_panel(Framebuffer *buffer, const Interface *interface, co
     }
 }
 
-/* A pixel in both depths: the 8-bit entry, or the exact 16-bit colour of
-   8-bit channels (the constants of 0x432b97 ..). */
-static void put_exact(Framebuffer *buffer, int x, int y, uint8_t index, int red, int green, int blue)
+/* A pixel of a radar colour in the frame's depth: the 16-bit image gets
+   the 16-bit pixel, the 8-bit one the index (DrawRadar 0x40d800 writes the
+   surface directly, no clipping: the dots lie inside the map image). */
+static void put_radar(Framebuffer *buffer, int x, int y, RadarColour colour)
 {
     if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) return;
-    if (buffer->true_colour) buffer->rgb[y * SCREEN_WIDTH + x] = rgb15(red, green, blue);
-    else buffer->pixels[y * SCREEN_WIDTH + x] = index;
+    if (buffer->true_colour) buffer->rgb[y * SCREEN_WIDTH + x] = colour.pixel;
+    else buffer->pixels[y * SCREEN_WIDTH + x] = colour.index;
 }
 
-/* The radar map (0x40d800): the shrouded radar picture centred in the
-   frame; every unit at its next cell (+0x4c / +0x4d) when that cell is
-   fully revealed (shroud byte 0), except other sides' cloaked units
-   (+8 & 4) and aircraft other than ornithopters; sandworms in the drag
-   box colour (0x50f12c / 0x50ee28: (198, 181, 165)), the others in their
-   side's radar colour; then the view frame in green (0x50ee24 / 0x50f200:
-   (0, 200, 0)) from the scroll cell, 15 x 12 cells, not clipped to the
-   map. */
-static void draw_radar_map(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data)
+/* An interface colour of BuildInterfaceColours (0x432aa0) from 8-bit
+   levels: the nearest of entries 2..255 of the shown (patched) palette to
+   the 6-bit levels, and ColourToPixel16 of the 8-bit ones. */
+static RadarColour interface_colour(const HudAssets *assets, int red, int green, int blue)
+{
+    RadarColour colour = {palette_nearest_index(assets->palette, red >> 2, green >> 2, blue >> 2), rgb15(red, green, blue)};
+    return colour;
+}
+
+/* The radar map (0x40d800): the shown radar image centred in the panel
+   (0x40d851: (panel size - map size) / 2, signed), then per side and per
+   unit of its list a dot at the unit's next cell (+0x4c / +0x4d) when the
+   cell is on the map with shroud byte 0, unless another side's unit has
+   flag 4: sandworms (class 5) in g_50ee28 / g_50f12c (198, 181, 165),
+   others in the side colour (0x78e058 / 0x77fb30) unless airborne (flag
+   0x40) and not an ornithopter (class 9); then the view box
+   (DrawRectClipTImage 0x418e40) from the view's cell, 480 / 32 - 1 wide
+   and 380 / 32 high, in g_50f200 / g_50ee24 (0, 200, 0), clipped to the
+   screen only. */
+static void draw_radar_map(Framebuffer *buffer, const Interface *interface, const World *world, const GameData *data,
+                           const HudAssets *assets)
 {
     const Radar *radar = &world->radar;
-    int offset_x = RADAR_X + (RADAR_SIZE - radar->width) / 2;
-    int offset_y = RADAR_Y + (RADAR_SIZE - radar->height) / 2;
+    int panel_width = RADAR_SIZE, panel_height = RADAR_SIZE;
+    const ResourceImage *panel = &assets->ui->singles[UI_SINGLE_RADAR_FRAME_FIRST];
+    if (panel->pixels != NULL) {
+        panel_width = panel->width;
+        panel_height = panel->height;
+    }
+    int offset_x = RADAR_X + (panel_width - radar->width) / 2;
+    int offset_y = RADAR_Y + (panel_height - radar->height) / 2;
     for (int y = 0; y < radar->height; y++) {
         for (int x = 0; x < radar->width; x++) {
-            framebuffer_put(buffer, offset_x + x, offset_y + y, radar->visible[y * radar->width + x]);
+            RadarColour colour = {radar->visible[y * radar->width + x], radar->visible16[y * radar->width + x]};
+            put_radar(buffer, offset_x + x, offset_y + y, colour);
         }
     }
-    uint8_t worm = palette_nearest_index(&data->palette, 198 >> 2, 181 >> 2, 165 >> 2);
+    RadarColour worm = interface_colour(assets, 198, 181, 165);
     for (int s = 0; s < SIDE_COUNT; s++) {
         const Side *owner = &world->sides[s];
         for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(owner, i)->next) {
             const Unit *unit = &side_object_const(owner, i)->as.unit;
-            int x = unit->next_tile_x, y = unit->next_tile_y;
-            if (!map_contains(&world->map, x, y) || world->map.cells[y * world->map.width + x].shroud != 0) continue;
+            int x = unit->next_tile_x & 0xff, y = unit->next_tile_y & 0xff;
+            if (x >= world->map.width || y >= world->map.height) continue;
+            if (world->map.cells[y * world->map.width + x].shroud != 0) continue;    /* g_4d9ce4 is 1 */
             if (s != interface->local_side && (unit->flags & UNIT_HIDDEN)) continue;
             int kind = data->templates.units[unit->template_index].special_kind;
             if (kind == KIND_SANDWORM) {
-                put_exact(buffer, offset_x + x, offset_y + y, worm, 198, 181, 165);
-                continue;
+                put_radar(buffer, offset_x + x, offset_y + y, worm);
+            } else if (!(unit->flags & UNIT_AIR) || kind == KIND_ORNITHOPTER) {
+                put_radar(buffer, offset_x + x, offset_y + y, radar->colours.side[s]);
             }
-            if ((unit->flags & UNIT_AIR) && kind != KIND_ORNITHOPTER) continue;
-            framebuffer_put(buffer, offset_x + x, offset_y + y, radar->colours.side[s]);
         }
     }
-    int left = offset_x + interface->view.scroll_x / TILE_PIXELS, top = offset_y + interface->view.scroll_y / TILE_PIXELS;
-    int right = left + VIEW_WIDTH / TILE_PIXELS - 1, bottom = top + VIEW_HEIGHT / TILE_PIXELS;
-    uint8_t green = palette_nearest_index(&data->palette, 0, 50, 0);
+    /* signed divisions by 32 (cdq; and 0x1f; add; sar 5) */
+    int left = interface->view.scroll_x / TILE_PIXELS + offset_x, top = interface->view.scroll_y / TILE_PIXELS + offset_y;
+    int right = VIEW_WIDTH / TILE_PIXELS + left - 1, bottom = VIEW_HEIGHT / TILE_PIXELS + top;
+    RadarColour green = interface_colour(assets, 0, 200, 0);
     for (int x = left; x <= right; x++) {
-        put_exact(buffer, x, top, green, 0, 200, 0);
-        put_exact(buffer, x, bottom, green, 0, 200, 0);
+        put_radar(buffer, x, top, green);
+        put_radar(buffer, x, bottom, green);
     }
     for (int y = top; y <= bottom; y++) {
-        put_exact(buffer, left, y, green, 0, 200, 0);
-        put_exact(buffer, right, y, green, 0, 200, 0);
+        put_radar(buffer, left, y, green);
+        put_radar(buffer, right, y, green);
     }
 }
 
@@ -755,7 +776,7 @@ void hud_draw_radar(Framebuffer *buffer, const Interface *interface, const World
         if (!(world->ticks & 0x10)) draw_score_panel(buffer, interface, world, data, assets);
     } else if (outpost && side->power_ratio >= 100) {
         blit_image_opaque(buffer, &assets->ui->singles[UI_SINGLE_RADAR_PLAIN], RADAR_X, RADAR_Y);
-        draw_radar_map(buffer, interface, world, data);
+        draw_radar_map(buffer, interface, world, data, assets);
     } else if (interface->radar_fade_step >= 0) {
         fade_in_emblem(buffer, emblem, interface->radar_fade_step);
     } else if (!kept) {

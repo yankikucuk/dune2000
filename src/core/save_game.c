@@ -36,6 +36,13 @@ bool save_game_read(const char *path, World *world, SaveHeader *header)
     if (ok) ok = fread(world, sizeof *world, 1, stream) == 1;
     world->data = data;    /* pointers are not part of the image */
     fclose(stream);
+    if (ok && data != NULL) {
+        /* LoadGame 0x429ebc .. 0x429ffe: the radar images are set up and
+           repainted, and only the cells with shroud byte 0 shown */
+        uint8_t side_colour[SIDE_COUNT];
+        for (int side = 0; side < SIDE_COUNT; side++) side_colour[side] = world->sides[side].colour;
+        radar_reload(&world->radar, &world->map, &data->palette, (const uint16_t (*)[16])data->house_colours, side_colour);
+    }
     return ok;
 }
 

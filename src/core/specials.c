@@ -280,7 +280,7 @@ static void deliver_crate_unit(World *world, int side_index, int x, int y)
 static void hide_map(World *world, int side_index)
 {
     shroud_hide_all(&world->map);
-    for (int i = 0; i < world->radar.width * world->radar.height; i++) world->radar.visible[i] = 0;
+    radar_clear_visible(&world->radar);
     shroud_reveal_side(world, side_index);    /* 0x487730 */
 }
 

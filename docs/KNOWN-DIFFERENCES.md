@@ -123,10 +123,6 @@ or a port-only behaviour; the owner decides whether it stays),
   redraw, cleared by the load at `0x429bb8`); the port draws the whole
   sidebar every frame. `0x50efcc..0x50efeb` (32 bytes) have no instruction
   referring to them in `text.asm`; the port has nothing to keep for them.
-- **open — 16-bit radar colours.** `SetPixelOnRadar16` (`0x44b190`) and
-  the unit dots of `0x40d800` use exact 16-bit constants (`0x432b97..`,
-  side colours `0x78e058`); the port shows the 8-bit entries through the
-  palette. The view frame and the worm dots are exact.
 - **no difference — sell-mode capture.** The capture path of sell mode
   on another side's building (`0x42cf68`, `0x4565f0`) needs byte
   `0x4e6cc8` at 0, which is 1 in the file and never written; it is dead
@@ -233,10 +229,6 @@ or a port-only behaviour; the owner decides whether it stays),
   (`0x415310` ..); the port's callers (tool tips, menus, score panel,
   credits page) pass the nearest palette index, shown through the palette.
   The 'FontCol' lines and the selection marks already use exact words.
-- **open — radar colours from the unpatched palette.** The worm dot and
-  the view frame of the radar (`src/interface/hud.c`, 0x40d800) match
-  against PALETTE.BIN without the house colours; BuildInterfaceColours
-  (`0x432aa0`) searches `gPalette_794170`, the patched palette.
 - **open — the placement click on row 0.** The footprint is drawn from
   map row 1 when the pointer is on row 0 (`0x40fe5e`); the click must
   place it there too (09 input-left-release-and-icons.md, `cy = 1`),

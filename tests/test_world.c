@@ -11,6 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* ColourToPixel16 on the 5:5:5 frame. */
+static uint16_t rgb15_of(int red, int green, int blue)
+{
+    return (uint16_t)(((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3));
+}
+
 static void test_rng(void)
 {
     Rng rng;
@@ -156,7 +162,7 @@ static void test_shroud(void)
     unsigned shape = map_cell(&world->map, 4, 4)->shroud & 0xf;
     EXPECT(shape >= 2 && shape <= 15);
     EXPECT(shroud_is_hidden(map_cell(&world->map, 0, 0)));
-    EXPECT(world->radar.visible[5 * 12 + 5] == world->radar.colours.sand && world->radar.visible[0] == 0);
+    EXPECT(world->radar.visible[5 * 12 + 5] == world->radar.colours.sand.index && world->radar.visible[0] == 0);
     /* 0x434bd1: an already revealed cell of the rectangle has its radar
        pixel copied again, a fully hidden one (shape 1) not */
     world->radar.full[5 * 12 + 5] = 77;
@@ -165,6 +171,50 @@ static void test_shroud(void)
     EXPECT(world->radar.visible[5 * 12 + 5] == 77 && world->radar.visible[0] == 0);
     shroud_reveal_all(&world->map, &world->radar);
     EXPECT(shroud_is_revealed(map_cell(&world->map, 0, 0)) && world->radar.visible[0] == 78);
+    free(world);
+    free(data);
+}
+
+/* The radar images (09 radar.md, 0x44b040 .. 0x44b220): the colours of
+   both depths, the repaint that blanks the shown images, and the two
+   pixel setters with their different tests. */
+static void test_radar_images(void)
+{
+    GameData *data = make_data();
+    for (int colour = 0; colour < 8; colour++) {
+        for (int entry = 0; entry < 16; entry++) data->house_colours[colour][entry] = (uint16_t)(colour * 100 + entry);
+    }
+    World *world = make_world(data, 12);
+    world->sides[3].colour = 5;
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    Radar *radar = &world->radar;
+    /* 0x44b090: 8-bit colour * 16 - 0x78, 16-bit word 8 of the ramp */
+    EXPECT(radar->colours.side[3].index == (uint8_t)(world->sides[3].colour * 16 - 0x78));
+    EXPECT(radar->colours.side[3].pixel == data->house_colours[world->sides[3].colour][8]);
+    /* 0x432aa0: the 16-bit colours from the 8-bit levels */
+    EXPECT(radar->colours.sand.pixel == rgb15_of(30, 30, 30) && radar->colours.spice.pixel == rgb15_of(100, 100, 100));
+    EXPECT(radar->colours.drive_on.pixel == rgb15_of(60, 50, 50) && radar->colours.rock.pixel == rgb15_of(70, 70, 70));
+    /* 0x44b220: a revealed cell is blank on the shown images after the repaint */
+    map_cell(&world->map, 2, 2)->shroud = 0;
+    radar_rebuild(radar, &world->map);
+    EXPECT(radar->visible[2 * 12 + 2] == 0 && radar->visible16[2 * 12 + 2] == 0);
+    EXPECT(radar->full[2 * 12 + 2] == radar->colours.sand.index && radar->full16[2 * 12 + 2] == radar->colours.sand.pixel);
+    /* an edge cell copied by the shroud code: 8-bit tests the shroud byte
+       (not 0: the shown pixel stays), 16-bit the shown pixel (not black:
+       it follows) */
+    map_cell(&world->map, 3, 3)->shroud = 0x25;
+    radar_copy_visible(radar, 3, 3);
+    radar_set_pixel_colour(radar, &world->map, 3, 3, radar->colours.spice);
+    EXPECT(radar->visible[3 * 12 + 3] == radar->colours.sand.index && radar->visible16[3 * 12 + 3] == radar->colours.spice.pixel);
+    EXPECT(radar->full[3 * 12 + 3] == radar->colours.spice.index && radar->full16[3 * 12 + 3] == radar->colours.spice.pixel);
+    /* a revealed cell never copied: 8-bit shows the change, 16-bit (still black) not */
+    radar_set_pixel_colour(radar, &world->map, 2, 2, radar->colours.spice);
+    EXPECT(radar->visible[2 * 12 + 2] == radar->colours.spice.index && radar->visible16[2 * 12 + 2] == 0);
+    /* the load (0x429f54): only cells with shroud byte 0 come back */
+    uint8_t side_colour[SIDE_COUNT];
+    for (int side = 0; side < SIDE_COUNT; side++) side_colour[side] = world->sides[side].colour;
+    radar_reload(radar, &world->map, &data->palette, (const uint16_t (*)[16])data->house_colours, side_colour);
+    EXPECT(radar->visible16[2 * 12 + 2] == radar->colours.sand.pixel && radar->visible16[3 * 12 + 3] == 0);
     free(world);
     free(data);
 }
@@ -365,6 +415,7 @@ int main(void)
     test_pool();
     test_credits();
     test_shroud();
+    test_radar_images();
     test_specials_and_bullets();
     test_spice_fitted_at_start();
     test_explosion();

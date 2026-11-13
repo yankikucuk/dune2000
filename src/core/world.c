@@ -277,7 +277,7 @@ void world_start(World *world, const MissionFile *mission, uint8_t local_side, G
     world->crates_enabled = type == GAME_SKIRMISH;
     world->crate_limit = 0;
     world_resolve_specials(world);
-    radar_setup(&world->radar, &world->map, &world->data->palette, side_colour);
+    radar_setup(&world->radar, &world->map, &world->data->palette, (const uint16_t (*)[16])world->data->house_colours, side_colour);
     radar_rebuild(&world->radar, &world->map);
     /* Starting cash goes into the cash pool (0x454c40). */
     for (int i = 0; i < SIDE_COUNT; i++) {

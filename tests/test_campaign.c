@@ -157,7 +157,13 @@ static void test_outcome_and_save(void)
     SaveHeader read_header;
     EXPECT(save_game_read(path, copy, &read_header) && read_header.scroll_x == 123 && copy->ticks == world->ticks);
     EXPECT(memcmp(&copy->sides[0], &world->sides[0], sizeof(Side)) == 0 && copy->data == data);
-    EXPECT(memcmp(copy, world, sizeof *world) == 0);           /* the whole image */
+    /* the whole image, but for the radar, which the load repaints and
+       shows only on cells with shroud byte 0 (0x429ebc .. 0x429ffe) */
+    uint8_t side_colour[SIDE_COUNT];
+    for (int side = 0; side < SIDE_COUNT; side++) side_colour[side] = world->sides[side].colour;
+    EXPECT(memcmp(copy->radar.full, world->radar.full, sizeof world->radar.full) == 0);
+    radar_reload(&world->radar, &world->map, &data->palette, (const uint16_t (*)[16])data->house_colours, side_colour);
+    EXPECT(memcmp(copy, world, sizeof *world) == 0);
     /* the loaded game goes on exactly like the one it was saved from */
     World *ahead = calloc(1, sizeof *ahead);
     memcpy(ahead, world, sizeof *world);
