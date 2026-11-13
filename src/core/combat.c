@@ -1533,7 +1533,7 @@ void unit_cloak_tick(World *world, int side, Unit *unit, int x, int y)
 
 /* 0x487b30: a vehicle crushes a soldier. No "unit lost" voice; the
    soldier's side books the loss, the crusher's side the kill (own
-   soldiers too), the soldier dies in animation 13 with S_CRUSHMAN, is
+   soldiers too, and in its per-template table), the soldier dies in animation 13 with S_CRUSHMAN, is
    marked used up and leaves its infantry slots at once. */
 static void crush_soldier(World *world, int victim_side, GameObject *object, int killer_side, uint16_t killer_index)
 {
@@ -1544,6 +1544,10 @@ static void crush_soldier(World *world, int victim_side, GameObject *object, int
     Side *victim = &world->sides[victim_side];
     victim->units_lost++;
     victim->units_lost_per_template[unit->template_index]++;
+    /* 0x487baa..0x487bb7: the crusher's side counts the kill at index
+       killer side + template * 8 (its own side, where DamageTiles uses the
+       victim's) */
+    world->sides[killer_side].units_killed_per_victim[killer_side + unit->template_index * SIDE_COUNT]++;
     world->sides[killer_side].enemy_units_destroyed++;
     unit_set_animation(world, unit, ANIMATION_DEATH_LAST);
     unit_kill(world, victim_side, object->index);

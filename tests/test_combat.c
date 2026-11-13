@@ -315,6 +315,9 @@ static void test_crush_and_cloak(void)
     unit_order_move(world, &world->sides[0], side_object(&world->sides[0], tank), 8, 6);
     run(world, 200);
     EXPECT(world->sides[1].lists[OBJECT_UNIT].count == 0 && world->sides[1].units_lost == 1);
+    /* 0x487baa: the crusher's table, index crusher side + template * 8 */
+    EXPECT(world->sides[0].units_killed_per_victim[0 + INFANTRY * SIDE_COUNT] == 1);
+    EXPECT(world->sides[0].units_killed_per_victim[1 + INFANTRY * SIDE_COUNT] == 0);
     (void)foot;
     uint16_t fremen = unit_spawn(world, 1, FREMEN, 12, 12, 12, 12, 0, 0);
     Unit *unit = &side_object(&world->sides[1], fremen)->as.unit;
