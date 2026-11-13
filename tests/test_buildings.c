@@ -222,14 +222,19 @@ static void test_power_details(void)
     World *world = make_world(data, 24, 5000);
     Side *side = &world->sides[0];
     run(world, 2);
-    EXPECT(side->power_ratio == 0 && side->shown_power_ratio == 0);
+    /* 0x40d0c5 quirk: the unshown 0xffff counts as 0, so with no power the
+       bar never stores and the ratio stays unshown */
+    EXPECT(side->power_ratio == 0 && side->shown_power_ratio == POWER_RATIO_UNSHOWN);
     building_spawn(world, 0, YARD, 2, 2, true, false, true);
     uint16_t windtrap = building_spawn(world, 0, WINDTRAP, 8, 2, true, false, true);
     Building *trap = &side_object(side, windtrap)->as.building;
     trap->hit_points = data->templates.buildings[WINDTRAP].hit_points * 409 / 1000;   /* 40.9 % -> 40 % */
     run(world, 1);
     EXPECT(side->power_supply == 40 + 200 && side->power_demand == 30 + 200 && side->power_ratio == 104);
-    while (world_next_message(world) != MESSAGE_NONE) {}
+    bool up = false;
+    GameMessage message;
+    while ((message = world_next_message(world)) != MESSAGE_NONE) up |= message == MESSAGE_POWER_UP;
+    EXPECT(!up && side->shown_power_ratio == 104);    /* the first rise from "unshown" is silent */
     trap->hit_points = 1;    /* below 1 %: nothing, the ratio collapses */
     run(world, 1);
     bool down = false, low = false;

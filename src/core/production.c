@@ -996,8 +996,14 @@ static void power_transition_sounds(World *world, Side *side)
             }
         }
     }
-    /* the power bar (0x40d1e4) remembers the ratio it drew, at most its height */
-    side->shown_power_ratio = ratio < POWER_BAR_HEIGHT ? ratio : POWER_BAR_HEIGHT;
+    /* the power bar (DrawPowerBar 0x40d070) remembers the ratio it drew, at
+       most its height; it returns before the store when the ratio equals
+       the one shown (0x40d0c5), and the unshown 0xffff counts as 0 there,
+       so with no power the bar stays "unshown" (and the next rise is
+       silent) until the ratio is above 0 (original quirk) */
+    int32_t drawn = ratio < POWER_BAR_HEIGHT ? ratio : POWER_BAR_HEIGHT;
+    int32_t before = shown == POWER_RATIO_UNSHOWN ? 0 : shown;
+    if ((uint32_t)ratio != (uint32_t)before) side->shown_power_ratio = drawn;
 }
 
 /* UpdatePower (0x455920): producers (template +0x3c negative) give |power|

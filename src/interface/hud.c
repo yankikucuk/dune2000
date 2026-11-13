@@ -792,7 +792,7 @@ static void draw_power_bar(Framebuffer *buffer, const World *world, const Interf
    PAGE_INGAME or GAMEMESSAGE is open, which only network play opens. */
 static void draw_timer_and_messages(Framebuffer *buffer, const Interface *interface, const World *world, const HudAssets *assets)
 {
-    if (world->mission_timer >= 0) {
+    if (world->mission_timer != -1) {    /* 0x40ce10 */
         char text[32];
         int seconds = world->mission_timer / 25;
         snprintf(text, sizeof text, "%02d:%02d", seconds / 60, seconds % 60);
