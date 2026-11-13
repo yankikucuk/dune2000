@@ -70,6 +70,10 @@ void skirmish_choose_colours(World *world, const SkirmishOptions *options)
         colours[slot] = colour;
     }
     for (int slot = 0; slot < SKIRMISH_COLOUR_SLOTS; slot++) world->sides[slot].colour = colours[slot];
+    /* SetupSideColours (0x44ad04) reads every side's colour from its player
+       slot (0x6b1dbd + side * 0x3c) in a skirmish; slots 6 and 7 are never
+       filled, so those sides get colour 0 */
+    for (int side = SKIRMISH_COLOUR_SLOTS; side < SIDE_COUNT; side++) world->sides[side].colour = 0;
 }
 
 /* LoadObjectives 0x437a19..0x437ac6 for a skirmish: the houses chosen in

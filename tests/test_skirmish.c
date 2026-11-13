@@ -173,6 +173,8 @@ int main(void)
         }
     }
     for (int slot = 0; slot < SKIRMISH_COLOUR_SLOTS; slot++) EXPECT(coloured->sides[slot].colour == expected[slot]);
+    /* sides 6 and 7 have no player slot: colour 0 (0x44ad04, rig round 2) */
+    EXPECT(coloured->sides[6].colour == 0 && coloured->sides[7].colour == 0);
     EXPECT(coloured->rng.seed == replay.seed);
     free(coloured);
 
