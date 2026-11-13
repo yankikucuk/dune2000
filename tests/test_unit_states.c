@@ -1,0 +1,241 @@
+/* UpdateUnit and its helpers checked against the engine-spec-v2
+   transcription of area 3 (docs/coverage-v2/units.md): one test per
+   behaviour that the comparison changed. Synthetic templates only. */
+#include "core/building.h"
+#include "core/combat.h"
+#include "core/side.h"
+#include "core/transport.h"
+#include "core/unit.h"
+#include "core/world.h"
+#include "test_support.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define TRIKE 0
+#define INFANTRY 1
+#define HARVESTER 2
+#define CARRYALL 3
+#define REFINERY_TEMPLATE 0
+
+static GameData *make_data(void)
+{
+    GameData *data = calloc(1, sizeof *data);
+    Templates *t = &data->templates;
+    t->unit_count = 4;
+    t->units[TRIKE].hit_points = 100;
+    t->units[TRIKE].speed = 4 << 16;
+    t->units[TRIKE].primary_weapon = 0xff;
+    t->units[TRIKE].secondary_weapon = 0xff;
+    t->units[TRIKE].turret_element = -1;
+    t->units[INFANTRY] = t->units[TRIKE];
+    t->units[INFANTRY].infantry = 1;
+    t->units[INFANTRY].body_turn_delay = 3;
+    t->units[HARVESTER] = t->units[TRIKE];
+    t->units[HARVESTER].special_kind = KIND_HARVESTER;
+    t->units[CARRYALL] = t->units[TRIKE];
+    t->units[CARRYALL].special_kind = KIND_CARRYALL;
+    for (int i = 0; i < 4; i++) {
+        for (int f = 0; f < 32; f++) t->units[i].facing_frame[f] = (uint8_t)f;
+    }
+    t->building_count = 1;
+    t->buildings[REFINERY_TEMPLATE].kind = 4;
+    t->buildings[REFINERY_TEMPLATE].exit_x = 1;
+    t->buildings[REFINERY_TEMPLATE].exit_y = 2;
+    t->buildings[REFINERY_TEMPLATE].height_px = 64;
+    t->buildings[REFINERY_TEMPLATE].rate_of_fire = 9;
+    for (int i = 0; i < 8; i++) for (int c = 0; c < 4; c++) data->speed.factor[i][c] = 1.0f;
+    for (int i = 0; i < 86; i++) t->special_ids[i] = 0xff;
+    return data;
+}
+
+static World *make_world(GameData *data, int size)
+{
+    World *world = calloc(1, sizeof *world);
+    world_init(world, data, 7);
+    world->map.width = size;
+    world->map.height = size;
+    for (int i = 0; i < size * size; i++) {
+        world->map.cells[i].flags = CELL_SAND | CELL_WALK_ON | CELL_DRIVE_ON | CELL_BUILD_ON;
+    }
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    return world;
+}
+
+static GameObject *spawn(World *world, int side, int template_index, int x, int y)
+{
+    uint16_t index = unit_spawn(world, side, template_index, x, y, x, y, 0, 0);
+    EXPECT(index != NO_OBJECT);
+    return side_object(&world->sides[side], index);
+}
+
+/* State 33 (0x481102): +0x29 counts down one per tick, then state 2. */
+static void test_wait_state_counts_down(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    GameObject *object = spawn(world, 0, TRIKE, 3, 3);
+    Unit *unit = &object->as.unit;
+    unit->state = UNIT_STATE_WAIT;
+    unit->cargo = 2;
+    unit_update(world, &world->sides[0], object);
+    EXPECT(unit->state == UNIT_STATE_WAIT && unit->cargo == 1);
+    unit_update(world, &world->sides[0], object);
+    EXPECT(unit->state == UNIT_STATE_WAIT && unit->cargo == 0);
+    unit_update(world, &world->sides[0], object);
+    EXPECT(unit->state == UNIT_STATE_IDLE);
+    free(world);
+    free(data);
+}
+
+/* AnimateInfantry 0x47c4b3: the fidget draw r of 0 or 1 picks sequence
+   14 + r (not "current + 14"); a soldier facing below 8 turns with
+   TurnBodyToward (0x47d7d0), which keeps the animation and reloads the
+   body turn delay. */
+static void test_infantry_fidget(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    GameObject *object = spawn(world, 0, INFANTRY, 3, 3);
+    Unit *unit = &object->as.unit;
+    /* a seed whose first draw is 1 modulo 400 */
+    uint32_t seed = 0;
+    for (;; seed++) {
+        Rng probe = {seed};
+        if (rng_next(&probe) % 400 == 1) break;
+    }
+    unit->facing = 12;
+    unit->animation_id = 0;
+    unit->animation_frame = 0;
+    unit->countdown = 2;
+    unit->ticks_since_hit = 0xff;
+    unit->prone = 0;
+    world->rng.seed = seed;
+    unit->state = UNIT_STATE_WAIT;
+    unit->cargo = 5;
+    unit_update(world, &world->sides[0], object);
+    EXPECT(unit->animation_id == 15 && unit->animation_frame == 22);
+    /* facing 2: one counter-clockwise step towards 8 is clockwise here,
+       the delay is reloaded from the template and the frame restarts */
+    unit->facing = 2;
+    unit->animation_id = 0;
+    unit->animation_frame = 0;
+    unit->countdown = 2;
+    unit->body_turn_countdown = 0;
+    world->rng.seed = seed;
+    unit_update(world, &world->sides[0], object);
+    EXPECT(unit->facing == 3 && unit->body_turn_countdown == 3 && unit->animation_id == 0 && unit->animation_frame == 0);
+    free(world);
+    free(data);
+}
+
+/* UpdateCloak 0x487850 with StartCloak 0x4877c0: a unit whose cloak
+   permission is gone while its fade still runs does not cloak again when
+   the fade ends. */
+static void test_cloak_needs_permission(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    GameObject *object = spawn(world, 0, TRIKE, 3, 3);
+    Unit *unit = &object->as.unit;
+    unit->flags &= ~(uint32_t)(UNIT_CAN_CLOAK | UNIT_HIDDEN);
+    unit->cloak_timer = 1;
+    unit->ticks_since_hit = 0xff;
+    unit->ticks_since_shot = 0xff;
+    unit_cloak_tick(world, 0, unit, unit->tile_x, unit->tile_y);
+    EXPECT(!(unit->flags & UNIT_HIDDEN) && unit->cloak_timer == 0);
+    /* with the permission the same tick cloaks it and starts the fade */
+    unit->flags |= UNIT_CAN_CLOAK;
+    unit->cloak_timer = 1;
+    unit_cloak_tick(world, 0, unit, unit->tile_x, unit->tile_y);
+    EXPECT((unit->flags & UNIT_HIDDEN) && unit->cloak_timer == 22);
+    free(world);
+    free(data);
+}
+
+/* State 8 at 0x48137f..0x4813b1: a refused straight move sets state 2 and
+   the standing test sets it again, so a state restored from +0x14 by the
+   first call is replaced by state 2 by the second. */
+static void test_move_to_tile_sets_end_state_twice(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 8);
+    GameObject *object = spawn(world, 0, TRIKE, 3, 3);
+    Unit *unit = &object->as.unit;
+    EXPECT(unit_set_state(world, object, UNIT_STATE_MOVE_TO_TILE));
+    unit->previous_state = UNIT_STATE_TRAVEL;
+    unit->destination_x = 3;
+    unit->destination_y = 3;
+    unit_update(world, &world->sides[0], object);
+    EXPECT(unit->state == UNIT_STATE_IDLE && unit->previous_state == 1);
+    free(world);
+    free(data);
+}
+
+/* 0x4a2a80: the refinery choice counts in each refinery's +0x37 byte. */
+static void test_least_used_refinery_counts_in_record(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 12);
+    Side *side = &world->sides[0];
+    uint16_t first = side_allocate(side, OBJECT_BUILDING);
+    uint16_t second = side_allocate(side, OBJECT_BUILDING);
+    side_object(side, first)->as.building.template_index = REFINERY_TEMPLATE;
+    side_object(side, second)->as.building.template_index = REFINERY_TEMPLATE;
+    side_object(side, first)->as.building.reload_countdown = 77;
+    GameObject *a = spawn(world, 0, HARVESTER, 2, 2);
+    GameObject *b = spawn(world, 0, HARVESTER, 4, 4);
+    GameObject *c = spawn(world, 0, HARVESTER, 6, 6);
+    /* the list is walked from its head, the newest record first */
+    uint16_t head = side_first(side, OBJECT_BUILDING);
+    uint16_t other = head == first ? second : first;
+    EXPECT(a->as.unit.refinery_index == head && b->as.unit.refinery_index == other && c->as.unit.refinery_index == head);
+    EXPECT(side_object(side, head)->as.building.reload_countdown == 1
+           && side_object(side, other)->as.building.reload_countdown == 1);
+    free(world);
+    free(data);
+}
+
+/* A carryall takes the request's saved state into +0x26 when it accepts
+   the job (0x48060d) and gives that byte to its passenger at the drop
+   (0x480b26), whatever the request holds by then. */
+static void test_carryall_drop_state_from_target_side(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 12);
+    Side *side = &world->sides[0];
+    side->live_carryalls = 1;
+    side->request_count = 1;
+    GameObject *carrier = spawn(world, 0, CARRYALL, 2, 2);
+    GameObject *tank = spawn(world, 0, TRIKE, 6, 6);
+    tank->as.unit.destination_x = 9;
+    tank->as.unit.destination_y = 9;
+    EXPECT(transport_request(world, side, tank, UNIT_STATE_TRAVEL));
+    Unit *unit = &carrier->as.unit;
+    EXPECT(!transport_carryall_idle(world, side, carrier));
+    EXPECT(unit->target_side == UNIT_STATE_TRAVEL && unit->state == UNIT_STATE_TRAVEL);
+    /* loaded over the drop cell at landing height */
+    side->requests[0].saved_state = UNIT_STATE_IDLE;
+    unit->flags |= UNIT_CARRIED;
+    tank->as.unit.flags |= UNIT_CARRIED;
+    tank->as.unit.state = 19;
+    unit->altitude = 10 << 16;
+    unit->tile_x = unit->next_tile_x = unit->destination_x = 5;
+    unit->tile_y = unit->next_tile_y = unit->destination_y = 5;
+    unit->state = UNIT_STATE_CARRYALL_JOB;
+    transport_carryall_job(world, side, carrier);
+    EXPECT(tank->as.unit.state == UNIT_STATE_TRAVEL && side->requests[0].status == REQUEST_FREE);
+    free(world);
+    free(data);
+}
+
+int main(void)
+{
+    test_wait_state_counts_down();
+    test_infantry_fidget();
+    test_cloak_needs_permission();
+    test_move_to_tile_sets_end_state_twice();
+    test_least_used_refinery_counts_in_record();
+    test_carryall_drop_state_from_target_side();
+    return 0;
+}

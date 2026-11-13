@@ -26,18 +26,14 @@ static CarryallRequest *request_of(Side *side, const Unit *carrier)
     return slot >= 0 && slot < CARRYALL_REQUEST_SLOTS ? &side->requests[slot] : NULL;
 }
 
-static int64_t tile_distance_squared(int ax, int ay, int bx, int by)
-{
-    int64_t dx = ax - bx, dy = ay - by;
-    return dx * dx + dy * dy;
-}
-
-/* 0x455bc0: the first free request slot, or NO_REQUEST when the unit
-   already waits (state 18), the side has no carryall (+0x245c0) or every
-   slot is taken. */
+/* 0x455bc0: the first free request slot, or NO_REQUEST when the side has
+   no carryall (+0x245c0) or every slot is taken. A unit that already
+   waits (state 18) gets slot 0 (xor al, al at 0x455bcc), free or not;
+   both callers test the state before, so the answer is never used. */
 static int free_request_slot(const Side *side, const Unit *unit)
 {
-    if (unit->state == UNIT_STATE_WAIT_CARRYALL || side->live_carryalls == 0) return NO_REQUEST;
+    if (unit->state == UNIT_STATE_WAIT_CARRYALL) return 0;
+    if (side->live_carryalls == 0) return NO_REQUEST;
     for (int i = 0; i < side->request_count; i++) {
         if (side->requests[i].status == REQUEST_FREE) return i;
     }
@@ -72,20 +68,30 @@ bool transport_request(World *world, Side *side, GameObject *object, int state)
     return true;
 }
 
+/* UnitCellDistanceSquared (0x4082e0): the unit's cell from its 16.16
+   position, divided toward zero, against a byte cell. */
+static uint32_t unit_cell_distance_squared(const Unit *unit, int x, int y)
+{
+    int32_t dx = (unit->x / 32) / 65536 - (x & 0xff);
+    int32_t dy = (unit->y / 32) / 65536 - (y & 0xff);
+    return (uint32_t)(dx * dx + dy * dy);
+}
+
 int transport_find_request(World *world, Side *side, const GameObject *carrier)
 {
+    /* 0x455d20 / 0x455d90: the first waiting request for which no other
+       idle carryall without a delivery flight is strictly nearer */
     const Unit *unit = &carrier->as.unit;
     for (int i = 0; i < side->request_count; i++) {
         const CarryallRequest *request = &side->requests[i];
         if (request->status != REQUEST_PENDING) continue;
-        int64_t mine = tile_distance_squared(unit->tile_x, unit->tile_y, request->pickup_x, request->pickup_y);
+        uint32_t mine = unit_cell_distance_squared(unit, request->pickup_x, request->pickup_y);
         bool nearest = true;
-        for (uint16_t j = side_first(side, OBJECT_UNIT); j != NO_OBJECT && nearest; j = side_object(side, j)->next) {
-            if (j == carrier->index) continue;
+        for (uint16_t j = side_first(side, OBJECT_UNIT); j != NO_OBJECT; j = side_object(side, j)->next) {
             const Unit *other = &side_object(side, j)->as.unit;
             if (template_of(world, other)->special_kind != KIND_CARRYALL || other->state != UNIT_STATE_IDLE
                 || (other->flags & UNIT_DELIVERY_FLIGHT)) continue;
-            if (tile_distance_squared(other->tile_x, other->tile_y, request->pickup_x, request->pickup_y) < mine) nearest = false;
+            if (unit_cell_distance_squared(other, request->pickup_x, request->pickup_y) < mine) nearest = false;
         }
         if (nearest) return i;
     }
@@ -143,7 +149,9 @@ bool transport_carryall_idle(World *world, Side *side, GameObject *carrier)
     if (unit->flags & UNIT_DELIVERY_FLIGHT) {
         if ((unit->flags & UNIT_CARRIED) && !(unit->flags & UNIT_LEAVING)) {
             /* 0x48049b: over the drop tile (next tile, +0x4c/+0x4d) the
-               descent starts through SetUnitState (0x486130) */
+               descent starts through SetUnitState (0x486130); not there
+               yet, it travels on (0x481473). Both paths leave UpdateUnit's
+               switch at once, without the idle target search */
             if (unit->next_tile_x == unit->destination_x && unit->next_tile_y == unit->destination_y) {
                 unit_set_state(world, carrier, UNIT_STATE_CARRYALL_JOB);
             } else {
@@ -152,12 +160,12 @@ bool transport_carryall_idle(World *world, Side *side, GameObject *carrier)
             return true;
         }
         if (!(unit->flags & UNIT_HEADING_TO_PICKUP)) leave_map(world, carrier);
-        return true;
+        return false;
     }
     if (unit->flags & UNIT_CARRIED) {
         /* loaded: set down once the next tile is the drop tile, else fly there */
         const CarryallRequest *request = request_of(side, unit);
-        if (request == NULL) return true;
+        if (request == NULL) return false;
         if (unit->next_tile_x == request->drop_x && unit->next_tile_y == request->drop_y) {
             unit_set_state(world, carrier, UNIT_STATE_CARRYALL_JOB);
         } else {
@@ -166,30 +174,32 @@ bool transport_carryall_idle(World *world, Side *side, GameObject *carrier)
             unit->destination_y = request->drop_y;
             unit_set_state(world, carrier, UNIT_STATE_TRAVEL);
         }
-        return true;
+        return false;
     }
     if (unit->flags & UNIT_HEADING_TO_PICKUP) {
         unit_set_state(world, carrier, UNIT_STATE_CARRYALL_JOB);    /* arrived over the waiting unit */
-        return true;
+        return false;
     }
     int slot = transport_find_request(world, side, carrier);
     if (slot == NO_REQUEST) {
         /* circle: the heading creeps round on the phase tick (0x4805b7) */
         if ((world->ticks & 7) == (uint32_t)(carrier->index & 7)) unit->turret_facing = (uint8_t)((unit->turret_facing + 1) & 31);
         unit_fly_to_target(world, side, carrier, true);
-        return true;
+        return false;
     }
     CarryallRequest *request = &side->requests[slot];
     unit->destination_x = request->pickup_x;
     unit->destination_y = request->pickup_y;
     unit->target_index = request->unit;
-    unit->target_side = side->index;
+    /* 0x48060d: +0x26 takes the low byte of the request's saved state
+       (entry +0x10); the passenger gets it as its state at the drop */
+    unit->target_side = (uint8_t)request->saved_state;
     unit->cargo = (uint8_t)slot;
     request->status = REQUEST_ASSIGNED;
     request->carrier = carrier->index;
     unit_set_state(world, carrier, UNIT_STATE_TRAVEL);
     unit->flags |= UNIT_HEADING_TO_PICKUP;
-    return true;
+    return false;
 }
 
 /* Lower the carrier; true when it reached the landing altitude. */
@@ -254,13 +264,13 @@ static void delivery_job(World *world, Side *side, GameObject *carrier)
    its saved state; its tile becomes a vehicle cell of the side and, for
    a soldier, the infantry side bits as well (the original marks no
    infantry slot); the slot is freed at once and the carrier climbs. */
-static void set_cargo_down(World *world, Side *side, GameObject *carrier, GameObject *cargo, CarryallRequest *request)
+static void set_cargo_down(World *world, Side *side, GameObject *carrier, GameObject *cargo)
 {
     Unit *unit = &carrier->as.unit;
     Unit *load = &cargo->as.unit;
     load->flags &= ~(uint32_t)UNIT_CARRIED;
     load->altitude = 0;
-    unit_set_state(world, cargo, request->saved_state);
+    unit_set_state(world, cargo, unit->target_side);    /* 0x480b26: the state kept in +0x26 */
     if (map_contains(&world->map, load->tile_x, load->tile_y)) {
         MapCell *cell = map_cell(&world->map, load->tile_x, load->tile_y);
         cell->flags = (cell->flags & ~(uint32_t)CELL_OCCUPANT_SIDE_MASK) | (uint32_t)side->index | CELL_VEHICLE_OR_BUILDING;
@@ -269,7 +279,8 @@ static void set_cargo_down(World *world, Side *side, GameObject *carrier, GameOb
         MapCell *cell = map_cell(&world->map, unit->tile_x, unit->tile_y);
         cell->flags = (cell->flags & ~(7u << CELL_INFANTRY_SIDE_SHIFT)) | ((uint32_t)side->index << CELL_INFANTRY_SIDE_SHIFT);
     }
-    request->status = REQUEST_FREE;
+    /* 0x480be2: the entry of +0x29 read unsigned (movzx) is freed */
+    side->requests[unit->cargo & 0x1f].status = REQUEST_FREE;
     unit->flags &= ~(uint32_t)UNIT_CARRIED;
     unit_set_state(world, carrier, UNIT_STATE_RISE);
 }
@@ -343,7 +354,7 @@ void transport_carryall_job(World *world, Side *side, GameObject *carrier)
     }
     if (!transport_descend(unit)) return;
     if (unit->flags & UNIT_CARRIED) {
-        if (request != NULL) set_cargo_down(world, side, carrier, cargo, request);
+        set_cargo_down(world, side, carrier, cargo);
         return;
     }
     pick_cargo_up(world, carrier, cargo, request);

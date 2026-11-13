@@ -23,6 +23,10 @@ add_executable(test_units test_units.c)
 target_link_libraries(test_units PRIVATE dune2000_core)
 add_test(NAME units COMMAND test_units)
 
+add_executable(test_unit_states test_unit_states.c)
+target_link_libraries(test_unit_states PRIVATE dune2000_core)
+add_test(NAME unit_states COMMAND test_unit_states)
+
 add_executable(test_terrain test_terrain.c)
 target_link_libraries(test_terrain PRIVATE dune2000_core)
 add_test(NAME terrain COMMAND test_terrain)

@@ -32,7 +32,9 @@ int transport_find_request(struct World *world, struct Side *side, const GameObj
 void transport_manage_requests(struct World *world, struct Side *side);
 
 /* The idle carryall logic of state 2 (0x480479..): take a request, fly
-   to the drop point, or circle. Returns true when it changed state. */
+   to the drop point, or circle. Returns true when the original leaves
+   UpdateUnit's switch at once (a loaded delivery carrier that starts its
+   descent or travels on), false when the idle target search follows. */
 bool transport_carryall_idle(struct World *world, struct Side *side, GameObject *carrier);
 
 /* State 21 for request jobs: pick up or set down the cargo. */

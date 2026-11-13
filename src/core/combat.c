@@ -1029,39 +1029,47 @@ static bool enemy_nearby(World *world, int x, int y, int side)
     return false;
 }
 
+/* StartCloak (0x4877c0): only a unit that can cloak; a fade under way
+   is reversed from where it stands. */
+static void start_cloak(Unit *unit)
+{
+    if (!(unit->flags & UNIT_CAN_CLOAK)) return;
+    unit->cloak_timer = unit->cloak_timer == 0 ? CLOAK_TRANSITION : (uint8_t)(CLOAK_TRANSITION - unit->cloak_timer);
+    unit->flags |= UNIT_HIDDEN;
+}
+
+/* UpdateCloak (0x487850), every unit every tick. */
 void unit_cloak_tick(World *world, int side, Unit *unit, int x, int y)
 {
     if (!(unit->flags & UNIT_CAN_CLOAK) && unit->cloak_timer == 0) {
         unit->flags &= ~(uint32_t)UNIT_HIDDEN;
         return;
     }
-    if ((unit->flags & UNIT_HIDDEN) && side != world->local_side) unit->selected = 0;
+    bool cloaked = (unit->flags & UNIT_HIDDEN) != 0;
+    if (cloaked && side != world->local_side) unit->selected = 0;
     if (unit->cloak_timer > 0) unit->cloak_timer--;
     if (unit->cloak_timer > 0) return;
     const UnitTemplate *template = unit_template(world, unit);
-    bool stay_visible = false;
-    if (unit->flags & UNIT_HIDDEN) {
-        bool fresh_hit = unit->ticks_since_hit < 5;
-        bool special_state = unit->state == STATE_SELF_DESTRUCT || unit->state == STATE_THUMPER;
-        if (fresh_hit || special_state || enemy_nearby(world, x, y, side)) {
-            unit->flags &= ~(uint32_t)UNIT_HIDDEN;      /* decloak 0x487800 */
-            unit->cloak_timer = CLOAK_TRANSITION;
-            stay_visible = true;
+    bool special_state = unit->state == STATE_SELF_DESTRUCT || unit->state == STATE_THUMPER;
+    bool handled = false;
+    if (cloaked) {
+        if (unit->ticks_since_hit < 5 || special_state || enemy_nearby(world, x, y, side)) {
+            unit_decloak(unit);
+            handled = true;
         }
     } else if (enemy_nearby(world, x, y, side)) {
-        stay_visible = true;
+        handled = true;
     }
-    if (unit->hit_points < template->hit_points / 3 && (unit->flags & UNIT_HIDDEN)) {
-        unit->flags &= ~(uint32_t)UNIT_HIDDEN;
-        unit->cloak_timer = CLOAK_TRANSITION;
+    /* 0x4878f7: below a third of the hit points (unsigned) a hidden unit shows itself */
+    if ((uint32_t)unit->hit_points < (uint32_t)template->hit_points / 3 && unit_is_hidden(unit)) {
+        unit_decloak(unit);
         return;
     }
-    if (stay_visible || (unit->flags & UNIT_HIDDEN)) return;
-    if (unit->ticks_since_hit < 5 || unit->state == STATE_SELF_DESTRUCT || unit->state == STATE_THUMPER) return;
+    if (handled || (unit->flags & UNIT_HIDDEN)) return;
+    if (unit->ticks_since_hit < 5 || special_state) return;
     if (unit->ticks_since_shot <= (template->rate_of_fire >> 3) + 1) return;
     if (unit->state == UNIT_STATE_WAIT_CARRYALL || unit->state == 19) return;
-    unit->flags |= UNIT_HIDDEN;        /* cloak 0x4877c0 */
-    unit->cloak_timer = CLOAK_TRANSITION;
+    start_cloak(unit);
 }
 
 /* ---- crushing ---- */

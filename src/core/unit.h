@@ -43,6 +43,7 @@ enum UnitState {
     UNIT_STATE_MCV_DEPLOY = 30,
     UNIT_STATE_SELF_DESTRUCT = 31,
     UNIT_STATE_THUMPER = 32,
+    UNIT_STATE_WAIT = 33,          /* counts +0x29 down, then 2 (0x481102) */
     UNIT_STATE_LAST = 33
 };
 

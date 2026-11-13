@@ -68,7 +68,16 @@ static const UnitTemplate *template_of(const World *world, const Unit *unit)
     return &world->data->templates.units[unit->template_index];
 }
 
+/* The explosion allocator 0x43e820 takes pixel positions as 16-bit words
+   and stores them shifted into 16.16 (01-foundations/objects.md); this
+   gives the 16.16 value it stores for a pixel. */
+static int32_t pixel_to_fixed(int pixel)
+{
+    return (int32_t)((uint32_t)(uint16_t)pixel << 16);
+}
+
 static void maybe_request_lift(World *world, Side *side, GameObject *object);
+static GameObject *object_by_index(World *world, int side, uint16_t index);
 static bool death_hand_flight(World *world, Side *side, GameObject *object);
 
 static bool is_air_kind(int kind)
@@ -247,19 +256,24 @@ static void infantry_fidget(World *world, Unit *unit)
         unit->prone = 0;
         unit->animation_id = ANIMATION_STAND;
     }
-    if (unit->ticks_since_hit == 0xff && rng_next(&world->rng) % 400 <= 1) {
-        /* TurnBody (0x47d7d0) one step towards a facing the fidget frames
-           are drawn for, then restart the current animation */
-        if (unit->facing < 8) {
-            unit_turn_body(world, unit, 8);
-            unit->animation_frame = (uint8_t)ANIMATION_RANGE[unit->animation_id < 16 ? unit->animation_id : 0][0];
-            return;
-        } else if (unit->facing > 24) {
-            unit_turn_body(world, unit, 24);
-            unit->animation_frame = (uint8_t)ANIMATION_RANGE[unit->animation_id < 16 ? unit->animation_id : 0][0];
-            return;
-        } else {
-            unit->animation_id += ANIMATION_FIDGET_OFFSET;
+    if (unit->ticks_since_hit == 0xff) {
+        /* 0x47c4b3: TurnBodyToward (0x47d7d0, not the ground turn 0x47c1e0)
+           one step towards a facing the fidget frames are drawn for, then
+           restart the current animation; facing 8 .. 24 picks fidget
+           sequence 14 + r for the draw r of 0 or 1 */
+        uint32_t roll = (uint32_t)rng_next(&world->rng) % 400u;
+        if (roll <= 1) {
+            if (unit->facing < 8) {
+                unit_turn_aircraft(world, unit, 8);
+                unit->animation_frame = (uint8_t)ANIMATION_RANGE[unit->animation_id < 16 ? unit->animation_id : 0][0];
+                return;
+            }
+            if (unit->facing > 24) {
+                unit_turn_aircraft(world, unit, 24);
+                unit->animation_frame = (uint8_t)ANIMATION_RANGE[unit->animation_id < 16 ? unit->animation_id : 0][0];
+                return;
+            }
+            unit->animation_id = (int32_t)roll + ANIMATION_FIDGET_OFFSET;
         }
     }
     id = unit->animation_id < 16 ? unit->animation_id : 0;
@@ -284,43 +298,70 @@ static void turret_sweep(World *world, Unit *unit)
 /* ---- creation ---- */
 
 /* 0x4a2a80: the refinery with the fewest harvesters assigned to it (the
-   first one on a tie), for a harvester that is being created. */
+   first one on a tie), for a harvester that is being created. The
+   original counts in each refinery's reload byte (+0x37, which a
+   refinery never uses otherwise): it is zeroed for every refinery, raised
+   once per harvester whose refinery slot names it, and compared unsigned
+   against 0xff; the counts stay in the records afterwards. */
 static uint16_t least_used_refinery(World *world, Side *side)
 {
+    bool any = false;
+    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
+        Building *building = &side_object(side, i)->as.building;
+        if (world->data->templates.buildings[building->template_index].kind != REFINERY_KIND) continue;
+        building->reload_countdown = 0;
+        any = true;
+    }
+    if (!any) return NO_OBJECT;
+    for (uint16_t u = side_first(side, OBJECT_UNIT); u != NO_OBJECT; u = side_object(side, u)->next) {
+        const Unit *unit = &side_object(side, u)->as.unit;
+        if (world->data->templates.units[unit->template_index].special_kind != KIND_HARVESTER) continue;
+        GameObject *refinery = object_by_index(world, side->index, unit->refinery_index);
+        if (refinery == NULL || refinery->kind != OBJECT_BUILDING) continue;
+        Building *building = &refinery->as.building;
+        if (world->data->templates.buildings[building->template_index].kind == REFINERY_KIND) building->reload_countdown++;
+    }
     uint16_t best = NO_OBJECT;
-    int best_count = 0xff;
+    uint8_t fewest = 0xff;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
         if (world->data->templates.buildings[building->template_index].kind != REFINERY_KIND) continue;
-        int count = 0;
-        for (uint16_t u = side_first(side, OBJECT_UNIT); u != NO_OBJECT; u = side_object(side, u)->next) {
-            const Unit *unit = &side_object(side, u)->as.unit;
-            if (world->data->templates.units[unit->template_index].special_kind == KIND_HARVESTER && unit->refinery_index == i) {
-                count++;
-            }
-        }
-        if (count < best_count) {
-            best_count = count;
+        if (building->reload_countdown < fewest) {
+            fewest = building->reload_countdown;
             best = i;
         }
     }
     return best;
 }
 
-uint16_t unit_nearest_refinery(World *world, Side *side, int x, int y)
+/* NearestBuildingOfClass (0x4a2b80): the side's building of a template
+   class nearest to (x, y) by Manhattan distance from its far corner
+   (+0x18 / +0x19), below 0x4000, the first one on a tie; NO_OBJECT when
+   there is none. The entry cell, the building's top-left tile (+0x16 /
+   +0x17) plus the template's offset bytes (+0x60 / +0x61), goes to
+   *dock_x / *dock_y, which stay untouched without a building. */
+static uint16_t nearest_building_of_kind(World *world, Side *side, int x, int y, int kind, int *dock_x, int *dock_y)
 {
     uint16_t best = NO_OBJECT;
     int best_distance = 0x4000;
     for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Building *building = &side_object(side, i)->as.building;
-        if (world->data->templates.buildings[building->template_index].kind != REFINERY_KIND) continue;
+        const BuildingTemplate *template = &world->data->templates.buildings[building->template_index];
+        if (template->kind != kind) continue;
         int distance = abs(building->far_x - x) + abs(building->far_y - y);
-        if (distance < best_distance) {
-            best_distance = distance;
-            best = i;
-        }
+        if (distance >= best_distance) continue;
+        best_distance = distance;
+        best = i;
+        *dock_x = (uint8_t)(building->origin_x + template->exit_x);
+        *dock_y = (uint8_t)(building->origin_y + template->exit_y);
     }
     return best;
+}
+
+uint16_t unit_nearest_refinery(World *world, Side *side, int x, int y)
+{
+    int dock_x = 0, dock_y = 0;
+    return nearest_building_of_kind(world, side, x, y, REFINERY_KIND, &dock_x, &dock_y);
 }
 
 /* 0x43d2fc .. 0x43d374: every unit except the carryall, frigate,
@@ -578,15 +619,6 @@ static bool at_dock(const Unit *unit, int dock_x, int dock_y)
     return (unit->flags & UNIT_BLOCK_TO_MARKED) && unit->next_tile_x == dock_x && unit->next_tile_y == dock_y;
 }
 
-static int spawn_explosion_at_unit(World *world, int side, int special_id, const Unit *unit)
-{
-    int type = world->data->templates.special_ids[special_id];
-    if (type == 0xff) {
-        return NO_OBJECT;
-    }
-    return explosion_spawn(world, side, type, unit->x, unit->y, unit->altitude, 0, 0, 0, 0);
-}
-
 /* ---- spice ---- */
 
 /* 0x4368e0. The original takes a half-open rectangle and clamps it to the
@@ -719,7 +751,7 @@ static void state_idle(World *world, Side *side, GameObject *object)
         unit->destination_y = (uint8_t)(rng_next(&world->rng) % (uint32_t)world->map.height);
         unit_set_state(world, object, UNIT_STATE_TRAVEL);
     } else if (template->special_kind == KIND_CARRYALL || template->special_kind == KIND_FRIGATE) {
-        transport_carryall_idle(world, side, object);
+        if (transport_carryall_idle(world, side, object)) return;
     }
     if (template->special_kind == KIND_HARVESTER) {
         if (map_spice_level(map_cell(&world->map, unit->tile_x, unit->tile_y)) > 0) {
@@ -731,6 +763,17 @@ static void state_idle(World *world, Side *side, GameObject *object)
     if (unit_is_hidden(unit)) return;
     if (unit_guard_fire(world, side, object)) return;
     turret_sweep(world, unit);
+}
+
+/* State 33 (0x481102): count +0x29 down one per tick, then state 2. */
+static void state_wait(World *world, GameObject *object)
+{
+    Unit *unit = &object->as.unit;
+    if (unit->cargo == 0) {
+        unit_set_state(world, object, UNIT_STATE_IDLE);
+        return;
+    }
+    unit->cargo--;
 }
 
 static void state_travel(World *world, Side *side, GameObject *object)
@@ -774,11 +817,13 @@ static void state_travel(World *world, Side *side, GameObject *object)
 
 static void state_move_to_tile(World *world, Side *side, GameObject *object)
 {
-    /* esMoveToTile (0x481240, spec 7.4): the occupant of the destination
-       decides first. Same-side infantry with a free slot (or the tile the
-       mover already reserved) and a hostile the mover may pass are
-       ignored; the mover itself is no obstacle; a friendly blocker is
-       asked to scatter; a hostile one is waited for. */
+    /* esMoveToTile (0x481240): UnitOnTile (0x4a1e70) at the destination's
+       top-left corner names the occupant. Same-side infantry next to an
+       infantry mover is ignored while the cell has a free sub-slot or is
+       the mover's reserved next tile; a hostile occupant is ignored when
+       CanUnitUseSquare (mode 0) lets the mover in; the mover itself is no
+       obstacle. A remaining friendly occupant is asked to scatter
+       (0x47fdc0), a hostile one is waited for. */
     Unit *unit = &object->as.unit;
     const UnitTemplate *template = template_of(world, unit);
     bool harvester = template->special_kind == KIND_HARVESTER;
@@ -787,32 +832,32 @@ static void state_move_to_tile(World *world, Side *side, GameObject *object)
         return;
     }
     int dest_x = unit->destination_x, dest_y = unit->destination_y;
-    uint32_t flags = map_cell(&world->map, dest_x, dest_y)->flags;
-    int occupant_side = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
-    GameObject *blocker = (flags & 0x3f8u) ? movement_unit_on_tile(world, occupant_side, dest_x, dest_y) : NULL;
-    if (blocker != NULL && occupant_side == side->index) {
-        bool both_infantry = template->infantry && template_of(world, &blocker->as.unit)->infantry;
-        if (both_infantry && (free_infantry_slot_mask(flags) != 0
-                              || (unit->next_tile_x == dest_x && unit->next_tile_y == dest_y))) {
+    int occupant_side = NO_SIDE;
+    GameObject *blocker = combat_unit_on_tile(world, dest_x * TILE_PIXELS, dest_y * TILE_PIXELS, false, &occupant_side);
+    if (blocker != NULL) {
+        if (occupant_side == side->index) {
+            if (template_of(world, &blocker->as.unit)->infantry && template->infantry
+                && (free_infantry_slot_mask(map_cell(&world->map, dest_x, dest_y)->flags) != 0
+                    || (unit->next_tile_x == dest_x && unit->next_tile_y == dest_y))) {
+                blocker = NULL;
+            }
+        } else if (world->diplomacy[side->index][occupant_side] != 0
+                   && can_unit_use_square(world, dest_x, dest_y, object, side->index, ROUTE_STRICT)) {
             blocker = NULL;
         }
-    } else if (blocker != NULL && world->diplomacy[side->index][occupant_side] != 0
-               && can_unit_use_square(world, dest_x, dest_y, object, side->index, ROUTE_STRICT)) {
-        blocker = NULL;
     }
     if (blocker == NULL || blocker == object) {
+        /* 0x48137f: a refused straight move sets the end state, and the
+           standing test below runs as well, so the state is set twice */
         if (!move_unit_simple(world, side, object, true, true)) {
             unit_set_state(world, object, harvester ? UNIT_STATE_HARVEST : UNIT_STATE_IDLE);
-            return;
         }
     } else if (world->diplomacy[side->index][occupant_side] == 0) {
         unit_scatter_on_tile(world, &world->sides[occupant_side], object, dest_x, dest_y);
     }
     /* 0x4813b1: a unit that is not mid-step gives up unless it still stands
        on a building cell (0x4854d0), so a unit leaving a factory keeps
-       waiting at the exit while one blocked in the open goes idle and stops
-       holding the tile it reserved (the barracks exit stayed shut for good
-       without this, which stalled the computer's unit production). */
+       waiting at the exit while one blocked in the open goes idle */
     if (unit->steps_left == 0 && !unit_on_building_cell(world, unit)) {
         unit_set_state(world, object, harvester ? UNIT_STATE_HARVEST : UNIT_STATE_IDLE);
     }
@@ -845,10 +890,9 @@ static void state_step_aside(World *world, Side *side, GameObject *object)
         for (int facing = 0; facing < 32; facing += 4) {
             int nx, ny;
             next_square_in_direction(unit->tile_x, unit->tile_y, facing, &nx, &ny);
-            if (!map_contains(&world->map, nx, ny)) continue;
-            uint32_t flags = map_cell(&world->map, nx, ny)->flags;
-            int occupant = (int)(flags & CELL_OCCUPANT_SIDE_MASK);
-            GameObject *neighbour = movement_unit_on_tile(world, occupant, nx, ny);
+            /* 0x4814c0: UnitOnTile at the cell's top-left corner */
+            int occupant = NO_SIDE;
+            GameObject *neighbour = combat_unit_on_tile(world, nx * TILE_PIXELS, ny * TILE_PIXELS, false, &occupant);
             if (neighbour == NULL || world->diplomacy[side->index][occupant] != 0) continue;
             if (!unit_can_be_displaced(world, neighbour, false)) continue;
             int state = neighbour->as.unit.state;
@@ -893,21 +937,12 @@ static void state_harvest(World *world, Side *side, GameObject *object)
             start_drive_to(world, unit, object, x, y);
             return;
         }
-        const Unit *occupant = NULL;
-        for (int s = 0; s < SIDE_COUNT && occupant == NULL; s++) {
-            const Side *owner = &world->sides[s];
-            for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object_const(owner, i)->next) {
-                const Unit *other = &side_object_const(owner, i)->as.unit;
-                if (other->tile_x == x && other->tile_y == y && !(s == side->index && i == object->index)) {
-                    occupant = other;
-                    break;
-                }
-            }
-        }
-        if (occupant != NULL && template_of(world, occupant)->special_kind != KIND_HARVESTER) {
+        int occupant_side = NO_SIDE;
+        GameObject *occupant = combat_unit_on_tile(world, (x & 0xff) << 5, (y & 0xff) << 5, false, &occupant_side);
+        if (occupant != NULL && template_of(world, &occupant->as.unit)->special_kind != KIND_HARVESTER) {
             start_drive_to(world, unit, object, x, y);
         } else {
-            unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
+            unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);    /* 0x4820a2: the target is kept */
         }
         return;
     }
@@ -948,9 +983,14 @@ static void state_harvest(World *world, Side *side, GameObject *object)
         radar_set_pixel_colour(&world->radar, &world->map, unit->tile_x, unit->tile_y, world->radar.colours.sand);
     }
     spice_redraw_tiles(world, unit->tile_x - 1, unit->tile_y - 1, unit->tile_x + 1, unit->tile_y + 1);
-    unit->cargo++;
     unit->countdown = (uint8_t)world->data->vars.harvest_load_spice_delay;
-    spawn_explosion_at_unit(world, side->index, SPECIAL_ID_HARVEST_DUST + unit->facing / 4, unit);
+    unit->cargo++;
+    /* 0x4819e4: the dust of the facing's eighth at the unit's pixel, on
+       the ground; types of 0x40 and up make none */
+    int dust = world->data->templates.special_ids[SPECIAL_ID_HARVEST_DUST + (unit->facing >> 2)];
+    if (dust < 0x40) {
+        explosion_spawn(world, side->index, dust, pixel_to_fixed(unit->x / 65536), pixel_to_fixed(unit->y / 65536), 0, 0, 0, 0, 0);
+    }
 }
 
 /* State 13 (0x481a9c): drive to the refinery's dock and start docking on
@@ -975,25 +1015,20 @@ static void state_return_to_refinery(World *world, Side *side, GameObject *objec
             unit->animation_frame = 0;
             unit_set_state(world, object, UNIT_STATE_ENTER_REFINERY);
         }
-        for (int s = 0; s < SIDE_COUNT; s++) {
-            Side *owner = &world->sides[s];
-            for (uint16_t i = side_first(owner, OBJECT_UNIT); i != NO_OBJECT; i = side_object(owner, i)->next) {
-                if (s == side->index && i == object->index) continue;
-                GameObject *other_object = side_object(owner, i);
-                Unit *other = &other_object->as.unit;
-                if (other->tile_x != dock_x || other->tile_y != dock_y) continue;
-                if (other->flags & (UNIT_CONSUMED | UNIT_CARRIED | UNIT_AIR)) continue;
-                if ((other->state == UNIT_STATE_IDLE || other->state == UNIT_STATE_HUNT)
-                    && world->diplomacy[side->index][s] == 0) {
-                    unit_set_state(world, other_object, UNIT_STATE_STEP_ASIDE);
-                }
-            }
+        /* 0x481ba9: UnitOnTile at the dock's top-left corner; an allied
+           unit there that may be moved and stands idle or hunts steps
+           aside (the mover itself included) */
+        int other_side = NO_SIDE;
+        GameObject *other = combat_unit_on_tile(world, (dock_x & 0xff) << 5, (dock_y & 0xff) << 5, false, &other_side);
+        if (other != NULL && unit_can_be_displaced(world, other, false)
+            && (other->as.unit.state == UNIT_STATE_IDLE || other->as.unit.state == UNIT_STATE_HUNT)
+            && world->diplomacy[side->index][other_side] == 0) {
+            unit_set_state(world, other, UNIT_STATE_STEP_ASIDE);
         }
     } else {
-        uint16_t found = unit_nearest_refinery(world, side, unit->tile_x, unit->tile_y);
+        int dock_x = 0, dock_y = 0;
+        uint16_t found = nearest_building_of_kind(world, side, unit->tile_x, unit->tile_y, REFINERY_KIND, &dock_x, &dock_y);
         if (found != NO_OBJECT) {
-            int dock_x, dock_y;
-            building_dock(world, &side_object(side, found)->as.building, &dock_x, &dock_y);
             unit->destination_x = (uint8_t)dock_x;
             unit->destination_y = (uint8_t)dock_y;
             unit->refinery_index = found;
@@ -1081,8 +1116,9 @@ static void state_unload(World *world, Side *side, GameObject *object)
     int type = world->data->templates.special_ids[SPECIAL_ID_REFINERY_SMOKE];
     if (type != 0xff && refinery != NULL) {
         const Building *building = &refinery->as.building;
-        explosion_spawn(world, side->index, type, building->x + (world->data->vars.refinery_explosion_offset_x << 16),
-                        building->y + (world->data->vars.refinery_explosion_offset_y << 16), 0, 0, 0, 0, 0);
+        explosion_spawn(world, side->index, type,
+                        pixel_to_fixed(building->x / 65536 + world->data->vars.refinery_explosion_offset_x),
+                        pixel_to_fixed(building->y / 65536 + world->data->vars.refinery_explosion_offset_y), 0, 0, 0, 0, 0);
     }
 }
 
@@ -1107,11 +1143,11 @@ static void state_leave_refinery(World *world, Side *side, GameObject *object)
         unit->destination_x = (uint8_t)sx;
         unit->destination_y = (uint8_t)sy;
     } else {
-        int fx, fy;
-        if (find_free_neighbour(world, object, side->index, &fx, &fy)) {
-            unit->destination_x = (uint8_t)fx;
-            unit->destination_y = (uint8_t)fy;
-        }
+        /* 0x482091: FindDropTarget (0x486510) round the current target */
+        int fx = unit->destination_x, fy = unit->destination_y;
+        delivery_landing_cell(world, side->index, &fx, &fy);
+        unit->destination_x = (uint8_t)fx;
+        unit->destination_y = (uint8_t)fy;
     }
     unit_set_state(world, object, UNIT_STATE_HARVESTER_DRIVE);
 }
@@ -1331,11 +1367,11 @@ static void state_leave_pad(World *world, Side *side, GameObject *object)
         return;
     }
     if (unit->countdown > 0) return;
-    int nx = unit->tile_x + (int)(rng_next(&world->rng) % 3) - 1;
-    int ny = unit->tile_y + (int)(rng_next(&world->rng) % 3) - 1;
-    if (!map_contains(&world->map, nx, ny)) return;
-    int occupant = (int)(map_cell(&world->map, nx, ny)->flags & CELL_OCCUPANT_SIDE_MASK);
-    GameObject *neighbour = movement_unit_on_tile(world, occupant, nx, ny);
+    /* 0x482c95: byte cells, so -1 wraps to 255 before UnitOnTile clamps it */
+    uint8_t nx = (uint8_t)((uint32_t)rng_next(&world->rng) % 3u + unit->tile_x - 1);
+    uint8_t ny = (uint8_t)((uint32_t)rng_next(&world->rng) % 3u + unit->tile_y - 1);
+    int occupant = NO_SIDE;
+    GameObject *neighbour = combat_unit_on_tile(world, nx << 5, ny << 5, false, &occupant);
     if (neighbour == NULL || neighbour == object || world->diplomacy[side->index][occupant] != 0) return;
     if (!unit_can_be_displaced(world, neighbour, false)) return;
     unit_set_state(world, neighbour, UNIT_STATE_STEP_ASIDE);
@@ -1652,25 +1688,6 @@ static void state_wait_carryall(World *world, Side *side, GameObject *object)
 }
 
 /* States 24 .. 26: the repair pad (spec 7.1.2). */
-/* 0x4a2b80: the side's building of a kind nearest to (x, y) by Manhattan
-   distance from its far corner (+0x18 / +0x19), below 0x4000, the first
-   one on a tie; NO_OBJECT when there is none. */
-static uint16_t nearest_building_of_kind(World *world, Side *side, int x, int y, int kind)
-{
-    uint16_t best = NO_OBJECT;
-    int best_distance = 0x4000;
-    for (uint16_t i = side_first(side, OBJECT_BUILDING); i != NO_OBJECT; i = side_object(side, i)->next) {
-        const Building *building = &side_object(side, i)->as.building;
-        if (world->data->templates.buildings[building->template_index].kind != kind) continue;
-        int distance = abs(building->far_x - x) + abs(building->far_y - y);
-        if (distance < best_distance) {
-            best_distance = distance;
-            best = i;
-        }
-    }
-    return best;
-}
-
 /* The arrival at the pad's dock (0x4828ed): "repair unit" and, without
    any credits, "low money" for the local side, then state 25. */
 static void arrive_at_repair_pad(World *world, Side *side, GameObject *object)
@@ -1705,9 +1722,8 @@ static void state_go_to_repair(World *world, Side *side, GameObject *object)
             return;
         }
     } else {
-        uint16_t found = nearest_building_of_kind(world, side, unit->tile_x, unit->tile_y, BUILDING_KIND_REPAIR_PAD);
+        uint16_t found = nearest_building_of_kind(world, side, unit->tile_x, unit->tile_y, BUILDING_KIND_REPAIR_PAD, &dock_x, &dock_y);
         if (found != NO_OBJECT) {
-            building_dock(world, &side_object(side, found)->as.building, &dock_x, &dock_y);
             unit->destination_x = (uint8_t)dock_x;
             unit->destination_y = (uint8_t)dock_y;
             unit->repair_pad_index = found;
@@ -2270,8 +2286,8 @@ static void vehicle_smoke(World *world, Side *side, Unit *unit, const UnitTempla
         int jitter_y = (int)(rng_next(&world->rng) & 3) - 2;
         int jitter_x = (int)(rng_next(&world->rng) & 7) - 4;
         int smoke = world->data->templates.special_ids[59];   /* 0x6cec53 */
-        explosion_spawn(world, side->index, smoke, (unit->x / 65536 + jitter_x) << 16, (unit->y / 65536 + jitter_y) << 16,
-                        unit->altitude, 0, 0, 0, 0);
+        explosion_spawn(world, side->index, smoke, pixel_to_fixed(unit->x / 65536 + jitter_x),
+                        pixel_to_fixed(unit->y / 65536 + jitter_y), unit->altitude, 0, 0, 0, 0);
     }
     if ((world->ticks & 3) == 0) unit->smoke_timer--;
 }
@@ -2287,6 +2303,8 @@ static void prologue(World *world, Side *side, GameObject *object)
            crawling, dying, fidgeting) advances here, once per tick in every
            state, not only while idle */
         infantry_fidget(world, unit);
+    } else {
+        unit->flags &= ~(uint32_t)UNIT_UNDER_VEHICLE;    /* 0x47fef7: every unit that is no soldier */
     }
     /* 0x47ff0b: regeneration below half (hp * 2 < max) every fourth tick */
     if ((unit->flags & UNIT_REGENERATES) && (uint32_t)unit->hit_points * 2 < (uint32_t)template->hit_points
@@ -2357,14 +2375,18 @@ bool unit_update(World *world, Side *side, GameObject *object)
     case UNIT_STATE_WORM_SLEEP: state_worm_sleep(world, side, object); break;
     case UNIT_STATE_SELF_DESTRUCT: state_self_destruct(world, side, object); break;
     case UNIT_STATE_THUMPER: state_thumper(world, side, object); break;
+    case UNIT_STATE_WAIT: state_wait(world, object); break;
     case 19: break;    /* being carried: the carrier moves the record */
     default:
-        turret_sweep(world, unit);
+        /* 0x4838a5: state 20 and states outside 2 .. 33 end the original
+           with 'Invalid unit state %d'; the port leaves the unit as it is */
         break;
     }
-    /* the common tail (0x4838b8): a loaded carryall carries its cargo along */
-    if ((unit->flags & UNIT_CARRIED) && (unit->flags & UNIT_AIR) && !(unit->flags & UNIT_DELIVERY_FLIGHT)
-        && template_of(world, unit)->special_kind == KIND_CARRYALL && unit->target_index != NO_OBJECT) {
+    /* the common tail (0x4838b8): a loaded carryall carries its cargo along.
+       The original stops with 'enemyIndex out of raneg (5)' when the
+       cargo slot is empty; the port skips the copy then */
+    if (template_of(world, unit)->special_kind == KIND_CARRYALL && !(unit->flags & UNIT_DELIVERY_FLIGHT)
+        && (unit->flags & UNIT_CARRIED) && unit->target_index != NO_OBJECT) {
         GameObject *cargo = side_object(side, unit->target_index);
         if (cargo->kind == OBJECT_UNIT && (cargo->as.unit.flags & UNIT_CARRIED)) {
             Unit *load = &cargo->as.unit;
