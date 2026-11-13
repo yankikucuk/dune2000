@@ -706,17 +706,24 @@ or a port-only behaviour; the owner decides whether it stays),
 - **kept as original — GuardBuilding passes the low byte of the target
   unit's index as the target side** (`0x404566`); no routine creates such
   a group.
-- **not applicable — the waypoint stage of attack groups.** Stage 7 is
-  never written (the only `+0x1d, 7` store, `0x487574`, is another
-  record), so the stage-7 branch of MonitorGroups (`0x403fb1`),
-  AttackChance `+0xf47`, GetEnemyBaseWaypoint (`0x407600`) and its
-  SendGroupToPoint are not ported.
+- **kept as original — dead paths.** Nothing in the original writes
+  stage 7 of an attack group (the only `+0x1d, 7` store, `0x487574`, is
+  another record) and ActivateAI clears GuardBuildings (`0x401fbb`), so
+  the stage-7 branch of MonitorGroups (`0x403fa9`, directAttackPercent
+  `+0xf47`, GetEnemyBaseWaypoint `0x407600` with its unused random draw)
+  and DoAttackApproachers (`0x406fe0`) never run in the retail game. The
+  port has them as transcribed, so a record image that holds such values
+  runs as the original would.
 - **not applicable — LetAITakeOver (`0x40a0c0`).** Called only through
   `0x4578e0` from the player-left handling of network games (`0x440747`,
   `0x44505f`); the port has no network play.
-- **unverified — x87 precision of the random spreads.** The original
-  multiplies in 80-bit registers (`0x401e2f`, `0x40346e`, `0x403596`); the
-  port uses doubles. Truncation could differ for rare values.
+- **unverified — x87 precision of the opponent's float arithmetic.** The
+  original computes the random spreads (`0x401e2f`, `0x40346e`,
+  `0x403596`), the unit and building choices and the sale test on the x87
+  stack; engine-spec-v2 reads them at the 53-bit precision the program
+  runs with (activation.md), which the port's doubles match. Should the
+  precision control be 64 bits, truncation could differ for rare
+  values.
 - **kept as original (original defect), unverified in play — a small
   building on a fully concreted site.** When every slab quadrant already
   is concrete (ConcreteAlready `0x408570`) and the last quadrant is cleared
@@ -751,10 +758,39 @@ or a port-only behaviour; the owner decides whether it stays),
   H4V1 sides 3 and 4 use 100 %. The port moves nothing and draws no
   random number; reproducing only the release of the units (without the
   stray write) is a possible decision.
-- **awaiting decision — more than 150 starting buildings (original
-  defect, not reproduced).** GetInitialBuildingPositions reports "Too many
-  initial buildings" at 150 and keeps writing past the table (`0x405555`);
-  the port stops at 150.
+- **awaiting decision — 150 starting buildings (original behaviour, not
+  reproduced).** GetInitialBuildingPositions ends the program with the
+  fatal error "Too many initial buildings for %s" when its count reaches
+  150 (`0x405555`); the port keeps the 150 entries and goes on.
+- **awaiting decision — ActivateAI's set-up check (not reproduced).**
+  Outside skirmish ActivateAI ends the program with an error when the
+  side's tech level or starting cash is 0 (`0x401d6e..0x401d79`); the port
+  activates the side.
+- **awaiting decision — a sixth defend area (original defect, not
+  reproduced).** ActivateAI appends the base box without a bound check
+  (`0x401fd1`): with five areas in the record the sixth lies in the next
+  side's record. The port does not append it then.
+- **awaiting decision — the DefendArea scan without rows (original
+  defect, not reproduced).** The scan computes `((ticks >> 5) + pass) %
+  rows` and never uses it (`0x4049ee`); for a grown area without rows the
+  division faults. The port does not make the division.
+- **awaiting decision — a raid without a side to attack (original
+  defect, not reproduced).** DoSaboteur and DoFremen pass the result of
+  GetBestSideToAttack to GetBestBuilding without testing it for 0xff
+  (`0x40949b`, `0x409606`), which reads side 0xff past the side table. The
+  port finds no building and merges the raid into the base group.
+- **kept as original (original defect), awaiting decision — "group -1"
+  of FindGroupForDelivery.** With every group in use and none deploying
+  the delivery, the 0xff result is sign-extended to group -1 (`0x406fa6`),
+  the record's own bytes `+0x00..+0x2b`: when byte `+0x26` is 0 they are
+  set up as a Deploying group (DefendArea flag, SquishInfantry, the
+  empty-queue counter, the cached target side and EnablePractice
+  change). The port does that; the callers' writes to group 0xff, past
+  the record (`0x4030fc`, `0x480954`, `0x4809a2`), are not made.
+- **awaiting decision — ItemReady with an empty unit icon list (not
+  reproduced).** The icon loop reads entry 0 before it tests the count
+  (`0x409247`), a stale value when the list is empty; the port keeps no
+  icon array and treats the class as not listed.
 - **awaiting decision — MonitorBuildings and reused pool records
   (port-only restriction).** The original marks an initial building dead
   when the pool record at its index is in state 17 (`0x40563f`), whatever

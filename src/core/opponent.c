@@ -739,7 +739,7 @@ static GameObject *best_unit(World *world, const Opponent *opponent, int target_
     for (uint16_t i = side_first(side, OBJECT_UNIT); i != NO_OBJECT; i = side_object(side, i)->next) {
         const Unit *unit = &side_object(side, i)->as.unit;
         float table = opponent_param_f32(opponent, P_ATTACK_UNIT_PRIORITY + unit->template_index * 4);
-        if (held >= (double)table) continue;    /* 0x4028d9 fcom: an unordered compare takes the unit */
+        if (held >= (double)table) continue;    /* 0x4028d3 fcom: an unordered compare takes the unit */
         int32_t dx = (x & 0xff) - unit_cell_x(unit), dy = (y & 0xff) - unit_cell_y(unit);
         uint32_t distance = (uint32_t)(int64_t)sqrt((double)(dx * dx + dy * dy));
         held = (double)distance * (double)opponent_param_f32(opponent, P_UNIT_DISTANCE_WEIGHT) + (double)table;
@@ -1787,8 +1787,8 @@ static bool idle_and_manned(World *world, Opponent *opponent, int group)
     return group_has_units(world, opponent, group);
 }
 
-#define WAYPOINT_RADIUS 0x160     /* radius column of the facing tables: 0xb0000 = 11 cells (0x4076b4) */
-#define WAYPOINT_WRAP 0xc0        /* a coordinate above it wrapped below 0 (0x4076d6) */
+#define WAYPOINT_RADIUS 0x160     /* radius column of the facing tables: 0xb0000 = 11 cells (0x407696) */
+#define WAYPOINT_WRAP 0xc0        /* a coordinate above it wrapped below 0 (0x4076da) */
 
 /* GetEnemyBaseWaypoint (0x407600): from (from_x, from_y) the point moves 11
    cells back along the facing from it towards (*x, *y), turned two facing
@@ -2256,7 +2256,7 @@ static int refinery_count(World *world, const Opponent *opponent)
 
 /* With every group taken FindGroupForDelivery sign-extends its 0xff to
    group -1, whose fields are the record's own bytes +0x00..+0x2b
-   (0x406fa7): when byte +0x26 (the third byte of the remembered base x)
+   (0x406fa6): when byte +0x26 (the third byte of the remembered base x)
    is 0 they are set up as a Deploying group - +0x26 = 1, +0x1d (the
    DefendArea flag) the slot, +0x1c (SquishInfantry) 13, +0x0c (the empty
    queue counter) 100 and the word +0x02 (the cached target side and
@@ -2361,7 +2361,7 @@ static void send_raid(World *world, Opponent *opponent, int group, int purpose)
     record->active = true;
     record->strength = purpose == PURPOSE_SABOTEUR ? 100 : group_strength(world, opponent, group);
     clear_marks(world, opponent);
-    mark_group(world, opponent, group, true);    /* 0x40951c / 0x409683: busy units too */
+    mark_group(world, opponent, group, true);    /* 0x40953f / 0x4096b2: busy units too */
     commence_operation(world, opponent, group);
     if (purpose == PURPOSE_SABOTEUR) clear_marks(world, opponent);
 }
@@ -2947,7 +2947,7 @@ static bool needs_building(const World *world, const Opponent *opponent, int typ
 static int best_building_to_build(World *world, Opponent *opponent)
 {
     Side *side = own_side(world, opponent);
-    uint32_t credits = credits_real(side);    /* 0x40786b: spice + cash, without the drips */
+    uint32_t credits = credits_real(side);    /* 0x407860: spice + cash, without the drips */
     uint32_t stash = (uint32_t)opponent_param_i32(opponent, P_CASH_STASH + JOB_BUILD_BUILDINGS * 4);
     bool practice = opponent_param_u8(opponent, P_ENABLE_PRACTICE) != 0;
     int best_type = -1;
@@ -2955,7 +2955,7 @@ static int best_building_to_build(World *world, Opponent *opponent)
     for (int type = 0; type < TYPE_COUNT; type++) {
         if (side->buildable_building[type] < 0) continue;
         int owned = side->buildings_of_type[type];
-        /* 0x4078a6: fild / fdiv at x87 precision, compared before it is
+        /* 0x4078c5: fild / fdiv at x87 precision, compared before it is
            stored as a float; an unordered compare counts as "below" */
         double score = (double)(owned + 1) / (double)opponent_param_f32(opponent, P_BUILD_RATIO + type * 4);
         if (!(credits > stash) && !opponent->pressure) continue;
@@ -3359,7 +3359,7 @@ static void do_protection(World *world, Opponent *opponent)
         if ((unit->flags & UNIT_PROTECTION_DONE) || unit->state == UNIT_STATE_WAIT_CARRYALL) continue;
         unit->flags |= UNIT_PROTECTION_DONE;
         bool airlifted = false;
-        /* 0x402c2b: only with a free pickup slot (0x455bc0) does the unit get
+        /* 0x402c33: only with a free pickup slot (0x455bc0) does the unit get
            the map centre and then the base position as its destination */
         if (rng_next(&world->rng) % 100 <= opponent_param_u8(opponent, P_AIRLIFT_PERCENTAGE)
             && transport_free_request_slot(side, unit) != NO_REQUEST) {
@@ -3595,7 +3595,7 @@ static void do_overrides(World *world, Opponent *opponent)
     if (!can_build) return;
     /* 0x4097a9: with no money at all the side is broke and stops here while
        it owns a refinery or has no harvester left */
-    uint32_t credits = credits_real(side);    /* 0x4097a9: spice + cash, without the drips */
+    uint32_t credits = credits_real(side);    /* 0x409794: spice + cash, without the drips */
     if (credits == 0) {
         opponent->broke = true;
         if (refinery_count(world, opponent) > 0 || side->live_harvesters == 0) return;

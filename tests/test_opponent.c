@@ -866,7 +866,7 @@ static void test_record_groups_travel(void)
 }
 
 /* Every money test of the opponent reads spice + cash only (CheckBerserk
-   0x40a408, DoOverrides 0x4097a9, CanBuildUnit 0x402381, ...): money
+   0x40a408, DoOverrides 0x409794, CanBuildUnit 0x40237e, ...): money
    still dripping in does not count, so a practice side without a
    refinery and with all its money in the drip goes berserk. */
 static void test_money_without_drips(void)
