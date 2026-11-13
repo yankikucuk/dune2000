@@ -962,6 +962,14 @@ are fixed.
   (`0x40620a`), divides a random number by a zero or negative defend-area
   width (`0x404713`) and reads cells off the map for a reversed area. The
   port treats such a diplomacy byte as 0, the range as 0, and moves nobody.
+  The rig (round 2, scenario `sk-base`, tick 5411) shows what the bullet
+  table read gives in play: index −1's range dword is `0x77aba4`, the
+  fourth MiscIcon image pointer (`g_77ab98[4]`, a heap address), so an
+  unarmed unit's chase is measured against `pointer >> 5` squared in 32
+  bits; the original's Harkonnen engineer kept its chase where the port's
+  range 0 drops it, and the two games part there (one extra
+  CommenceOperation and one extra random draw). Not reproducible without
+  the heap address.
 - **kept as original (original defect) — the unsigned random spread.**
   DoAttackBuildings (`0x403462`), CreateSplinterGroup (`0x40358a`) and
   GetBestBuilding (`0x40271f`) load the offset `k = R − rand % 2R` as a

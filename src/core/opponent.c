@@ -1244,7 +1244,9 @@ static uint32_t weapon_reach(const World *world, const Unit *unit, uint32_t *rea
 {
     const Templates *templates = &world->data->templates;
     const UnitTemplate *template = unit_template(world, unit);
-    /* an unarmed unit reads before the table in the original; range 0 here */
+    /* an unarmed unit reads before the table in the original (index -1:
+       the MiscIcon image pointer 0x77aba4, a heap address); range 0 here
+       (docs/KNOWN-DIFFERENCES.md, awaiting decision) */
     uint32_t range = template->primary_weapon != 0xff ? (uint32_t)templates->bullets[template->primary_weapon].range >> 5 : 0;
     if (template->secondary_weapon != 0xff) {
         uint32_t secondary = (uint32_t)templates->bullets[template->secondary_weapon].range >> 5;
