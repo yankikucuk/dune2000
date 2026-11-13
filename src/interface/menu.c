@@ -1940,6 +1940,23 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) globe_update(menu, page);
 }
 
+bool menu_continue_hold(MenuSystem *menu, unsigned now_ms, bool speech_playing)
+{
+    menu->now_ms = now_ms;    /* the score pause reads GetTickCount inside the loop (0x4271be) */
+    menu->speech_playing = speech_playing;
+    MenuPage *page = menu_top(menu);
+    switch (menu->hold) {
+    case MENU_HOLD_SCORE_PAUSE:
+        return score_continue_finish(menu, page);
+    case MENU_HOLD_GLOBE_SPEECH:
+        if (speech_playing) return true;
+        return globe_continue_reveal(menu, page);
+    default:
+        menu->hold = MENU_HOLD_NONE;
+        return false;
+    }
+}
+
 /* ---- drawing ----
 
    The original draws only the widgets marked for redraw onto a screen

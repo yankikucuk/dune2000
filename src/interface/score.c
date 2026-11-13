@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SCORE_PAUSE_MS 2000      /* 0x4271cb: two seconds after a phase */
 #define BAR_X 265                /* 0x4273b0 */
 #define BAR_HEIGHT 16
 #define BAR_WIDTH 100            /* dword 0x4d8e9c */
@@ -394,15 +393,50 @@ static bool count_step(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
     return true;
 }
 
-/* 0x427c70: every pair one short of its target, then counted to the end. */
+/* The count waits out a phase pause that has not lasted two seconds yet
+   (the test at the top of 0x427140). */
+static bool pause_running(const MenuSystem *menu, const ScoreScreen *screen)
+{
+    return screen->paused && menu->now_ms - screen->pause_start_ms < SCORE_PAUSE_MS;
+}
+
+/* The loop of 0x427ce1..0x427cfd: ScoreTally until it reports the end.
+   A phase pause makes the original spin in it until two seconds have
+   passed, drawing nothing and reading no input; that is a hold of the
+   whole program (MENU_HOLD_SCORE_PAUSE), continued by
+   score_continue_finish. Returns true while held. */
+static bool run_finish(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
+{
+    while (count_step(menu, screen, page)) {
+        if (pause_running(menu, screen)) {
+            menu->hold = MENU_HOLD_SCORE_PAUSE;
+            return true;
+        }
+    }
+    menu->hold = MENU_HOLD_NONE;
+    return false;
+}
+
+/* 0x427c70: every pair one short of its target, then counted to the end,
+   pauses included: each of the units and buildings phases ends with its
+   two-second pause again, and a pause already running is waited out. */
 static void finish_count(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
 {
     for (int i = 0; i < 3; i++) {
         if (screen->our_target[i] > 0) screen->our_shown[i] = screen->our_target[i] - 1;
         if (screen->their_target[i] > 0) screen->their_shown[i] = screen->their_target[i] - 1;
     }
-    screen->paused = false;
-    while (count_step(menu, screen, page)) screen->paused = false;
+    run_finish(menu, screen, page);
+}
+
+bool score_continue_finish(MenuSystem *menu, MenuPage *page)
+{
+    ScoreScreen *screen = menu->score;
+    if (screen == NULL || page == NULL) {
+        menu->hold = MENU_HOLD_NONE;
+        return false;
+    }
+    return run_finish(menu, screen, page);
 }
 
 static void add_table_text(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width,
@@ -491,8 +525,9 @@ static void build_table(MenuSystem *menu, ScoreScreen *screen, MenuPage *page)
 }
 
 /* Every frame of the score page (0x426f90): a requested finish counts to
-   the end at once, else one count step; when the count is over the high
-   score table is built once. */
+   the end within this update (holding the program through the phase
+   pauses), else one count step; when the count is over the high score
+   table is built once. */
 void score_update(MenuSystem *menu, MenuPage *page, const InputState *input)
 {
     (void)input;

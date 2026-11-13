@@ -69,6 +69,7 @@ typedef struct GlobeRevealOutput {
     int speech_group;                     /* 0..2: start that group's sample (0x4760c0 / 0x458760), -1 none */
     bool input_enabled;                   /* the argument of 0x459610 this frame */
     bool input_changed;                   /* 0x459610 was called */
+    bool waiting_for_speech;              /* a busy-wait loop of 0x4147d0 spins: the step stopped before it */
 } GlobeRevealOutput;
 
 typedef struct GlobeScreen {
@@ -103,9 +104,11 @@ void globe_paint(const GameData *data, int house, int mission, GlobeMap *map);
 void globe_reveal_start(GlobeReveal *reveal, const CampaignRecord *record);
 
 /* One menu frame of 0x414ad0. `speech_playing` is 0x78e16c (a voice is
-   queued or playing); while it is set a new speech group waits, as the
-   original's busy loops at 0x414879 / 0x41495f / 0x414a3f do, with the
-   screen standing still. */
+   playing). While it is set, a new speech group and the end of the reveal
+   wait in the original's busy loops (0x414879 / 0x41495f / 0x414a3f,
+   0x414a00): the step stops there with `waiting_for_speech` set and
+   changes nothing; called again once the speech has ended, it goes on
+   from that point. */
 void globe_reveal_step(GlobeReveal *reveal, const GlobeMap *map, bool speech_playing, GlobeRevealOutput *output);
 
 /* The marker position of offered region `region`: the record's (x, y) unless
@@ -114,8 +117,13 @@ void globe_marker_position(int region, int record_x, int record_y, int *x, int *
 
 void globe_open(MenuSystem *menu, MenuPage *page);
 void globe_close(MenuSystem *menu);
-/* The per-frame step 0x414520: cursor, reveal, markers. */
+/* The per-frame step 0x414520: cursor, reveal, markers. A speech wait of
+   the reveal sets menu->hold to MENU_HOLD_GLOBE_SPEECH and ends the step. */
 void globe_update(MenuSystem *menu, MenuPage *page);
+/* MENU_HOLD_GLOBE_SPEECH once the speech has ended (menu->speech_playing
+   clear): the step goes on after the wait (reveal, markers) and the hold
+   ends. Returns true while the speech still holds the program. */
+bool globe_continue_reveal(MenuSystem *menu, MenuPage *page);
 /* The click test 0x415030, from the mouse-down handler (0x41fbf6). */
 void globe_mouse_down(MenuSystem *menu, int x, int y);
 /* True while the reveal owns the screen: the page draws only the map (see globe_draw_map). */

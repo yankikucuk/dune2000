@@ -363,8 +363,9 @@ static void test_globe_reveal(void)
     /* 17 frames per region (0, 2, .. 32); a new group waits for the speech */
     for (int i = 0; i < 16; i++) globe_reveal_step(&reveal, &map, false, &output);
     EXPECT(reveal.shown_counter == GLOBE_FADE_LIMIT && reveal.current_region == 14);
-    globe_reveal_step(&reveal, &map, true, &output);
+    globe_reveal_step(&reveal, &map, true, &output);    /* 0x414a48 spins: the step stops there */
     EXPECT(reveal.current_region == 14 && !output.input_changed && reveal.shown_counter == GLOBE_FADE_LIMIT);
+    EXPECT(output.waiting_for_speech && output.speech_group < 0);
     globe_reveal_step(&reveal, &map, false, &output);
     /* then Atreides (2 now Harkonnen, so 3, 5, 6) in region order */
     EXPECT(reveal.current_region == 3 && output.speech_group == 1);
@@ -375,7 +376,7 @@ static void test_globe_reveal(void)
     EXPECT(step_until_change(&reveal, &map, false, &output) == 17 && reveal.current_region == 13);
     /* the end waits for the last speech too, then gives the input back */
     for (int i = 0; i < 17; i++) globe_reveal_step(&reveal, &map, true, &output);
-    EXPECT(reveal.stage == GLOBE_STAGE_REGION_FADE && !output.input_changed);
+    EXPECT(reveal.stage == GLOBE_STAGE_REGION_FADE && !output.input_changed && output.waiting_for_speech);    /* 0x414a12 */
     globe_reveal_step(&reveal, &map, false, &output);
     EXPECT(reveal.stage == GLOBE_STAGE_DONE && output.input_changed && output.input_enabled);
     const int expected[] = {14, 3, 5, 6, 2, 13};
@@ -474,10 +475,17 @@ static void test_globe_page(void)
     EXPECT(globe_revealing(menu) && !menu->input_enabled);
     menu_draw(menu, buffer);
     EXPECT(buffer->rgb[331 * SCREEN_WIDTH + 159] != row_pixel(menu, "Red"));   /* widgets covered */
+    /* a voice still speaks when the reveal ends: the update stops in the
+       busy loop 0x414a00 and holds the program until it is over */
+    menu->speech_playing = true;
     for (int i = 0; i < 9; i++) {
         frame(&input, 400, 360, i == 3, i == 4);
         menu_update(menu, &input, now += 16);
     }
+    EXPECT(globe_revealing(menu) && menu->hold == MENU_HOLD_GLOBE_SPEECH);
+    EXPECT(menu_find_widget(page, "region1anim") == NULL);
+    EXPECT(menu_continue_hold(menu, now += 700, true) && globe_revealing(menu));
+    EXPECT(!menu_continue_hold(menu, now += 16, false) && menu->hold == MENU_HOLD_NONE);
     EXPECT(!globe_revealing(menu) && menu->input_enabled && menu->pending == NAV_NONE);
     MenuWidget *marker = menu_find_widget(page, "region1anim");
     EXPECT(marker != NULL && menu_find_widget(page, "region2anim") == NULL);
@@ -1232,10 +1240,28 @@ int main(void)
     menu_update(menu, &input, now += 16);
     EXPECT(screen->our_shown[0] == 2 && screen->their_shown[0] == 2 && screen->our_shown[1] == 0);
     EXPECT(!screen->table_built && menu_find_widget(menu_top(menu), "high_scores") == NULL);
+    menu_take_requests(menu, requests, MENU_REQUESTS);
     frame(&input, 0, 0, false, false);
     input.pressed[KEY_ESCAPE] = true;
     menu_update(menu, &input, now += 16);       /* the flag, and the finish in the same update */
-    EXPECT(screen->our_shown[0] == 147 && screen->our_shown[1] == screen->our_target[1] && menu->page_count == 1);
+    /* 0x427c70: every pair one short, the units phase ends with its pause,
+       in which the finishing loop spins (0x427cf2): the program is held */
+    EXPECT(screen->our_shown[0] == 147 && screen->their_shown[0] == 3 && menu->page_count == 1);
+    EXPECT(screen->our_target[1] == 99 && screen->our_shown[1] == 98 && menu->hold == MENU_HOLD_SCORE_PAUSE);
+    unsigned held_from = now;
+    EXPECT(menu_continue_hold(menu, held_from + 1999, false) && screen->our_shown[1] == 98);
+    /* two seconds: the buildings phase's last step, then its own pause */
+    EXPECT(menu_continue_hold(menu, held_from + 2000, false) && screen->our_shown[1] == 99 && screen->their_shown[1] == 1);
+    EXPECT(menu_continue_hold(menu, held_from + 3999, false) && !screen->table_built);
+    /* the spice phase has nothing to count and no pause: the count is over */
+    EXPECT(!menu_continue_hold(menu, now = held_from + 4000, false) && menu->hold == MENU_HOLD_NONE);
+    EXPECT(screen->count_done && !screen->table_built);
+    int ticks = 0;
+    count = menu_take_requests(menu, requests, MENU_REQUESTS);
+    for (int i = 0; i < count; i++) {
+        if (requests[i].type == MENU_REQUEST_SAMPLE && strcmp(requests[i].text, "S_SCORETICK") == 0) ticks++;
+    }
+    EXPECT(ticks == 2);    /* the tick sound once per step: units, buildings */
     frame(&input, 0, 0, false, false);
     menu_update(menu, &input, now += 16);       /* the table */
     EXPECT(screen->table_built && menu_find_widget(menu_top(menu), "high_scores") != NULL);

@@ -198,7 +198,9 @@ static void pending_now(const GlobeReveal *reveal, const GlobeMap *map, bool pen
 
 /* The busy loops of 0x4147d0 wait for the playing speech before a group's
    first region (0x414879, 0x41495f, 0x414a3f) and before reporting the end
-   (0x414a00); the port holds the frame instead of blocking the program. */
+   (0x414a00). The whole program stands still in them; the menus report
+   the wait as a hold (MENU_HOLD_GLOBE_SPEECH) and the application keeps
+   the window alive until the speech has ended. */
 static bool must_wait_for_speech(const GlobeReveal *reveal, int region, int group, bool speech_playing)
 {
     if (!speech_playing) return false;
@@ -233,7 +235,10 @@ static bool advance_reveal(GlobeReveal *reveal, const GlobeMap *map, bool speech
     pending_now(reveal, map, pending);
     int group;
     int region = next_pending_region(reveal, map, pending, &group);
-    if (must_wait_for_speech(reveal, region, group, speech_playing)) return false;
+    if (must_wait_for_speech(reveal, region, group, speech_playing)) {
+        output->waiting_for_speech = true;
+        return false;
+    }
     reveal->counter = 0;
     if (region == 0) finish_reveal(reveal, output);
     else {
@@ -248,6 +253,7 @@ void globe_reveal_step(GlobeReveal *reveal, const GlobeMap *map, bool speech_pla
     output->speech_group = -1;
     output->input_changed = false;
     output->input_enabled = true;
+    output->waiting_for_speech = false;
     if (reveal->stage == GLOBE_STAGE_DONE) return;
     if (reveal->counter > GLOBE_FADE_LIMIT && !advance_reveal(reveal, map, speech_playing, output)) return;
     if (reveal->stage == GLOBE_STAGE_DONE) return;
@@ -348,8 +354,9 @@ static void request_speech(MenuSystem *menu, const GlobeScreen *globe, int group
 {
     const CampaignRecord *record = &menu->data->campaign[globe->house * 10 + globe->mission];
     const char *sample = record->voice_sample[group];
-    /* 0x4148c5: "NONE" plays nothing; 0x4149dc queues the voice (0x458760(id, 0, 0, 0)) */
-    if (strcmp(sample, "NONE") != 0) menu_request(menu, MENU_REQUEST_VOICE, sample, 0);
+    /* 0x4148c5: "NONE" plays nothing; 0x4149dc queues the voice
+       (0x458760(id, 0, 0, 0)) and UpdateSpeech starts it at once (0x4149f4) */
+    if (strcmp(sample, "NONE") != 0) menu_request(menu, MENU_REQUEST_VOICE, sample, 1);
 }
 
 /* 0x414584..0x4147b3: region1anim / region2anim with the player's house
@@ -370,16 +377,39 @@ static void create_markers(MenuSystem *menu, MenuPage *page, GlobeScreen *globe)
     globe->markers_pending = false;
 }
 
+/* The reveal's part of 0x414520 (AnimateGlobe 0x414ad0, then the
+   markers). Returns true when a speech wait holds the program. */
+static bool run_reveal(MenuSystem *menu, MenuPage *page, GlobeScreen *globe)
+{
+    GlobeRevealOutput output;
+    globe_reveal_step(&globe->reveal, &globe->map, menu->speech_playing, &output);
+    if (output.waiting_for_speech) {
+        menu->hold = MENU_HOLD_GLOBE_SPEECH;
+        return true;
+    }
+    menu->hold = MENU_HOLD_NONE;
+    if (output.speech_group >= 0) request_speech(menu, globe, output.speech_group);
+    if (output.input_changed) menu_set_input_enabled(menu, output.input_enabled);
+    if (globe->markers_pending && globe->reveal.stage == GLOBE_STAGE_DONE) create_markers(menu, page, globe);
+    return false;
+}
+
 void globe_update(MenuSystem *menu, MenuPage *page)
 {
     GlobeScreen *globe = menu->globe;
     if (globe == NULL) return;
     menu->cursor_id = offered_variant_at(globe, menu->mouse_x, menu->mouse_y) > 0 ? GLOBE_ATTACK_CURSOR : 0;
-    GlobeRevealOutput output;
-    globe_reveal_step(&globe->reveal, &globe->map, menu->speech_playing, &output);
-    if (output.speech_group >= 0) request_speech(menu, globe, output.speech_group);
-    if (output.input_changed) menu_set_input_enabled(menu, output.input_enabled);
-    if (globe->markers_pending && globe->reveal.stage == GLOBE_STAGE_DONE) create_markers(menu, page, globe);
+    run_reveal(menu, page, globe);
+}
+
+bool globe_continue_reveal(MenuSystem *menu, MenuPage *page)
+{
+    GlobeScreen *globe = menu->globe;
+    if (globe == NULL || page == NULL) {
+        menu->hold = MENU_HOLD_NONE;
+        return false;
+    }
+    return run_reveal(menu, page, globe);
 }
 
 void globe_mouse_down(MenuSystem *menu, int x, int y)

@@ -10,6 +10,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* The pause after the units and the buildings phase of the count
+   (0x4271cb: the count waits while GetTickCount minus the start is below
+   two seconds). */
+#define SCORE_PAUSE_MS 2000
+
 /* One 60-byte record of 0x7906d0. */
 typedef struct ScoreRecord {
     bool active;
@@ -74,6 +79,10 @@ void score_update(MenuSystem *menu, MenuPage *page, const InputState *input);
 /* Escape or Tab on the score page (0x424cb7, 0x424fca): the first one
    finishes the count and returns true; later ones return false. */
 bool score_finish_count(MenuSystem *menu);
+/* MENU_HOLD_SCORE_PAUSE at menu->now_ms: the finishing count of 0x427c70
+   goes on where its phase pause stopped it. Returns true while the pause
+   still holds the program; afterwards menu->hold is MENU_HOLD_NONE. */
+bool score_continue_finish(MenuSystem *menu, MenuPage *page);
 void score_draw(MenuSystem *menu, MenuPage *page, Framebuffer *buffer);
 
 /* The row order of the practice / multiplayer score table (0x426061..0x4260df):

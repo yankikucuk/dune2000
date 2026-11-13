@@ -188,7 +188,8 @@ typedef enum MenuRequestType {
     MENU_REQUEST_RESUME,               /* the in-game menu closed */
     MENU_REQUEST_MUSIC,                /* text = stem */
     MENU_REQUEST_SAMPLE,               /* text = samples.uib key */
-    MENU_REQUEST_VOICE,                /* text = samples.uib key, queued as speech (0x458760(id, 0, 0, 0)) */
+    MENU_REQUEST_VOICE,                /* text = samples.uib key, queued as speech (0x458760(id, 0, 0, 0));
+                                          value 1: UpdateSpeech right after it (the globe, 0x4149f4) */
     MENU_REQUEST_LANGUAGE,
     MENU_REQUEST_MOVIE,                /* text = movie file stem (text.uib value of the MOVIE widget), "" none */
     MENU_REQUEST_PLAY_TRACK,           /* the jukebox's PlayCDTrack: text = music stem */
@@ -201,6 +202,16 @@ typedef struct MenuRequest {
     char text[MENU_NAME_LENGTH];
     int value;
 } MenuRequest;
+
+/* A busy-wait loop of the original that a page update has entered: the
+   program stands still (no frame drawn, no input read, no music buffer
+   handed over) until the loop ends. The application keeps the window
+   alive meanwhile and calls menu_continue_hold. */
+typedef enum MenuHold {
+    MENU_HOLD_NONE = 0,
+    MENU_HOLD_SCORE_PAUSE,             /* FinishScoreCount 0x427cf2 inside a two-second phase pause */
+    MENU_HOLD_GLOBE_SPEECH             /* NextRevealRegion 0x414879, 0x41495f, 0x414a3f, 0x414a00 */
+} MenuHold;
 
 typedef enum MenuNavigation {
     NAV_NONE = 0, NAV_QUIT, NAV_BACK_AND_JUMP, NAV_BACK, NAV_GO_BACK, NAV_GO_BACK_AND_JUMP, NAV_JUMP,
@@ -250,7 +261,8 @@ typedef struct MenuSystem {
     uint16_t *screen_before;     /* the last frame shown, 5:5:5 (set by the application) */
     bool screen_before_valid;
     bool pressed_outside;        /* byte 0x790068: a press beside an in-game page, cleared by a right release */
-    bool speech_playing;         /* 0x78e16c: a speech sample is queued or playing (set by the application) */
+    bool speech_playing;         /* 0x78e16c: a speech sample is playing (set by the application) */
+    MenuHold hold;               /* the busy-wait loop the last update entered, MENU_HOLD_NONE none */
     int32_t previous_player_side; /* 0x7908b0: the side before the last gNetPlayerSide change (0x478640) */
 } MenuSystem;
 
@@ -278,6 +290,12 @@ bool menu_is_open(const MenuSystem *menu, const char *name);
 
 /* Feed one frame of input, advance animations, run the deferred navigation. */
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms);
+/* Go on with the busy-wait loop `menu->hold` names, at `now_ms`, with
+   the speech flag 0x78e16c as it is now (the caller runs the loop's
+   UpdateSpeech calls). When the loop ends, the rest of the page update it
+   interrupted runs and `hold` returns to MENU_HOLD_NONE. Returns true
+   while the program is still held. */
+bool menu_continue_hold(MenuSystem *menu, unsigned now_ms, bool speech_playing);
 /* Draw every page from the bottom up (0x424630). `over_game` pages leave the background alone. */
 void menu_draw(MenuSystem *menu, Framebuffer *buffer);
 
