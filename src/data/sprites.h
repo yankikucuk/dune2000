@@ -27,7 +27,7 @@ typedef struct SpriteIndex {
     int shroud[64];
     int crate[8];
     int marker[4];                         /* 0x77ab98.. (upgrade, carryall wait, ...) */
-    int crater[2][32];                     /* [rock/sand parity][variant] */
+    int crater[2][32];                     /* [column: 0 rock (flag 0x8000), 1 sand][variant] */
     int stealth[16];
     int unstealth[12];
     int unit[MAX_GRAPHICS_ELEMENTS][UNIT_ANIMATION_ROWS][UNIT_ROTATIONS];

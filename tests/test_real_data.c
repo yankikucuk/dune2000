@@ -28,6 +28,9 @@ int main(void)
     EXPECT(templates_find_unit_type(t, "HARVESTER") == 8);
     EXPECT(templates_find_building_type(t, "REFINERY") == 7);
     EXPECT(strcmp(data->armour.class_name[1], "WALL") == 0 && data->armour.warhead_count == 14);
+    /* SPEED.BIN's eight 0x20-byte class names (0x4ddef0) */
+    EXPECT(strcmp(data->speed.class_name[1], "Tracked") == 0 && strcmp(data->speed.class_name[3], "Flying") == 0);
+    EXPECT(data->speed.class_name[4][0] == 0 && data->speed.factor[2][2] == 0.5f);
     EXPECT(data->vars.harvest_blob_value == 100 && data->vars.starport_frigate_delay == 1500);
     /* order 48 takes the palace items from special ids 0x6cec2a .. 0x6cec2d
        and calls NumberOfFremen (VARS.BIN 0x3c) Fremen at once */
@@ -43,6 +46,9 @@ int main(void)
     EXPECT(t->special_ids[10] == 19 && t->special_ids[11] == 20 && t->special_ids[12] == 21);
     EXPECT(t->units[22].factory_type == 5);
     EXPECT(data->sprites.count == 6267 && data->sprite_index.consumed == (int)data->sprites.count);
+    /* the crater columns: 32 rock images, then 32 sand images (0x44993b) */
+    EXPECT(data->sprite_index.crater[1][0] == data->sprite_index.crater[0][0] + 32);
+    EXPECT(data->sprite_index.crater[0][1] == data->sprite_index.crater[0][0] + 1);
     EXPECT(data->cursors.count == 265);
     EXPECT(data->text.count == 1255 && data->samples.count == 327 && data->menus.count == 274);
     EXPECT(uib_find_key(&data->samples, "S_LMG") == 0);

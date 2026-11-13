@@ -45,9 +45,11 @@ bool sprite_index_build(SpriteIndex *out, const Templates *t, const Resource *sh
     fill(out->shroud, 64, 64, &c);
     fill(out->crate, 8, 8, &c);
     fill(out->marker, 4, 4, &c);
-    for (int i = 0; i < 32; i++) {          /* two interleaved tables: rock at even, sand at odd */
-        out->crater[0][i] = take(&c);
-        out->crater[1][i] = take(&c);
+    /* gCraterImages_6d0728 has two columns (8-byte rows): the walk fills
+       column 0 (rock, cell flag 0x8000) with 32 images, then column 1
+       (sand) with the next 32 (0x44993b..0x449965) */
+    for (int column = 0; column < 2; column++) {
+        for (int i = 0; i < 32; i++) out->crater[column][i] = take(&c);
     }
     fill(out->stealth, 16, 16, &c);
     fill(out->unstealth, 12, 12, &c);
@@ -81,11 +83,13 @@ bool sprite_index_build(SpriteIndex *out, const Templates *t, const Resource *sh
     fill(out->queue_slot, 10, 10, &c);
     for (int i = 0; i < t->building_count && i < MAX_BUILDING_TEMPLATES; i++) out->building_icon[i] = take(&c);
     out->construction_icon = take(&c);
-    for (int set = 0; set < 100; set++) {
+    /* the construction and active-animation rows of the building templates,
+       counted by the template count byte 0x78e07c (0x449c01, 0x449c59) */
+    for (int set = 0; set < t->building_count && set < MAX_BUILDING_TEMPLATES; set++) {
         int n = t->building_buildup_frames[set];
         for (int i = 0; i < n && i < ANIMATION_SET_FRAMES; i++) out->buildup_set[set][i] = take(&c);
     }
-    for (int set = 0; set < 100; set++) {
+    for (int set = 0; set < t->building_count && set < MAX_BUILDING_TEMPLATES; set++) {
         int n = t->building_activity_frames[set];
         for (int i = 0; i < n && i < ANIMATION_SET_FRAMES; i++) out->activity_set[set][i] = take(&c);
     }
