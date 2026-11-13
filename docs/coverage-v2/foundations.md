@@ -14,13 +14,13 @@ KNOWN-DIFFERENCES ("fatal paths of the allocators and cell helpers",
 ## Summary
 
 | Status | Functions |
-|--------|----------:|
-| EXACT | 36 |
-| FIXED | 13 |
-| MISSING->ADDED | 0 |
-| DIFFERENT-kept | 8 |
-| N/A-in-port | 28 |
-| **Total** | **85** |
+|---|---:|
+| EXACT | 43 |
+| FIXED | 12 |
+| MISSING->ADDED | 1 |
+| DIFFERENT-kept | 9 |
+| N/A-in-port | 21 |
+| **Total** | **86** |
 
 ## Entry, game loop, tick and pacing
 

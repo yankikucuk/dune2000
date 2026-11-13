@@ -12,8 +12,8 @@ point is in `docs/KNOWN-DIFFERENCES.md`), **N/A-in-port**.
 
 | Status | Functions |
 |--------|----------:|
-| EXACT | 3 |
-| FIXED | 5 |
+| EXACT | 4 |
+| FIXED | 4 |
 | MISSING->ADDED | 0 |
 | DIFFERENT-kept | 0 (only fatal / out-of-range paths, listed per row) |
 | N/A-in-port | 0 |

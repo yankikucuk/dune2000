@@ -21,11 +21,11 @@ alliance and building orders` of this round.
 | Status | Rows |
 |---|---:|
 | EXACT | 48 |
-| FIXED | 40 |
+| FIXED | 41 |
 | MISSING->ADDED | 3 |
 | DIFFERENT-kept | 6 |
 | N/A-in-port | 5 |
-| **total** | **102** (plus the ProcessOrder row, split by kind) |
+| **total** | **103** (the ProcessOrder row is split by kind below) |
 
 ## UpdateUnit 0x47fe60: prologue, tail and states
 
@@ -101,7 +101,7 @@ alliance and building orders` of this round.
 | 0x4a2350 | deselect a side | src/interface | N/A-in-port | selection lives in the interface |
 | 0x4a2a80 | least-loaded refinery | unit.c:300 | FIXED | counts in each refinery's +0x37 byte, unsigned against 0xff |
 | 0x4a2b80 | NearestBuildingOfClass | unit.c:337 | FIXED | returns the entry cell (top-left tile + template +0x60/+0x61) |
-| 0x43f230 | ProcessOrder | orders.c:552 | see below | |
+| 0x43f230 | ProcessOrder | orders.c:552 | FIXED | dispatch exact; the order kinds one by one in the table below |
 | 0x43ce50 | AllyLeavesHostility | orders.c:238 | MISSING->ADDED | |
 | 0x43f0d0 | SendUnitToBlockTo | orders.c:177 `do_stop` | EXACT | |
 | 0x43f130 | SetBuildingStateTwo | orders.c `order_execute` | FIXED | keeps the target |
@@ -159,7 +159,8 @@ alliance and building orders` of this round.
 ## What remains
 
 - AttackUnit 0x47ede0, AttackBuilding 0x47eff0 and the target search
-  0x47e760 live in unit.c but are area 4 (combat); not compared here.
+  0x47e760 live in unit.c but are area 4: compared in `combat.md` (all
+  three FIXED there).
 - Side +0x25418 (write-only statistics) is kept by neither the enter
   state nor DamageTiles.
 - World set-up keeps `crate_limit` at NumberOfCrates when crates are off;

@@ -40,10 +40,10 @@ fade), `src/core/particles.c`, `src/main.c` (palette set-up, present).
 
 | Status | Rows |
 |---|---:|
-| EXACT | 28 |
-| FIXED | 44 |
+| EXACT | 25 |
+| FIXED | 51 |
 | MISSING->ADDED | 3 |
-| DIFFERENT-kept | 7 |
+| DIFFERENT-kept | 3 |
 | N/A-in-port | 21 |
 | **total** | **103** |
 

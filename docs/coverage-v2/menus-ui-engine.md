@@ -30,14 +30,15 @@ N/A: network play is deferred (ADR 0004).
 
 ## Counts
 
-After the second pass (2026-11-13); in brackets the first pass.
+After the third pass (2026-11-13: exact colours, the buttons after an
+in-game load, the non-NT4 main menu); in brackets the first pass.
 
 | Status | Functions |
 |---|---:|
-| EXACT | 94 (87) |
-| FIXED | 204 (145) |
+| EXACT | 90 (87) |
+| FIXED | 209 (145) |
 | MISSING->ADDED | 26 (16) |
-| DIFFERENT-kept | 17 (5) |
+| DIFFERENT-kept | 16 (5) |
 | N/A-in-port | 70 (64) |
 | PARTIAL-open | 0 (58) |
 | DIFFERENT-open | 0 (21) |
@@ -139,7 +140,7 @@ checks). Full ctest passes with and without the real data.
 ## What remains
 
 No function of the scope is open. Kept differences, each recorded in
-`docs/KNOWN-DIFFERENCES.md` as awaiting decision (17 rows
+`docs/KNOWN-DIFFERENCES.md` as awaiting decision (16 rows
 DIFFERENT-kept):
 
 - the redraw model: the port draws every page completely each frame
@@ -199,6 +200,16 @@ First pass:
 - commands.md vs run-commands.md: the network option lock applies on
   every page except IPXLOBBY; the S column and the +0xbb R flag differ
   between the pages; rows 40 and 207 run in single player.
+- list-box-draw.md: the UNVERIFIED "index 0 = Transparent" is settled by
+  the shipped colours.uib, whose row 0 is "Transparent" with the value
+  0; FindColour returns 0 for any name the table lacks, so such a colour
+  draws black wherever a widget does not test for row 0 (third pass).
+- menu-loop-and-startup.md, QueueCloseAllPages 0x434240: the UNVERIFIED
+  `g_7908ec` is gRestartGame (UI variable table entry 0x4c7510, BF 10);
+  GameLoop re-runs its set-up from 0x430427 when it is set (0x430d53).
+- value-bar.md: the number box's image in game state 2 is never written
+  before it is shown (CreateTImage takes HeapAlloc memory without
+  clearing it); not stated as such.
 - ui-variables.md / scope.tsv give the keyword table as 0x4bbb44; it is
   0x4bbb48 `{code, name}`.
 - 0x4b8db0 is `_stricmp` in save-and-load-pages.md and "strcmp" in

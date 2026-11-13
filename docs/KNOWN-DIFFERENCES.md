@@ -153,7 +153,7 @@ or a port-only behaviour; the owner decides whether it stays),
 - **deferred — message lines under the chat pages.** The lines start 20
   pixels lower while `PAGE_INGAME` or `GAMEMESSAGE` is open
   (`0x40ce8d`); only network chat opens them.
-- **open — unmodelled variables of the saved interface block.** A saved
+- **no difference — unmodelled variables of the saved interface block.** A saved
   game keeps the interface block `0x50efa0..0x50eff3` (`0x42977c`, read
   back at `0x429bab`); the port saves its counterpart of every variable it
   models (`SavedInterface`, `src/core/save_game.h`). The sidebar page
@@ -200,6 +200,20 @@ or a port-only behaviour; the owner decides whether it stays),
   a jukebox track 0x40).
 
 ## Renderer (engine-spec-v2 area 10, docs/coverage-v2/render.md)
+
+- **awaiting decision — the areas under the pointer and the tool tip
+  are redrawn, not saved and restored (port only, the port composes
+  every frame).** BlitClipToImages (`0x418720`) copies the screen under
+  the pointer and the tool tip into images that put it back on the next
+  frame (`0x40b280`, `0x40b240`); the port draws the frame again instead,
+  which shows the same pixels.
+- **awaiting decision — centred text wider than its box (original
+  defect, not reproduced: it draws far outside the box).**
+  DrawStringCentered (`0x416170`) and DrawStringCenteredBlend
+  (`0x416230`) halve `box - width` with a logical shift, so a text wider
+  than its box starts about 2^31 pixels to the right (the 'Can't place
+  text' check never fires). The port centres with a signed half. No
+  shipped text is wider than its box.
 
 - **awaiting decision — the 16-bit pixel format (port only).** The
   port's 16-bit frame is 5-5-5, so every blitter takes the original's
@@ -272,10 +286,10 @@ or a port-only behaviour; the owner decides whether it stays),
   in-game interface draws through `HudPen`, the menus and the credits
   page through `menu_pen` (`src/interface/menu.c`): a widget keeps the
   colours.uib row as the original does and draws the row's value.
-- **open — the placement click on row 0.** The footprint is drawn from
-  map row 1 when the pointer is on row 0 (`0x40fe5e`); the click must
-  place it there too (09 input-left-release-and-icons.md, `cy = 1`),
-  which `src/interface/interface.c` does not yet do.
+- **no difference — the placement click on row 0.** The footprint is
+  drawn from map row 1 when the pointer is on row 0 (`0x40fe5e`), and the
+  click places it there too (`cy = 1`, `0x42cc50 .. 0x42cd0e`,
+  `release_place` in `src/interface/interface.c`).
 - **awaiting decision — particle colours read when drawn (port only).**
   EmitSandDust (`0x4459b0`) stores the darkened tile pixel in the
   particle; the port stores the tile and the pixel position and darkens
@@ -339,8 +353,11 @@ or a port-only behaviour; the owner decides whether it stays),
   directory and reloads the text through the text-form loader
   (`text.uii`, `0x45ef70`), which the retail data does not have; the
   port ignores the request. Retail never shows the `LANGUAGE` page.
-- **open — the `aiBar` limit.** The list-box draw limits the skirmish
-  `aiBar` by the selected map (`0x472c33`, unverified).
+- **deferred — network: the `aiBar` limit.** The list-box draw limits
+  the `aiBar` value bar to `6 - players` only on the head-to-head pages
+  `HOSTHEADTOHEAD` and `CLIENTMULTIPLAYER` for their `playerList`
+  (`0x472a16 .. 0x472cea`); the skirmish page has no such limit, and the
+  port has none.
 - **awaiting decision — the frame pacing (port only).** The original's
   loops are paced by `Flip(DDFLIP_WAIT)`; the port runs a fixed 60 frames
   per second, which the tick schedule, the score count (one point per
@@ -721,8 +738,8 @@ or a port-only behaviour; the owner decides whether it stays),
   S_CHATMSG and shows "UnableToAlly", but not the composed lines.
 - **deferred — order 0x32 (a computer side takes over, LetAITakeOver
   0x4578e0) has no order type in the port; network only.**
-- **open — side +0x25418 (buildings killed per building type and victim
-  side).** Written by the enter-building state (0x4824dc, 0x482620) and
+- **awaiting decision — side +0x25418 (buildings killed per building
+  type and victim side, port only: not kept).** Written by the enter-building state (0x4824dc, 0x482620) and
   DamageTiles (0x4858e4), read by nothing else; the port does not keep it.
 - **open — crate limit when crates are off.** The original sets
   `gMaxCrates_540ba8` to 0 unless the crate option is on (0x4305b8,
@@ -746,6 +763,11 @@ or a port-only behaviour; the owner decides whether it stays),
   0x457274`) but goes on with the later slots.
 
 ## Movement and combat
+
+- **awaiting decision — the kill table +0x24c98 (port only: not kept).**
+  The crush of a soldier (`0x487b30`) adds to the side's kill table
+  `+0x24c98`, which nothing reads; the port has no field for it. Every
+  other write of the crush is kept.
 
 - **kept as original (original defect), awaiting decision — units
   shuttling between two tiles.** `GetNextSquare` stores at most twelve
@@ -1120,6 +1142,15 @@ or a port-only behaviour; the owner decides whether it stays),
   network games.
 
 ## Foundations: allocation, cells and side lists
+
+- **deferred — network: GetBuilding of a side out of use.** GetBuilding
+  (`0x4a1330`) returns null for a side whose in-use flag is clear
+  (`0x4a1384`); in the port only a player leaving a network game clears
+  it, so the test never decides anything in single-player games.
+- **awaiting decision — frig.txt is not read (port only).** The pacing
+  set-up (`0x442ae0`) reads latency and mask overrides from `frig.txt` in
+  the working directory (`0x442b0f`); it is a developer file, not
+  shipped, and the port does not look for it.
 
 Found by the 2026-11-13 comparison with engine-spec-v2
 (`docs/coverage-v2/foundations.md`).

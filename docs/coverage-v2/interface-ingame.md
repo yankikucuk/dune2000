@@ -35,7 +35,7 @@ Line numbers of the draw rows are those of the second pass's commits.
 | DIFFERENT-kept | 0 |
 | N/A-in-port | 2 |
 | REMAINING | 0 |
-| **total** | **87** |
+| **total** | **87** (HandleGameLoopEvents is also split into 11 parts below: 10 FIXED, 1 N/A-in-port) |
 
 ## Structural changes of this pass
 
@@ -176,19 +176,19 @@ Line numbers of the draw rows are those of the second pass's commits.
 
 ## HandleGameLoopEvents part by part
 
-| Range | Part | Port (interface.c) | Notes |
-|---|---|---|---|
-| 0x42b280..0x42bc1b | pointer mode | `choose_pointer_mode` 651, `mode_over_unit`, `mode_over_building`, `interface_ground_cursor`, `mode_without_units`, `mode_in_command`, `mode_outside_view` | nothing while a box is dragged; UnitAtPoint / BuildingOnCell instead of selection boxes; the cell's top-left pixel in the "nothing selected" and repair cases; modes 2 / 3 set the pointer twice; any-class saboteur / engineer tests; the radar's strict bounds; the asserts (odd map, cell out of range) leave the mode alone |
-| 0x42bc1b..0x42be8d | edge scrolling | `edge_scroll` 713 | the drag over the sidebar scrolls right; diagonals from the mode left over; no pointer while a command mode or a drag is on |
-| 0x42be8d..0x42bf18 | Up / Down sidebar keys | `arrow_keys_scroll_sidebar` 749 | every frame, silent, unsigned test against the icon counts |
-| 0x42bf18..0x42c079 | radar with the left button held | `hold_on_radar` 772 | |
-| 0x42c079..0x42c175, 0x42e11d..0x42e500 | right press | `right_press` 877, `right_press_build_page` 837 | ends the command mode and the drag; starport / upgrade grids (split at 561); building and unit cancel from the icon lists; paging by four with the count - 1 quirk; deselect over the view or the radar frame |
-| 0x42c175..0x42c384 | right release, left press, command buttons | `right_release` 917, `left_press` 1083 | the drag starts at the press position |
-| 0x42c384..0x42c742 | page buttons | `press_*_page_buttons` | |
-| 0x42c742..0x42d903 | left release | `left_release` 1470, `release_on_icons` 1107, `release_on_map`, `release_place`, `release_repair`, `release_sell`, `release_special_target`, `release_plain_click` 1360 | box at the release position; icons at the release position; placement and sale cells from the release position, row 0 sent as row 1; repair click plays the unit's order voice and flashes it; plain click by UnitAtPoint; voices and flashes as transcribed |
-| 0x42d903..0x42dbd6 | order keys | `order_keys` 1504 | S, X, P, G, R, H, E, N, T, Y, Home; A only in network games; skipped when the Options release opened the menu this pass |
-| 0x42dbd6..0x42de1f | bookmarks, group keys | `bookmark_keys` 1535, `group_keys` 1570 | every frame while held; the inverted Shift latch; other sides deselected by the plain digit |
-| 0x42de1f..0x42e11d | chat and paging keys | none | network play is not ported |
+| Range | Part | Port (interface.c) | Status | Notes |
+|---|---|---|---|---|
+| 0x42b280..0x42bc1b | pointer mode | `choose_pointer_mode` 651, `mode_over_unit`, `mode_over_building`, `interface_ground_cursor`, `mode_without_units`, `mode_in_command`, `mode_outside_view` | FIXED | nothing while a box is dragged; UnitAtPoint / BuildingOnCell instead of selection boxes; the cell's top-left pixel in the "nothing selected" and repair cases; modes 2 / 3 set the pointer twice; any-class saboteur / engineer tests; the radar's strict bounds; the asserts (odd map, cell out of range) leave the mode alone |
+| 0x42bc1b..0x42be8d | edge scrolling | `edge_scroll` 713 | FIXED | the drag over the sidebar scrolls right; diagonals from the mode left over; no pointer while a command mode or a drag is on |
+| 0x42be8d..0x42bf18 | Up / Down sidebar keys | `arrow_keys_scroll_sidebar` 749 | FIXED | every frame, silent, unsigned test against the icon counts |
+| 0x42bf18..0x42c079 | radar with the left button held | `hold_on_radar` 772 | FIXED |  |
+| 0x42c079..0x42c175, 0x42e11d..0x42e500 | right press | `right_press` 877, `right_press_build_page` 837 | FIXED | ends the command mode and the drag; starport / upgrade grids (split at 561); building and unit cancel from the icon lists; paging by four with the count - 1 quirk; deselect over the view or the radar frame |
+| 0x42c175..0x42c384 | right release, left press, command buttons | `right_release` 917, `left_press` 1083 | FIXED | the drag starts at the press position |
+| 0x42c384..0x42c742 | page buttons | `press_*_page_buttons` | FIXED |  |
+| 0x42c742..0x42d903 | left release | `left_release` 1470, `release_on_icons` 1107, `release_on_map`, `release_place`, `release_repair`, `release_sell`, `release_special_target`, `release_plain_click` 1360 | FIXED | box at the release position; icons at the release position; placement and sale cells from the release position, row 0 sent as row 1; repair click plays the unit's order voice and flashes it; plain click by UnitAtPoint; voices and flashes as transcribed |
+| 0x42d903..0x42dbd6 | order keys | `order_keys` 1504 | FIXED | S, X, P, G, R, H, E, N, T, Y, Home; A only in network games; skipped when the Options release opened the menu this pass |
+| 0x42dbd6..0x42de1f | bookmarks, group keys | `bookmark_keys` 1535, `group_keys` 1570 | FIXED | every frame while held; the inverted Shift latch; other sides deselected by the plain digit |
+| 0x42de1f..0x42e11d | chat and paging keys | none | N/A-in-port | network play is not ported |
 
 ## Errata for engine-spec-v2
 
