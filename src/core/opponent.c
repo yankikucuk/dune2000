@@ -367,9 +367,11 @@ static int32_t unit_strength(const World *world, const Opponent *opponent, const
     const UnitTemplate *template = unit_template(world, unit);
     float hp_weight = opponent_param_f32(opponent, P_HP_WEIGHT + purpose * 4);
     float speed_weight = opponent_param_f32(opponent, P_SPEED_WEIGHT + purpose * 4);
-    int32_t hit_points = (int32_t)((double)template->hit_points * hp_weight);
-    int32_t speed = (int32_t)((double)((uint32_t)template->speed >> 16) * speed_weight);
-    return hit_points + speed;
+    /* both template dwords read unsigned (fild qword),
+       each product truncated by 0x4acdb0 */
+    int32_t hit_points = ftol32((double)(uint32_t)template->hit_points * hp_weight);
+    int32_t speed = ftol32((double)((uint32_t)template->speed >> 16) * speed_weight);
+    return (int32_t)((uint32_t)hit_points + (uint32_t)speed);
 }
 
 /* GetGroupStrength (0x402e20): the strength of the group's units for `purpose`. */
@@ -1105,8 +1107,12 @@ static bool attack_best_unit(World *world, Opponent *opponent, int group, int ta
 static bool morale_holds(const Opponent *opponent, int group)
 {
     const OpponentGroup *record = &opponent->groups[group];
-    int32_t morale = opponent_param_u8(opponent, P_MORALE + record->purpose) + opponent_param_u8(opponent, P_MORALE_MODIFIER);
-    return record->initial_strength - record->strength <= morale * record->initial_strength / 100;
+    /* both bytes zero-extended, the product taken as 32 bits and
+       divided signed by 100; the loss is compared signed */
+    uint32_t morale = (uint32_t)opponent_param_u8(opponent, P_MORALE + record->purpose)
+                    + opponent_param_u8(opponent, P_MORALE_MODIFIER);
+    int32_t allowed = (int32_t)(morale * (uint32_t)record->initial_strength) / 100;
+    return (int32_t)((uint32_t)record->initial_strength - (uint32_t)record->strength) <= allowed;
 }
 
 /* GroupStable (0x404d00): no unit of the group has moved within the last
@@ -1688,7 +1694,8 @@ static int32_t strength_share(const Opponent *opponent, int group, int percent)
     if (opponent_param_u8(opponent, P_USE_MAX_BASE_STRENGTH)) {
         return (int32_t)((uint32_t)opponent_param_i32(opponent, P_MAX_BASE_STRENGTH) * (uint32_t)percent / 100u);
     }
-    return opponent->groups[group].strength * percent / 100;
+    /* 0x4050ee: imul, then a signed division by 100 */
+    return (int32_t)((uint32_t)opponent->groups[group].strength * (uint32_t)percent) / 100;
 }
 
 /* Every 16 ticks (the group of the tick is 0): groups without units, dying
