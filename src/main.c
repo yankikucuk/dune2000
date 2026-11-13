@@ -1422,7 +1422,6 @@ static int run_game(Session *session)
     refresh_save_slots(session);
     InputState input = {0};
     unsigned second_start = platform_ticks_ms();
-    int frames_this_second = 0;
     bool quit = false;
 
     unsigned frame_start = platform_ticks_ms();
@@ -1480,10 +1479,8 @@ static int run_game(Session *session)
                 platform_audio_push(platform, mix, wanted);
             }
         }
-        frames_this_second++;
         if (now - second_start >= 1000) {
-            game_clock_second_elapsed(&session->clock, frames_this_second);
-            frames_this_second = 0;
+            game_clock_second_elapsed(&session->clock);
             second_start = now;
         }
     }
@@ -1506,7 +1503,7 @@ static bool headless_frame(Session *session, const InputState *input, unsigned *
     bool quit = false;
     *now += FRAME_MILLISECONDS;
     if (step_frame(session, input, *now, &quit)) step_menu_cursor(session);
-    if (++*frame_count % 60 == 0) game_clock_second_elapsed(&session->clock, 60);
+    if (++*frame_count % 60 == 0) game_clock_second_elapsed(&session->clock);
     return !quit;
 }
 
