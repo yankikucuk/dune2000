@@ -11,6 +11,8 @@
 #include "data/file_bytes.h"
 #include "interface/globe.h"
 #include "interface/menu_variables.h"
+#include "interface/menu_widgets.h"
+#include "core/save_game.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -311,7 +313,7 @@ bool menu_command_parse(const char *line, MenuCommand *out, bool *immediate)
 /* FindTextId (0x475f90): the text.uib row whose key matches, ignoring
    case; the scan does not stop, so the last match wins; 0 (NoText) when
    none does. */
-static int find_text_id(const MenuSystem *menu, const char *key)
+int menu_find_text_id(const MenuSystem *menu, const char *key)
 {
     int found = 0;
     for (size_t row = 0; row < menu->data->text.count; row++) {
@@ -320,16 +322,16 @@ static int find_text_id(const MenuSystem *menu, const char *key)
     return found;
 }
 
+static int find_text_id(const MenuSystem *menu, const char *key)
+{
+    return menu_find_text_id(menu, key);
+}
+
 /* The Find* accessors (0x461630..0x461a80): a widget of one class by name
    on the page shown. */
 static MenuWidget *find_widget_of_type(MenuPage *page, const char *name, MenuWidgetType type)
 {
-    if (page == NULL) return NULL;
-    for (int i = 0; i < page->widget_count; i++) {
-        MenuWidget *widget = &page->widgets[i];
-        if (widget->type == type && strcmp(widget->name, name) == 0) return widget;
-    }
-    return NULL;
+    return menu_find_widget_of_type(page, name, type);
 }
 
 /* The selection word of a list box (`selected_7e8`, 1-based, 0 none). */
@@ -342,14 +344,10 @@ static int list_selection(const MenuWidget *list)
 
 /* The bar update shared by GetValue<T>Init, RefreshValue<T> and SetValue
    (0x46ca43, 0x4654a0, 0x4780a0): unsigned clamps to the range and to the
-   page's limits; the thumb follows the value when drawn. */
+   page's limits; a changed value moves the thumb. */
 static void bar_show_value(MenuWidget *bar, uint32_t value)
 {
-    if (value < (uint32_t)bar->minimum) value = (uint32_t)bar->minimum;
-    if (value > (uint32_t)bar->maximum) value = (uint32_t)bar->maximum;
-    if (value < (uint32_t)bar->low_limit) value = (uint32_t)bar->low_limit;
-    if (value > (uint32_t)bar->high_limit) value = (uint32_t)bar->high_limit;
-    bar->value = (int)value;
+    menu_value_bar_set(bar, value);
 }
 
 /* ---- the variable handlers (variable-commands.md) ---- */
@@ -637,10 +635,10 @@ static void string_if_value(MenuSystem *menu, MenuWidget *widget, int code, cons
    rows, a text box the string variable (ZERO shows "0"), a check box its
    caption. An unknown string variable makes the original copy from
    address 0 (a crash); the port shows an empty text. */
-static void enter_text(MenuSystem *menu, MenuWidget *widget, const char *key)
+static void enter_text(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const char *key)
 {
     if (widget->type == WIDGET_LISTBOX) {
-        menu_list_add_wrapped(menu, widget, menu_text(menu, find_text_id(menu, key)), COLOUR_NONE);
+        menu_list_add_wrapped(menu, page, widget, menu_text(menu, find_text_id(menu, key)), COLOUR_NONE);
         return;
     }
     if (widget->type == WIDGET_TEXTBOX) {
@@ -778,10 +776,12 @@ static bool list_track(const char *name, void *context)
    music_<stem> text exists, showing that text; the track playing is
    selected. The retail build lists in FindFirstFile order (alphabetical on
    NTFS); the port sorts the names so every file system gives that order. */
-static void fill_track_list(MenuSystem *menu, MenuWidget *list)
+static void fill_track_list(MenuSystem *menu, MenuPage *page, MenuWidget *list)
 {
-    menu_list_clear(list);
+    /* 0x45e6f9: nothing without the sound system; the port has no music without a music directory */
     if (menu->music_directory[0] == 0) return;
+    menu_list_clear(list);
+    int playing = -1;
     TrackListing *listing = calloc(1, sizeof *listing);
     if (listing == NULL) return;
     file_list_directory(menu->music_directory, ".aud", list_track, listing);
@@ -789,42 +789,68 @@ static void fill_track_list(MenuSystem *menu, MenuWidget *list)
     for (int i = 0; i < listing->count; i++) {
         char key[MENU_NAME_LENGTH];
         snprintf(key, sizeof key, "music_%s", listing->stems[i]);
-        int id = menu_text_id(menu, key);
-        if (id < 0) continue;
-        menu_list_add(list, menu_text(menu, id), COLOUR_NONE);
-        text_copy(menu->track_stems[list->entry_count - 1], sizeof menu->track_stems[0], listing->stems[i]);
+        int id = menu_find_text_id(menu, key);
+        if (id == 0) continue;
+        menu_list_add(menu, page, list, menu_text(menu, id), COLOUR_NONE);
+        if (list->entry_count - 1 < MENU_LIST_ENTRIES) {
+            text_copy(menu->track_stems[list->entry_count - 1], sizeof menu->track_stems[0], listing->stems[i]);
+        }
         if (menu->playing_track != NULL && text_compare_nocase(menu->playing_track, listing->stems[i]) == 0) {
-            list->selected = list->entry_count;
+            playing = list->entry_count;
         }
     }
     free(listing);
+    /* 0x45e8a0: the track playing is selected, as a click would select it */
+    if (playing != -1) menu_list_set_current_row(menu, page, list, playing, false);
 }
 
-static void fill_save_list(MenuSystem *menu, MenuWidget *list)
+void menu_save_file_path(MenuSystem *menu, int slot, char *out, size_t out_size)
 {
-    bool empty_slot = list->empty_slot;
-    menu_list_clear(list);
-    if (empty_slot) menu_list_add(list, "", COLOUR_NONE);
+    bool skirmish = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH;
+    snprintf(out, out_size, "%s/%c%d.SAV", menu->save_directory, skirmish ? 'P' : 'S', slot);
+}
+
+/* Whether a save file can be opened (ResFopen "r"). */
+static bool save_file_exists(MenuSystem *menu, int slot)
+{
+    char path[1200];
+    menu_save_file_path(menu, slot, path, sizeof path);
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    fclose(file);
+    return true;
+}
+
+bool menu_has_save_in_slot0(MenuSystem *menu)
+{
+    return save_file_exists(menu, 0);
+}
+
+/* GetGameSaves (0x45db60): one entry per save file of the game type (S<n>
+   for a campaign, P<n> for a skirmish), slot 0 upwards until a slot
+   cannot be opened; the entry's data word is its slot, a save made in a
+   mission is white (every save of the port is). The list is not cleared
+   first. A file the port cannot read (another version) shows no
+   description. */
+static void fill_save_list(MenuSystem *menu, MenuPage *page, MenuWidget *list)
+{
     MenuColour white = menu_colour(menu, "White");
-    for (int i = 0; i < MENU_SAVE_SLOTS; i++) {
-        const MenuSaveSlot *slot = &menu->save_slots[i];
-        if (!slot->used) break;
-        menu_list_add(list, slot->description, slot->full ? white : COLOUR_NONE);
+    for (int slot = 0; save_file_exists(menu, slot); slot++) {
+        char path[1200];
+        menu_save_file_path(menu, slot, path, sizeof path);
+        SaveHeader header;
+        const char *description = save_game_read_header(path, &header) ? header.description : "";
+        menu_list_add_entry(menu, page, list, description, white, (uint32_t)slot);
     }
 }
 
 
 /* ---- the skirmish map list (map-list.md) ---- */
 
-/* CListBox::SetCurrentRow (0x46fed0) from code: the same row again does
-   nothing; otherwise the row is taken, the list's special commands run
-   and the list boxes of the page shown refresh (RefreshPageValues(0)). */
+/* CListBox::SetCurrentRow (0x46fed0) from code. */
 static void list_set_current_row(MenuSystem *menu, MenuPage *page, MenuWidget *list, int row)
 {
-    if (list_selection(list) == row) return;
-    list->selected = row;
-    menu_command_value_changed(menu, page, list);
-    menu_command_refresh_page(menu, menu_top(menu), false);
+    menu_list_set_current_row(menu, page, list, row, false);
 }
 
 /* SetNetMap (0x47b380): the map name and its description; a name without
@@ -853,13 +879,30 @@ static bool map_file_exists(const MenuSystem *menu, const char *name)
 }
 
 /* The first visible row after a selection (0x462711..0x46275b): the row
-   above the selection, held inside 0..count - visible rows. */
+   above the selection, held inside 0..count - visible rows with 16-bit
+   arithmetic. */
 static void scroll_to_selection(MenuWidget *list, int selected, int visible_rows)
 {
-    int top = selected - 1;
-    if (top >= 0 && top > list->entry_count - visible_rows) top = list->entry_count - visible_rows;
+    int16_t top = (int16_t)(selected - 1);
+    if (top < 0) {
+        top = 0;
+    } else {
+        int room = (int)(uint16_t)list->entry_count - (int)(uint16_t)visible_rows;
+        if ((int)top > room) top = (int16_t)(list->entry_count - visible_rows);
+    }
     if (top < 0) top = 0;
-    list->top = top;
+    menu_list_scroll_to(list, top);
+}
+
+/* The first row after the selection keepers pick row 1 (0x479040,
+   0x479446): count - rows when the list is shorter than its rows, never
+   below 0, so always the top (the scroll reset quirk). */
+static void scroll_to_top(MenuWidget *list)
+{
+    int16_t top = 0;
+    if ((int)(uint16_t)list->entry_count - (int)(uint16_t)list->rows < 0) top = (int16_t)(list->entry_count - list->rows);
+    if (top < 0) top = 0;
+    menu_list_scroll_to(list, top);
 }
 
 /* GetMapList (0x462590): every map_<name> text whose map file exists, in
@@ -876,7 +919,7 @@ static void fill_map_list(MenuSystem *menu, MenuPage *page, MenuWidget *list)
         const char *key = menu->data->text.entries[row].key;
         if (strncmp(key, "map_", 4) != 0 || !map_file_exists(menu, key + 4)) continue;
         if (first[0] == 0) text_copy(first, sizeof first, key + 4);
-        menu_list_add(list, menu->data->text.entries[row].value, white);
+        menu_list_add(menu, page, list, menu->data->text.entries[row].value, white);
         if (current != NULL && strcmp(current, key + 4) == 0) selected = list->entry_count;
     }
     if (selected == -1) {
@@ -931,7 +974,7 @@ static void map_list_take_selection(MenuSystem *menu, MenuPage *page, MenuWidget
         return;
     }
     list_set_current_row(menu, page, list, 1);
-    list->top = 0;       /* the scroll reset quirk: always the top */
+    scroll_to_top(list);
     take_map_row(menu, page, list);
 }
 
@@ -942,17 +985,16 @@ static void list_ensure_selection(MenuSystem *menu, MenuPage *page, MenuWidget *
 {
     if (list->type != WIDGET_LISTBOX || list_selection(list) != 0 || list->entry_count == 0) return;
     list_set_current_row(menu, page, list, 1);
-    list->top = 0;
+    scroll_to_top(list);
 }
 
 /* ---- the save, load and delete pages (save-and-load-pages.md) ---- */
 
-/* The list's selection as the original keeps it: the port's empty-slot
-   row (row 1) is the original's selection 0. */
+/* The list's selection: an empty-slot list holds the empty slot as entry
+   0, which a click selects as 0 (0x470572). */
 static int save_list_selection(const MenuWidget *list)
 {
-    int selected = list_selection(list);
-    return list->empty_slot && selected == 1 ? 0 : selected;
+    return list_selection(list);
 }
 
 /* The save rows of a list (the original's items 1..count-1 of an
@@ -985,7 +1027,7 @@ static void ui_save_game(MenuSystem *menu, const char *list_name, const char *ed
     if (list->empty_slot) slot = (uint16_t)(slot - 1);
     bool new_slot = slot + 1 == list->entry_count;
     menu_request(menu, MENU_REQUEST_SAVE_SLOT, edit->text, new_slot ? -1 : slot);
-    menu_list_add(list, edit->text, COLOUR_NONE);
+    menu_list_add(menu, save_page, list, edit->text, COLOUR_NONE);
     menu_request(menu, MENU_REQUEST_HOUSE_VOICE, "GAMESAVED", 0);
     if (go_back_two) menu_navigate(menu, NAV_GO_BACK, "2", NULL, 2);
     else menu_navigate(menu, NAV_BACK, "", NULL, 0);
@@ -1039,9 +1081,7 @@ static void delete_game(MenuSystem *menu, const char *list_name)
         if (list->type != WIDGET_LISTBOX || strcmp(list->name, list_name) != 0 || list_selection(list) == 0) continue;
         int slot = list_selection(list) - 1;
         menu_request(menu, MENU_REQUEST_DELETE_SLOT, NULL, slot);
-        for (int j = slot; j + 1 < MENU_SAVE_SLOTS; j++) menu->save_slots[j] = menu->save_slots[j + 1];
-        menu->save_slots[MENU_SAVE_SLOTS - 1].used = false;
-        menu_list_delete_selected(list);
+        menu_list_delete_selected(menu, below, list);
     }
     menu_navigate(menu, NAV_BACK, "", NULL, 0);
 }
@@ -1058,7 +1098,7 @@ void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget
         if (widget->type != WIDGET_GROUPBOX) return;
         int index = menu_variable_find(MENU_VARIABLE_U1, a1);
         if (index < 0 || atoi(a2) != (uint8_t)menu_variable_read(menu, MENU_VARIABLE_U1, index)) return;
-        widget->image[0] = menu_page_image(menu, page, a0);
+        menu_group_box_set_picture(menu, page, widget, a0);
         return;
     }
     case CMD_GET_MAP_LIST:
@@ -1069,7 +1109,7 @@ void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget
         return;
     case CMD_REDRAW_EACH_TIME: widget->redraw_each_time = true; return;
     case CMD_GRAB_BGD_EACH_TIME: widget->grab_background = true; return;
-    case CMD_ENTER_TEXT: enter_text(menu, widget, a0); return;
+    case CMD_ENTER_TEXT: enter_text(menu, page, widget, a0); return;
     case CMD_SET_ON_IF:
     case CMD_SET_OFF_IF: {
         /* 0x45c850 / 0x45c8f0: a toggle switches on (off) when the S2 variable equals the value */
@@ -1125,8 +1165,8 @@ void menu_command_immediate(MenuSystem *menu, MenuPage *page, MenuWidget *widget
         return;
     case CMD_NO_HIGHLIGHT: if (widget->type == WIDGET_LISTBOX) widget->no_highlight = true; return;
     case CMD_ENTER_ACTIONS: if (widget->type == WIDGET_BUTTON) widget->enter_actions = true; return;
-    case CMD_GET_GAME_SAVES: if (widget->type == WIDGET_LISTBOX) fill_save_list(menu, widget); return;
-    case CMD_GET_CD_TRACKS: if (widget->type == WIDGET_LISTBOX) fill_track_list(menu, widget); return;
+    case CMD_GET_GAME_SAVES: if (widget->type == WIDGET_LISTBOX) fill_save_list(menu, page, widget); return;
+    case CMD_GET_CD_TRACKS: if (widget->type == WIDGET_LISTBOX) fill_track_list(menu, page, widget); return;
     case CMD_GET_TOGGLE_STATUS: {
         /* 0x45ea50: OFF with the flag set, or ON with it clear, flips the toggle once */
         if (widget->type != WIDGET_TOGGLE) return;
@@ -1253,7 +1293,7 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
         for (int i = 0; i < page->widget_count; i++) {
             MenuWidget *list = &page->widgets[i];
             if (list->type != WIDGET_LISTBOX || strcmp(list->name, a0) != 0) continue;
-            menu_list_delete_selected(list);
+            menu_list_delete_selected(menu, page, list);
         }
         return true;
     case CMD_SET_STRING_IN_TEXTBOX:
@@ -1297,8 +1337,8 @@ static bool run_command(MenuSystem *menu, MenuPage *page, MenuWidget *widget, co
         if (widget->type != WIDGET_EDITBOX) return true;
         MenuWidget *button = find_widget_of_type(page, a0, WIDGET_BUTTON);
         if (button != NULL) {
-            button->forced_down = true;
-            button->frame_time_ms = menu->now_ms;
+            button->flashing = true;
+            button->flash_start_ms = menu->now_ms;
         }
         return true;
     }

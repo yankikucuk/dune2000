@@ -424,7 +424,7 @@ static void draw_reveal(MenuPage *page, Framebuffer *buffer, const GlobeScreen *
     prepare_layer(globe->to_layer, buffer);
     ClipRect rect = SCREEN_CLIP;
     if (globe->reveal.stage == GLOBE_STAGE_MAP_FADE) {
-        if (page->has_background) menu_blit_image(globe->from_layer, &SCREEN_CLIP, &page->background, 0, 0, true);
+        if (page->has_background) menu_blit_image(globe->from_layer, &SCREEN_CLIP, page->background, 0, 0, true);
         draw_dunemap_layer(globe, globe->to_layer, 0);
     } else {
         draw_dunemap_layer(globe, globe->from_layer, globe->reveal.revealed_count - 1);

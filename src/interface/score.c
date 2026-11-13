@@ -159,7 +159,7 @@ void score_prepare(MenuSystem *menu, const ScoreStats *stats)
 
 static void show_number(MenuPage *page, const char *name, int value)
 {
-    MenuWidget *box = menu_find_widget(page, name);
+    MenuWidget *box = menu_find_widget_of_type(page, name, WIDGET_TEXTBOX);   /* FindTextBox 0x4292d0 */
     if (box == NULL) return;
     char text[16];
     snprintf(text, sizeof text, "%d", value);
@@ -239,7 +239,7 @@ static const char *practice_row_name(MenuSystem *menu, const ScoreStats *stats, 
 static void open_practice_score(MenuSystem *menu, MenuPage *page, const ScoreStats *stats)
 {
     menu_set_background(menu, page, "scoreMP");
-    menu_remove_widget(page, "dune");
+    menu_remove_widget(page, "dune", WIDGET_ANIMATION);    /* FindAnimation 0x429350 */
     bool practice = menu_get_int(menu, "gGameType") == GAME_TYPE_SKIRMISH;
     add_header(menu, page, "title", 0x14, 0x14, 0x258, 0x19, practice ? "TitlePracticeScore" : "TitleMultiScore");
     add_header(menu, page, "names", 0x57, 0x35, 0x96, 0x18, "PlayerNames");

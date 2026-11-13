@@ -10,6 +10,7 @@
 #include "interface/menu_palette.h"
 #include "interface/menu_transition.h"
 #include "interface/menu_variables.h"
+#include "interface/menu_widgets.h"
 #include "interface/globe.h"
 #include "interface/score.h"
 
@@ -19,8 +20,7 @@
 #include <string.h>
 
 static const ClipRect SCREEN_CLIP = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT};
-#define BUTTON_HOLD_MS 500
-#define LIST_TEXT_MARGIN 22      /* the scroll column (16) and the text inset */
+#define BUTTON_FLASH_MS 0x1f4    /* CButton::Flash (0x46d7b0): 500 ms down */
 
 static PaletteMatcher *active_matcher(MenuSystem *menu)
 {
@@ -132,20 +132,55 @@ const char *menu_text(const MenuSystem *menu, int id)
     return menu->data->text.entries[id].value;
 }
 
-const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *name)
+/* LoadMenuImage (0x479650) picks the file by the screen: in 16-bit
+   colour outside the game the .tga, else the .bmp, else UI_gfx\error.bmp;
+   in 8-bit colour or in the game the .bmp alone, without the fallback.
+   The animations name their file kind themselves (0x4752e5). */
+static int picture_files(MenuSystem *menu, MenuPictureKind kind, const char *files[3])
 {
-    if (name == NULL || name[0] == 0 || strcmp(name, "NONE") == 0 || strcmp(name, "None") == 0) return NULL;
+    if (kind == MENU_PICTURE_TGA) {
+        files[0] = ".tga";
+        return 1;
+    }
+    if (kind == MENU_PICTURE_BMP || menu_screen_depth(menu) != 16 ||
+        menu_get_int(menu, "gGameState") == GAME_STATE_MAIN_LOOP) {
+        files[0] = ".bmp";
+        return 1;
+    }
+    files[0] = ".tga";
+    files[1] = ".bmp";
+    files[2] = NULL;          /* error.bmp */
+    return 3;
+}
+
+const UiImage *menu_page_picture(MenuSystem *menu, MenuPage *page, const char *name, MenuPictureKind kind)
+{
+    /* the constructors compare the name with NONE ignoring case (_stricmp 0x4b8db0) */
+    if (name == NULL || name[0] == 0 || text_compare_nocase(name, "NONE") == 0) return NULL;
+    char key[MENU_NAME_LENGTH];
+    snprintf(key, sizeof key, "%d:%s", (int)kind, name);
     for (int i = 0; i < page->image_count; i++) {
-        if (strcmp(page->image_names[i], name) == 0) return page->images[i].pixels != NULL ? &page->images[i] : NULL;
+        if (strcmp(page->image_names[i], key) == 0) return page->images[i].pixels != NULL ? &page->images[i] : NULL;
     }
     if (page->image_count == MENU_PAGE_IMAGES) return NULL;
     int slot = page->image_count++;
-    snprintf(page->image_names[slot], MENU_NAME_LENGTH, "%s", name);
-    if (!ui_image_load(menu->data_directory, name, active_matcher(menu), &page->images[slot])) {
-        fprintf(stderr, "menu: no image %s\n", name);
-        return NULL;
+    snprintf(page->image_names[slot], MENU_NAME_LENGTH, "%s", key);
+    const char *files[3];
+    int count = picture_files(menu, kind, files);
+    for (int i = 0; i < count; i++) {
+        const char *base = files[i] != NULL ? name : "error";
+        const char *suffix = files[i] != NULL ? files[i] : ".bmp";
+        if (ui_image_load_file(menu->data_directory, base, suffix, active_matcher(menu), &page->images[slot])) {
+            return &page->images[slot];
+        }
     }
-    return &page->images[slot];
+    fprintf(stderr, "menu: no image %s\n", name);
+    return NULL;
+}
+
+const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *name)
+{
+    return menu_page_picture(menu, page, name, MENU_PICTURE_MENU);
 }
 
 /* ---- widgets ---- */
@@ -157,36 +192,13 @@ void menu_widget_set_text(MenuWidget *widget, const char *text)
     widget->cursor = (int)strlen(widget->text);    /* the string setters put the cursor at the end (0x4685db) */
 }
 
-void menu_list_clear(MenuWidget *list)
+MenuWidget *menu_find_widget_of_type(MenuPage *page, const char *name, MenuWidgetType type)
 {
-    list->entry_count = 0;
-    list->selected = 0;
-    list->top = 0;
-}
-
-void menu_list_add(MenuWidget *list, const char *text, MenuColour colour)
-{
-    if (list->entries == NULL) {
-        list->entries = calloc(MENU_LIST_ENTRIES, MENU_LIST_ENTRY_LENGTH);
-        list->entry_colours = calloc(MENU_LIST_ENTRIES, sizeof *list->entry_colours);
+    if (page == NULL) return NULL;
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type == type && strcmp(page->widgets[i].name, name) == 0) return &page->widgets[i];
     }
-    if (list->entries == NULL || list->entry_count == MENU_LIST_ENTRIES) return;
-    text_copy(list->entries[list->entry_count], MENU_LIST_ENTRY_LENGTH, text);
-    list->entry_colours[list->entry_count] = colour;
-    list->entry_count++;
-}
-
-/* CListBox::DelEntry (0x46f8f0): the selected row goes and the rows after
-   it move up; a selection past the new end moves to the last row. */
-void menu_list_delete_selected(MenuWidget *list)
-{
-    int row = list->selected - 1;
-    if (row < 0 || row >= list->entry_count) return;
-    int after = list->entry_count - row - 1;
-    memmove(list->entries[row], list->entries[row + 1], MENU_LIST_ENTRY_LENGTH * (size_t)after);
-    memmove(&list->entry_colours[row], &list->entry_colours[row + 1], sizeof *list->entry_colours * (size_t)after);
-    list->entry_count--;
-    if (list->selected > list->entry_count) list->selected = list->entry_count;
+    return NULL;
 }
 
 MenuWidget *menu_find_widget(MenuPage *page, const char *name)
@@ -198,335 +210,575 @@ MenuWidget *menu_find_widget(MenuPage *page, const char *name)
     return NULL;
 }
 
-/* "x, y" or "x y" */
-static void parse_pair(const char *line, int *a, int *b)
+/* ---- widget construction (the CInterface::Add* functions 0x41fe10 ..
+   0x420e40, the record readers 0x4217a0 .. 0x4240f0 and the class
+   constructors) ---- */
+
+/* The page's bounding box grows to take a new widget in (every Add
+   function, e.g. 0x41fee0..0x41ff1c); removing a widget never shrinks it. */
+static void grow_bounds(MenuPage *page, const MenuWidget *widget)
 {
-    *a = *b = 0;
-    char copy[UI_SCRIPT_LINE_LENGTH];
-    snprintf(copy, sizeof copy, "%s", line);
-    for (char *p = copy; *p; p++) if (*p == ',') *p = ' ';
-    sscanf(copy, "%d %d", a, b);
+    if (widget->x < page->left) page->left = widget->x;
+    if (widget->x + widget->width > page->right) page->right = widget->x + widget->width;
+    if (widget->y < page->top) page->top = widget->y;
+    if (widget->y + widget->height > page->bottom) page->bottom = widget->y + widget->height;
 }
 
-static int split_tokens(const char *line, char tokens[][MENU_NAME_LENGTH], int capacity)
+/* A zeroed widget at the end of the page (the CInterface::Add* slot
+   search); NULL when no memory is left. Earlier widget pointers of the
+   page become invalid. The bounds grow once the constructor is done. */
+static MenuWidget *append_widget(MenuPage *page, MenuWidgetType type, const char *name, int x, int y, int width, int height)
 {
-    int count = 0;
-    const char *p = line;
-    while (*p && count < capacity) {
-        while (*p && isspace((unsigned char)*p)) p++;
-        if (!*p) break;
-        const char *start = p;
-        while (*p && !isspace((unsigned char)*p)) p++;
-        snprintf(tokens[count++], MENU_NAME_LENGTH, "%.*s", (int)(p - start), start);
-    }
-    return count;
-}
-
-static void attach_commands(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const UiBlock *block)
-{
-    for (int c = 0; c < block->command_count; c++) {
-        MenuCommand command;
-        bool immediate;
-        if (!menu_command_parse(block->commands[c], &command, &immediate)) {
-            fprintf(stderr, "menu: UI command {%s} is unknown, and was ignored.\n", block->commands[c]);
-            continue;
-        }
-        if (immediate) {
-            menu_command_immediate(menu, page, widget, &command);
-        } else if (widget->command_count < UI_SCRIPT_MAX_COMMANDS) {
-            widget->commands[widget->command_count++] = command;
-        }
-    }
-}
-
-/* A button or toggle button takes its box from its pictures, not from the
-   script's `w h`: the CButton constructor (0x46d4d0) loads the up picture
-   and writes its width and height over the widget's (+0x10, +0x14,
-   0x46d62e..0x46d637), then does the same with the down picture
-   (0x46d6cd..0x46d6d6), so the down picture's size wins when both exist;
-   CToggleButton (0x46de10) does the same (0x46df7c, 0x46e01b). The box is
-   the hit area and the text is centred in it (CButton::Draw 0x46dae0).
-   Skirmish "Start" is 90 x 15 in the script on 72 x 22 art; in-game
-   "Briefing" 70 x 20 on 140 x 20. Without pictures the script box stays. */
-static void apply_button_picture_size(MenuWidget *button)
-{
-    for (int i = 0; i < 2; i++) {
-        const UiImage *picture = button->image[i];
-        if (picture == NULL) continue;
-        button->width = picture->width;
-        button->height = picture->height;
-    }
-}
-
-/* Build a widget from a script block (the Add* wrappers 0x41fe10..0x420e40). */
-static bool build_widget(MenuSystem *menu, MenuPage *page, const UiBlock *block, MenuWidget *widget)
-{
+    MenuWidget *widgets = realloc(page->widgets, sizeof *widgets * (size_t)(page->widget_count + 1));
+    if (widgets == NULL) return NULL;
+    page->widgets = widgets;
+    MenuWidget *widget = &widgets[page->widget_count++];
     memset(widget, 0, sizeof *widget);
-    snprintf(widget->name, sizeof widget->name, "%s", block->name);
+    widget->type = type;
+    snprintf(widget->name, sizeof widget->name, "%s", name);
+    widget->x = x;
+    widget->y = y;
+    widget->width = width;
+    widget->height = height;
     widget->text_id = -1;
+    widget->text_id2 = -1;
+    return widget;
+}
+
+/* A picture that sets the widget's size, as the class constructors do
+   with every picture they load (0x46d62e, 0x46e6b5, 0x473074, 0x474537 ...). */
+static const UiImage *sized_picture(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const char *name)
+{
+    const UiImage *picture = menu_page_image(menu, page, name);
+    if (picture != NULL) {
+        widget->width = picture->width;
+        widget->height = picture->height;
+    }
+    return picture;
+}
+
+/* CUIObject::AddCommand (0x4243a0): empty lines and lines starting with
+   '/', a space or a tab are skipped; an init command runs at once
+   (RunInitCommand 0x46c420), any other is stored. The eleventh stored
+   command is the fatal error 'No free slot for another command' in the
+   original; the port drops it (docs/KNOWN-DIFFERENCES.md). */
+static void add_command_line(MenuSystem *menu, MenuPage *page, MenuWidget *widget, const char *line)
+{
+    if (line[0] == 0 || line[0] == '/' || line[0] == ' ' || line[0] == '\t') return;
+    MenuCommand command;
+    bool immediate;
+    if (!menu_command_parse(line, &command, &immediate)) {
+        fprintf(stderr, "menu: UI command {%s} is unknown, and was ignored.\n", line);
+        return;
+    }
+    if (immediate) {
+        menu_command_immediate(menu, page, widget, &command);
+    } else if (widget->command_count < UI_SCRIPT_MAX_COMMANDS) {
+        widget->commands[widget->command_count++] = command;
+    } else {
+        fprintf(stderr, "menu: no free slot for another command (%s)\n", line);
+    }
+}
+
+void menu_widget_add_command(MenuWidget *widget, const char *line)
+{
+    bool immediate;
+    if (widget->command_count < UI_SCRIPT_MAX_COMMANDS &&
+        menu_command_parse(line, &widget->commands[widget->command_count], &immediate)) {
+        widget->command_count++;
+    }
+}
+
+/* Word `n` of a record line (GetToken 0x475da0). */
+static void word_of(const char *line, int n, char *out, size_t out_size)
+{
+    ui_token(line, n, out, out_size);
+}
+
+/* The colour of a line's first word (FindColour 0x475f10). */
+static MenuColour colour_word(MenuSystem *menu, const char *line)
+{
+    char word[UI_SCRIPT_LINE_LENGTH];
+    word_of(line, 0, word, sizeof word);
+    return menu_colour(menu, word);
+}
+
+/* The text id of a line's first word (FindTextId 0x475f90). */
+static int text_word(MenuSystem *menu, const char *line)
+{
+    char word[UI_SCRIPT_LINE_LENGTH];
+    word_of(line, 0, word, sizeof word);
+    return menu_find_text_id(menu, word);
+}
+
+/* The two pictures of a button or a toggle button: the up picture, then
+   the down one, each setting the size (0x46d5f0, 0x46d68f). */
+static void button_pictures(MenuSystem *menu, MenuPage *page, MenuWidget *button, const char *up_line, const char *down_line)
+{
+    char up[UI_SCRIPT_LINE_LENGTH], down[UI_SCRIPT_LINE_LENGTH];
+    word_of(up_line, 0, up, sizeof up);
+    word_of(down_line, 0, down, sizeof down);
+    button->image[0] = sized_picture(menu, page, button, up);
+    button->image[1] = sized_picture(menu, page, button, down);
+    button->distinct_pictures = text_compare_nocase(up, down) != 0;
+}
+
+/* CInterface::AddTextBox (0x4205d0): a text that does not fit the box's
+   width is split at spaces and the break character 0xac (which also ends
+   a line) into lines; the first box shows the first line, every further
+   line gets a new box `height` lower. A text without any break point is
+   the fatal error 'The string ... is too long' in the original; the port
+   keeps it in one box (docs/KNOWN-DIFFERENCES.md). Returns the first box. */
+static MenuWidget *add_text_box(MenuSystem *menu, MenuPage *page, const MenuTextBoxSpec *spec, int text_id)
+{
+    MenuWidget *box = append_widget(page, WIDGET_TEXTBOX, spec->name, spec->x, spec->y, spec->width, spec->height);
+    if (box == NULL) return NULL;
+    box->colour[0] = spec->background;
+    box->colour[1] = spec->highlight;
+    box->colour[2] = spec->lowlight;
+    box->colour[3] = spec->font;
+    box->align = spec->align;
+    box->underline = spec->underline;
+    box->text_id = text_id;
+    grow_bounds(page, box);
+    int first = page->widget_count - 1;
+    const char *text = menu_text(menu, text_id);
+    uint32_t width = (uint32_t)spec->width;
+    if ((uint32_t)menu_text_width(menu, text) < width) return &page->widgets[first];
+    bool breakable = false;
+    for (const char *c = text; *c; c++) breakable |= *c == ' ' || (unsigned char)*c == 0xac;
+    if (!breakable) {
+        fprintf(stderr, "menu: the string '%s' is too long. Has to fit within %u pixels.\n", text, width);
+        return &page->widgets[first];
+    }
+    char line[MENU_STRING_LENGTH];
+    const char *cursor = text;
+    size_t scan = 0, fit = 0;
+    bool first_done = false, last_line = false;
+    int y = spec->y;
+    for (;;) {
+        bool emit = false;
+        while (!emit) {
+            /* 0x4207f5: to the next space, break character or the end */
+            while ((unsigned char)cursor[scan] != 0xac && cursor[scan] != ' ' && cursor[scan] != 0) scan++;
+            if (cursor[scan] == ' ') {
+                scan++;
+            } else if ((unsigned char)cursor[scan] == 0xac) {
+                scan++;
+                emit = true;
+                snprintf(line, sizeof line, "%.*s", (int)scan, cursor);
+                if ((uint32_t)menu_text_width(menu, line) < width) fit = scan;
+                else scan = fit;
+            }
+            snprintf(line, sizeof line, "%.*s", (int)scan, cursor);
+            if (!emit && (uint32_t)menu_text_width(menu, line) < width && fit != scan) {
+                fit = scan;             /* still fits: try the next word */
+                continue;
+            }
+            if (fit == scan && !emit) last_line = true;
+            emit = true;
+            /* 0x420962: cursor[0 .. fit) is a line, its blanks trimmed */
+            snprintf(line, sizeof line, "%.*s", (int)fit, cursor);
+            cursor += fit;
+            char *start = line;
+            while (*start == ' ' || (unsigned char)*start == 0xac) start++;
+            size_t length = strlen(start);
+            while (length > 0 && (start[length - 1] == ' ' || (unsigned char)start[length - 1] == 0xac)) start[--length] = 0;
+            fit = 0;
+            scan = 0;
+            if (!first_done) {
+                first_done = true;
+                menu_widget_set_text(&page->widgets[first], start);
+                continue;
+            }
+            y += spec->height;
+            MenuWidget *next = append_widget(page, WIDGET_TEXTBOX, spec->name, spec->x, y, spec->width, spec->height);
+            if (next == NULL) return &page->widgets[first];
+            next->colour[0] = spec->background;
+            next->colour[1] = spec->highlight;
+            next->colour[2] = spec->lowlight;
+            next->colour[3] = spec->font;
+            next->align = spec->align;
+            next->underline = spec->underline;
+            next->text_id = text_id;
+            grow_bounds(page, next);
+            menu_widget_set_text(next, start);
+        }
+        if (last_line) break;
+    }
+    return &page->widgets[first];
+}
+
+MenuWidget *menu_add_text_box(MenuSystem *menu, MenuPage *page, const MenuTextBoxSpec *spec)
+{
+    int text_id = spec->text_key != NULL ? menu_find_text_id(menu, spec->text_key) : menu_find_text_id(menu, "NoText");
+    MenuWidget *box = add_text_box(menu, page, spec, text_id);
+    if (box != NULL && spec->text != NULL) menu_widget_set_text(box, spec->text);
+    return box;
+}
+
+MenuWidget *menu_add_group_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                               MenuColour fill_colour, MenuColour border_colour, const char *image)
+{
+    MenuWidget *box = append_widget(page, WIDGET_GROUPBOX, name, x, y, width, height);
+    if (box == NULL) return NULL;
+    box->colour[0] = fill_colour;
+    box->colour[1] = border_colour;
+    box->image[0] = sized_picture(menu, page, box, image);
+    grow_bounds(page, box);
+    return box;
+}
+
+void menu_group_box_set_picture(MenuSystem *menu, MenuPage *page, MenuWidget *box, const char *name)
+{
+    /* CGroupBox::SetfBackImageName (0x46e760): NONE keeps the old size */
+    box->image[0] = sized_picture(menu, page, box, name);
+}
+
+MenuWidget *menu_add_edit_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                              MenuColour bar, MenuColour edge, MenuColour font, bool focused)
+{
+    (void)menu;
+    MenuWidget *edit = append_widget(page, WIDGET_EDITBOX, name, x, y, width, height);
+    if (edit == NULL) return NULL;
+    edit->colour[0] = bar;
+    edit->colour[1] = edge;
+    edit->colour[2] = font;
+    edit->focused = focused;
+    grow_bounds(page, edit);
+    return edit;
+}
+
+/* The picture strip of an animation (0x4752b8): the main menu's logo and
+   eyes are 16-bit .tga strips, every other animation an 8-bit .bmp. */
+static const UiImage *animation_strip(MenuSystem *menu, MenuPage *page, const char *name, const char *file)
+{
+    bool tga = text_compare_nocase(name, "dunelogo") == 0 || text_compare_nocase(name, "l_eye") == 0 ||
+               text_compare_nocase(name, "r_eye") == 0;
+    return menu_page_picture(menu, page, file, tga ? MENU_PICTURE_TGA : MENU_PICTURE_BMP);
+}
+
+MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
+                               const char *image, int fps)
+{
+    MenuWidget *anim = append_widget(page, WIDGET_ANIMATION, name, x, y, width, height);
+    if (anim == NULL) return NULL;
+    anim->image[0] = animation_strip(menu, page, name, image);
+    anim->image_count = 1;
+    /* 0x47535a: the frame count is the strip's width / the widget's width */
+    anim->frame_count = anim->image[0] != NULL && width > 0 ? anim->image[0]->width / width : 0;
+    /* 0x475451: zero fps is the fatal error 'Cannot have Zero fps'; the
+       port takes 10 (docs/KNOWN-DIFFERENCES.md) */
+    anim->fps = fps > 0 ? fps : 10;
+    anim->mode = ANIM_STOPPED;
+    anim->direction = 1;
+    anim->frame_time_ms = menu->now_ms;      /* GetTickCount at construction (0x475481) */
+    anim->hidden_until_step = true;          /* nothing on screen before the first Draw */
+    anim->hide_at_end = true;                /* every caller passes 1 (0x424031, 0x41469d, 0x4147aa) */
+    grow_bounds(page, anim);
+    return anim;
+}
+
+/* The MOVIE record (LoadMovie 0x4240f0): the widget is named after the
+   film, the text of its key; mve_lost takes the local side's letter. */
+static void load_movie(MenuSystem *menu, MenuPage *page, const UiBlock *block)
+{
+    char key[MENU_NAME_LENGTH];
+    snprintf(key, sizeof key, "%s", block->name);
+    if (strcmp(key, "mve_lost") == 0) {
+        int side = menu_get_int(menu, "gSideId");
+        if (side >= 0 && side <= 2) snprintf(key, sizeof key, "mve_lost%c", "AHO"[side]);
+        else fprintf(stderr, "menu: unknown side %d for losing movie\n", side);   /* fatal in the original */
+    }
+    const char *a0 = block->attributes[0], *a1 = block->attributes[1];
+    MenuWidget *movie = append_widget(page, WIDGET_MOVIE, menu_text(menu, menu_find_text_id(menu, key)),
+                                      ui_int_token(a0, 0), ui_int_token(a0, 1), ui_int_token(a1, 0), ui_int_token(a1, 1));
+    if (movie == NULL) return;
+    grow_bounds(page, movie);
+    int index = page->widget_count - 1;
+    for (int c = 0; c < block->command_count; c++) add_command_line(menu, page, &page->widgets[index], block->commands[c]);
+}
+
+/* The widget of one record (the readers 0x4217a0 .. 0x4240f0). */
+static void load_record(MenuSystem *menu, MenuPage *page, const UiBlock *block)
+{
     const char (*a)[UI_SCRIPT_LINE_LENGTH] = block->attributes;
-    if (block->keyword != UI_KEYWORD_BACKGROUND) {
-        parse_pair(a[0], &widget->x, &widget->y);
-        parse_pair(a[1], &widget->width, &widget->height);
+    if (block->keyword == UI_KEYWORD_MOVIE) {
+        load_movie(menu, page, block);
+        return;
     }
+    if (block->attribute_count < 2) return;
+    int x = ui_int_token(a[0], 0), y = ui_int_token(a[0], 1);
+    int width = ui_int_token(a[1], 0), height = ui_int_token(a[1], 1);
+    MenuWidget *widget = NULL;
+    bool grow = true;          /* false where the Add helper grew the bounds itself */
     switch (block->keyword) {
-    case UI_KEYWORD_BACKGROUND:
-        return false;
     case UI_KEYWORD_BUTTON:
-    case UI_KEYWORD_TOGGLEBUTTON: {
-        widget->type = block->keyword == UI_KEYWORD_BUTTON ? WIDGET_BUTTON : WIDGET_TOGGLE;
-        int base = block->keyword == UI_KEYWORD_BUTTON ? 3 : 4;   /* toggles carry two text ids */
-        widget->text_id = menu_text_id(menu, a[2]);
-        widget->colour[0] = menu_colour(menu, a[base]);        /* highlight */
-        widget->colour[1] = menu_colour(menu, a[base + 1]);    /* lowlight */
-        widget->colour[2] = menu_colour(menu, a[base + 2]);    /* up */
-        widget->colour[3] = menu_colour(menu, a[base + 3]);    /* down */
-        widget->colour[4] = menu_colour(menu, a[base + 4]);    /* font up */
-        widget->colour[5] = menu_colour(menu, a[base + 5]);    /* font down */
-        widget->image[0] = menu_page_image(menu, page, a[base + 6]);
-        widget->image[1] = menu_page_image(menu, page, a[base + 7]);
-        apply_button_picture_size(widget);
+        widget = append_widget(page, WIDGET_BUTTON, block->name, x, y, width, height);
+        if (widget == NULL) return;
+        widget->text_id = text_word(menu, a[2]);
+        for (int i = 0; i < 6; i++) widget->colour[i] = colour_word(menu, a[3 + i]);   /* hi, lo, up, down, font up, font down */
+        button_pictures(menu, page, widget, a[9], a[10]);
+        break;
+    case UI_KEYWORD_TOGGLEBUTTON:
+        widget = append_widget(page, WIDGET_TOGGLE, block->name, x, y, width, height);
+        if (widget == NULL) return;
+        widget->text_id = text_word(menu, a[2]);
+        widget->text_id2 = text_word(menu, a[3]);
+        for (int i = 0; i < 6; i++) widget->colour[i] = colour_word(menu, a[4 + i]);
+        button_pictures(menu, page, widget, a[10], a[11]);
+        break;
+    case UI_KEYWORD_GROUPBOX: {
+        char picture[UI_SCRIPT_LINE_LENGTH];
+        word_of(a[4], 0, picture, sizeof picture);
+        menu_add_group_box(menu, page, block->name, x, y, width, height, colour_word(menu, a[2]), colour_word(menu, a[3]),
+                           picture);
+        widget = &page->widgets[page->widget_count - 1];
+        grow = false;
         break;
     }
-    case UI_KEYWORD_GROUPBOX:
-        widget->type = WIDGET_GROUPBOX;
-        widget->colour[0] = menu_colour(menu, a[2]);
-        widget->colour[1] = menu_colour(menu, a[3]);
-        widget->image[0] = menu_page_image(menu, page, a[4]);
-        break;
-    case UI_KEYWORD_LISTBOX:
-    case UI_KEYWORD_LISTBOX_MULTI:
-    case UI_KEYWORD_LISTBOXEMPTYSLOT:
-    case UI_KEYWORD_LISTBOX_CROPPED:
-        widget->type = WIDGET_LISTBOX;
+    case UI_KEYWORD_LISTBOX: case UI_KEYWORD_LISTBOX_MULTI: case UI_KEYWORD_LISTBOXEMPTYSLOT: case UI_KEYWORD_LISTBOX_CROPPED: {
+        widget = append_widget(page, WIDGET_LISTBOX, block->name, x, y, width, height);
+        if (widget == NULL) return;
         widget->multi_select = block->keyword == UI_KEYWORD_LISTBOX_MULTI;
         widget->empty_slot = block->keyword == UI_KEYWORD_LISTBOXEMPTYSLOT;
         widget->cropped = block->keyword == UI_KEYWORD_LISTBOX_CROPPED;
-        for (int i = 0; i < 8; i++) widget->colour[i] = menu_colour(menu, a[2 + i]);
-        for (int i = 0; i < 6; i++) widget->image[i] = menu_page_image(menu, page, a[10 + i]);
-        if (widget->empty_slot) menu_list_add(widget, "", widget->colour[1]);
-        break;
-    case UI_KEYWORD_CHECKBOX:
-        widget->type = WIDGET_CHECKBOX;
-        widget->colour[0] = menu_colour(menu, a[2]);   /* border */
-        widget->colour[1] = menu_colour(menu, a[3]);   /* on */
-        widget->colour[2] = menu_colour(menu, a[4]);   /* off */
-        widget->image[0] = menu_page_image(menu, page, a[5]);   /* checked */
-        widget->image[1] = menu_page_image(menu, page, a[6]);   /* unchecked */
-        break;
-    case UI_KEYWORD_MULTISTATEBOX: {
-        widget->type = WIDGET_MULTISTATE;
-        widget->colour[0] = menu_colour(menu, a[2]);
-        widget->state_count = atoi(a[3]);
-        if (widget->state_count > 10) widget->state_count = 10;
-        char tokens[10][MENU_NAME_LENGTH];
-        int colours = split_tokens(a[4], tokens, 10);
-        for (int i = 0; i < widget->state_count; i++) widget->colour[1 + (i < 7 ? i : 6)] = i < colours ? menu_colour(menu, tokens[i]) : COLOUR_NONE;
-        int images = split_tokens(a[5], tokens, 10);
-        for (int i = 0; i < widget->state_count; i++) widget->image[i] = i < images ? menu_page_image(menu, page, tokens[i]) : NULL;
+        /* back, font, frame, highlight, the arrows' hi, lo, up, down */
+        for (int i = 0; i < 8; i++) widget->colour[i] = colour_word(menu, a[2 + i]);
+        char names[6][UI_SCRIPT_LINE_LENGTH];
+        const char *name_list[6];
+        for (int i = 0; i < 6; i++) {
+            word_of(a[10 + i], 0, names[i], sizeof names[i]);
+            name_list[i] = names[i];
+            /* region (the box's background), thumb, top up / down, bottom up / down; no size change */
+            widget->image[i] = menu_page_image(menu, page, names[i]);
+        }
+        menu_list_construct(menu, widget, name_list);
         break;
     }
-    case UI_KEYWORD_EDITBOX:
-    case UI_KEYWORD_EDITBOXFOCUS:
-        widget->type = WIDGET_EDITBOX;
-        widget->colour[0] = menu_colour(menu, a[2]);   /* bar */
-        widget->colour[1] = menu_colour(menu, a[3]);   /* cursor */
-        widget->colour[2] = menu_colour(menu, a[4]);   /* font */
-        widget->focused = block->keyword == UI_KEYWORD_EDITBOXFOCUS;
-        widget->max_characters = 0;     /* +0xab2: no limit but the box width until MaxCharacters */
+    case UI_KEYWORD_CHECKBOX: {
+        widget = append_widget(page, WIDGET_CHECKBOX, block->name, x, y, width, height);
+        if (widget == NULL) return;
+        for (int i = 0; i < 3; i++) widget->colour[i] = colour_word(menu, a[2 + i]);   /* border, on, off */
+        widget->text_id = menu_find_text_id(menu, "NoText");
+        char checked[UI_SCRIPT_LINE_LENGTH], unchecked[UI_SCRIPT_LINE_LENGTH];
+        word_of(a[5], 0, checked, sizeof checked);
+        word_of(a[6], 0, unchecked, sizeof unchecked);
+        /* 0x47303a: the checked picture, then the unchecked one, each setting the size */
+        widget->image[0] = sized_picture(menu, page, widget, checked);
+        widget->image[1] = sized_picture(menu, page, widget, unchecked);
+        break;
+    }
+    case UI_KEYWORD_MULTISTATEBOX: {
+        widget = append_widget(page, WIDGET_MULTISTATE, block->name, x, y, width, height);
+        if (widget == NULL) return;
+        widget->colour[0] = colour_word(menu, a[2]);
+        /* 0x422f2a: the count as a byte; above ten the original writes past
+           its arrays, the port takes ten */
+        int count = (uint8_t)ui_int_token(a[3], 0);
+        widget->state_count = count;
+        if (count > 10) count = 10;
+        /* the words of the colour and picture lines, comments and all; the
+           rest Transparent / NONE (0x422faf, 0x423046) */
+        for (int i = 0; i < 10; i++) {
+            char word[UI_SCRIPT_LINE_LENGTH];
+            word_of(a[4], i, word, sizeof word);
+            widget->colour[1 + i] = i < count ? menu_colour(menu, word) : menu_colour(menu, "Transparent");
+            word_of(a[5], i, word, sizeof word);
+            widget->image[i] = i < count ? sized_picture(menu, page, widget, word) : NULL;
+        }
+        break;
+    }
+    case UI_KEYWORD_EDITBOX: case UI_KEYWORD_EDITBOXFOCUS:
+        /* the GAMEMESSAGE / PAGE_INGAME width rule (0x42335a) is for the network message pages */
+        menu_add_edit_box(menu, page, block->name, x, y, width, height, colour_word(menu, a[2]), colour_word(menu, a[3]),
+                          colour_word(menu, a[4]), block->keyword == UI_KEYWORD_EDITBOXFOCUS);
+        widget = &page->widgets[page->widget_count - 1];
+        grow = false;
         break;
     case UI_KEYWORD_TEXTBOX: case UI_KEYWORD_TEXTBOX_C: case UI_KEYWORD_TEXTBOX_L: case UI_KEYWORD_TEXTBOX_R:
-    case UI_KEYWORD_TEXTBOX_UL: case UI_KEYWORD_TEXTBOX_L_UL: case UI_KEYWORD_TEXTBOX_R_UL:
-        widget->type = WIDGET_TEXTBOX;
-        widget->colour[0] = menu_colour(menu, a[2]);   /* background */
-        widget->colour[1] = menu_colour(menu, a[3]);   /* hi */
-        widget->colour[2] = menu_colour(menu, a[4]);   /* lo */
-        widget->colour[3] = menu_colour(menu, a[5]);   /* font */
-        widget->text_id = menu_text_id(menu, a[6]);
-        widget->align = (block->keyword == UI_KEYWORD_TEXTBOX_L || block->keyword == UI_KEYWORD_TEXTBOX_L_UL) ? TEXT_LEFT
-                      : (block->keyword == UI_KEYWORD_TEXTBOX_R || block->keyword == UI_KEYWORD_TEXTBOX_R_UL) ? TEXT_RIGHT
-                      : TEXT_CENTRE;
-        widget->underline = block->keyword == UI_KEYWORD_TEXTBOX_UL || block->keyword == UI_KEYWORD_TEXTBOX_L_UL ||
-                            block->keyword == UI_KEYWORD_TEXTBOX_R_UL;
-        if (strcmp(a[6], "playerName") == 0 || strcmp(a[6], "username") == 0) menu_widget_set_text(widget, menu->player_name);
+    case UI_KEYWORD_TEXTBOX_UL: case UI_KEYWORD_TEXTBOX_L_UL: case UI_KEYWORD_TEXTBOX_R_UL: {
+        MenuTextAlign align = (block->keyword == UI_KEYWORD_TEXTBOX_L || block->keyword == UI_KEYWORD_TEXTBOX_L_UL) ? TEXT_LEFT
+                            : (block->keyword == UI_KEYWORD_TEXTBOX_R || block->keyword == UI_KEYWORD_TEXTBOX_R_UL) ? TEXT_RIGHT
+                            : TEXT_CENTRE;
+        bool underline = block->keyword == UI_KEYWORD_TEXTBOX_UL || block->keyword == UI_KEYWORD_TEXTBOX_L_UL ||
+                         block->keyword == UI_KEYWORD_TEXTBOX_R_UL;
+        /* the GAMEMESSAGE / PAGE_INGAME width rule (0x42379c) is for the network message pages */
+        const MenuTextBoxSpec spec = {block->name, x, y, width, height, colour_word(menu, a[2]), colour_word(menu, a[3]),
+                                      colour_word(menu, a[4]), colour_word(menu, a[5]), NULL, NULL, align, underline};
+        widget = add_text_box(menu, page, &spec, text_word(menu, a[6]));
+        grow = false;
         break;
-    case UI_KEYWORD_VALUEBAR:
-    case UI_KEYWORD_VALUEBAR_NOVAL: {
-        widget->type = WIDGET_VALUEBAR;
+    }
+    case UI_KEYWORD_VALUEBAR: case UI_KEYWORD_VALUEBAR_NOVAL: {
+        widget = append_widget(page, WIDGET_VALUEBAR, block->name, x, y, width, height);
+        if (widget == NULL) return;
         widget->shows_number = block->keyword == UI_KEYWORD_VALUEBAR;
-        for (int i = 0; i < 6; i++) widget->colour[i] = menu_colour(menu, a[2 + i]);
-        widget->image[0] = menu_page_image(menu, page, a[8]);   /* region */
-        widget->image[1] = menu_page_image(menu, page, a[9]);   /* bar */
-        int minimum = 0, maximum = 100, step = 1, initial = 0;
-        sscanf(a[10], "%d %d %d %d", &minimum, &maximum, &step, &initial);
-        widget->minimum = minimum;
-        widget->maximum = maximum;
-        widget->step = step > 0 ? step : 1;
-        /* 0x4745de: the page limits start at the range, and the start value
-           is clamped to it with unsigned compares */
-        widget->low_limit = minimum;
-        widget->high_limit = maximum;
-        uint32_t start = (uint32_t)initial;
-        if (start < (uint32_t)minimum) start = (uint32_t)minimum;
-        if (start > (uint32_t)maximum) start = (uint32_t)maximum;
-        widget->value = (int)start;
+        /* background, slider, highlight, lowlight, number font, number back */
+        for (int i = 0; i < 6; i++) widget->colour[i] = colour_word(menu, a[2 + i]);
+        char region[UI_SCRIPT_LINE_LENGTH], bar[UI_SCRIPT_LINE_LENGTH];
+        word_of(a[8], 0, region, sizeof region);
+        word_of(a[9], 0, bar, sizeof bar);
+        widget->image[0] = sized_picture(menu, page, widget, region);   /* the region picture sets the size */
+        widget->image[1] = menu_page_image(menu, page, bar);
+        menu_value_bar_construct(widget, (uint32_t)ui_int_token(a[10], 0), (uint32_t)ui_int_token(a[10], 1),
+                                 (uint32_t)ui_int_token(a[10], 2), (uint32_t)ui_int_token(a[10], 3));
         break;
     }
     case UI_KEYWORD_ANIMATION: {
-        widget->type = WIDGET_ANIMATION;
-        char tokens[2][MENU_NAME_LENGTH];
-        int count = split_tokens(a[2], tokens, 2);
-        widget->fps = count > 1 ? atoi(tokens[1]) : 10;
-        if (widget->fps <= 0) widget->fps = 10;     /* "Cannot have Zero fps" */
-        widget->image[0] = count > 0 ? menu_page_image(menu, page, tokens[0]) : NULL;
-        widget->frame_count = (widget->image[0] != NULL && widget->width > 0) ? widget->image[0]->width / widget->width : 0;
-        /* the constructor (0x4754ae) leaves the mode at AnimStopped; pages that want
-           motion set it with GetValueECInit, the main menu drives its logo and
-           eyes from the update loop (main_menu_animations) */
-        widget->mode = ANIM_STOPPED;
-        widget->direction = 1;
-        widget->frame_time_ms = menu->now_ms;
+        char file[UI_SCRIPT_LINE_LENGTH];
+        word_of(a[2], 0, file, sizeof file);
+        widget = menu_add_animation(menu, page, block->name, x, y, width, height, file, ui_int_token(a[2], 1));
+        grow = false;
         break;
     }
-    case UI_KEYWORD_MOVIE:
-        widget->type = WIDGET_MOVIE;
-        break;
     default:
-        return false;
+        return;
     }
-    attach_commands(menu, page, widget, block);
-    return true;
-}
-
-static void compute_union(MenuPage *page)
-{
-    page->left = SCREEN_WIDTH;
-    page->top = SCREEN_HEIGHT;
-    page->right = 0;
-    page->bottom = 0;
-    for (int i = 0; i < page->widget_count; i++) {
-        const MenuWidget *w = &page->widgets[i];
-        if (w->x < page->left) page->left = w->x;
-        if (w->y < page->top) page->top = w->y;
-        if (w->x + w->width > page->right) page->right = w->x + w->width;
-        if (w->y + w->height > page->bottom) page->bottom = w->y + w->height;
-    }
-    if (page->has_background || page->widget_count == 0) {
-        page->left = page->top = 0;
-        page->right = SCREEN_WIDTH;
-        page->bottom = SCREEN_HEIGHT;
-    }
+    if (widget == NULL) return;
+    int index = (int)(widget - page->widgets);
+    if (grow) grow_bounds(page, widget);
+    for (int c = 0; c < block->command_count; c++) add_command_line(menu, page, &page->widgets[index], block->commands[c]);
 }
 
 /* ---- pages ---- */
 
 static void free_page(MenuPage *page)
 {
-    for (int i = 0; i < page->widget_count; i++) {
-        free(page->widgets[i].entries);
-        free(page->widgets[i].entry_colours);
-    }
+    for (int i = 0; i < page->widget_count; i++) menu_list_free_entries(&page->widgets[i]);
     free(page->widgets);
     for (int i = 0; i < page->image_count; i++) ui_image_free(&page->images[i]);
-    ui_image_free(&page->background);
     free(page);
 }
 
-/* The registry file of a page name, with the briefing aliases of 11.2.1:
-   PRECAP -> L<house><mission>MIS, RECAP -> IG<house><mission>MIS. */
-static bool page_file(MenuSystem *menu, const char *name, char *out, size_t out_size)
+/* FindPageIndex (0x476040): the menus.uib row of a page name, compared
+   with case; an unknown name is row 0. */
+static int page_index(const MenuSystem *menu, const char *name)
+{
+    int row = uib_find_key(&menu->data->menus, name);
+    return row >= 0 ? row : 0;
+}
+
+/* The briefing pages (0x41dfcc..0x41e15d): RECAP reads IG<house><mission>MIS.UIL
+   and PRECAP L<house><mission>MIS.UIL, and the page takes the file name
+   as its name (no menus.uib row, menuId -1). The house letter of a side
+   outside 0..2 is a byte of a stack address in the original; the port
+   takes the side modulo 3. */
+static bool briefing_file(MenuSystem *menu, const char *name, char *out, size_t out_size)
 {
     char house = "AHO"[menu_get_int(menu, "gSideId") % 3];
     int mission = menu_get_int(menu, "gMissionNumber");
-    if (strcmp(name, "PRECAP") == 0) {
-        snprintf(out, out_size, "L%c%dMIS.uil", house, mission);
-        return true;
-    }
     if (strcmp(name, "RECAP") == 0) {
-        snprintf(out, out_size, "IG%c%dMIS.uil", house, mission);
+        snprintf(out, out_size, "IG%c%dMIS.UIL", house, mission);
         return true;
     }
-    int row = uib_find_key_nocase(&menu->data->menus, name);
-    if (row < 0) return false;
-    snprintf(out, out_size, "%s", menu->data->menus.entries[row].value);
-    return true;
+    if (strcmp(name, "PRECAP") == 0) {
+        snprintf(out, out_size, "L%c%dMIS.UIL", house, mission);
+        return true;
+    }
+    return false;
 }
 
 /* The menus.uib effect of a page: entering (`leaving` false) or leaving.
-   A page outside the table (the briefing aliases) keeps the default the
-   constructor and destructor set first: fade on entering, the other fade
-   on leaving (0x41e4f8, 0x41f50a). */
-static int page_transition_mode(const MenuSystem *menu, const char *name, bool leaving)
+   A briefing page has no row and keeps the default the constructor and
+   destructor set first: fade on entering, the other fade on leaving
+   (0x41e4f8, 0x41f50a). */
+static int page_transition_mode(const MenuSystem *menu, const MenuPage *page, bool leaving)
 {
-    int row = uib_find_key_nocase(&menu->data->menus, name);
-    if (strcmp(name, "PRECAP") == 0 || strcmp(name, "RECAP") == 0) row = -1;
-    if (row < 0) return leaving ? TRANSITION_FADE_ALTERNATE : TRANSITION_FADE;
-    return (int)menu->data->menus.entries[row].extra[leaving ? 1 : 0];
+    if (page->menu_row < 0) return leaving ? TRANSITION_FADE_ALTERNATE : TRANSITION_FADE;
+    return (int)menu->data->menus.entries[page->menu_row].extra[leaving ? 1 : 0];
 }
 
 static void arm_transition(MenuSystem *menu, const MenuPage *page, bool entering)
 {
     const ClipRect rect = {page->left, page->top, page->right, page->bottom};
-    transition_arm(&menu->transition, page_transition_mode(menu, page->name, !entering), entering, &rect);
+    transition_arm(&menu->transition, page_transition_mode(menu, page, !entering), entering, &rect);
     menu_set_input_enabled(menu, false);    /* 0x41e582, 0x41f58c */
 }
 
 /* ---- page post-processing (0x41e300..0x41eed2) ---- */
 
-static void remove_widget(MenuPage *page, const char *name)
+/* CInterface::RemoveObject (0x420f30) of the widget found by name: the
+   page's bounds keep it. */
+static void remove_widget(MenuPage *page, const char *name, MenuWidgetType type)
 {
-    MenuWidget *widget = menu_find_widget(page, name);
+    MenuWidget *widget = menu_find_widget_of_type(page, name, type);
     if (widget == NULL) return;
     int index = (int)(widget - page->widgets);
-    free(widget->entries);
-    free(widget->entry_colours);
+    menu_list_free_entries(widget);
     memmove(&page->widgets[index], &page->widgets[index + 1], sizeof *widget * (size_t)(page->widget_count - index - 1));
     page->widget_count--;
 }
 
-static void add_command(MenuWidget *widget, const char *line)
+void menu_remove_widget(MenuPage *page, const char *name, MenuWidgetType type)
 {
-    bool immediate;
-    if (widget->command_count < UI_SCRIPT_MAX_COMMANDS && menu_command_parse(line, &widget->commands[widget->command_count], &immediate)) {
-        widget->command_count++;
-    }
+    remove_widget(page, name, type);
+}
+
+/* CInterface::AddBackground (0x41fc90): a name starting with NONE means
+   none; the picture's box (0, 0) .. (w - 1, h - 1) widens the bounds. */
+bool menu_set_background(MenuSystem *menu, MenuPage *page, const char *name)
+{
+    page->background = NULL;
+    page->has_background = false;
+    if (strncmp(name, "NONE", 4) == 0) return false;
+    const UiImage *picture = menu_page_image(menu, page, name);
+    if (picture == NULL) return false;
+    page->background = picture;
+    page->has_background = true;
+    if (page->left > 0) page->left = 0;
+    if (picture->width - 1 > page->right) page->right = picture->width - 1;
+    if (page->top > 0) page->top = 0;
+    if (picture->height - 1 > page->bottom) page->bottom = picture->height - 1;
+    return true;
 }
 
 /* Changes the original makes in code after loading certain pages, with the
    debug flag 0x794160 clear (retail): the globe loses its prev / next
-   buttons, the main menu its startNewGame shortcut. Without network play
-   the main menu takes the original's no-DirectPlay branch (0x47a320 true):
-   startMultiplayer becomes a "Practice" button that opens the skirmish page. */
+   buttons, the main menu its startNewGame shortcut. The original replaces
+   startMultiplayer by a "Practice" button that opens the skirmish page
+   only when IsWindowsNTMachine (0x47a320) is true, which is Windows NT 4
+   and earlier (g_50ed74, 0x459a6e); on Windows 9x, 2000 and later, and
+   under Wine, the main menu keeps "Multiplayer Game". The port, which has
+   no network play, always shows Practice (ADR 0004,
+   docs/KNOWN-DIFFERENCES.md). The new button takes the first free button
+   slot, the one startMultiplayer left (CInterface::AddButton 0x41fe10). */
 static void post_process_page(MenuSystem *menu, MenuPage *page)
 {
     if (strcmp(page->name, "GLOBE") == 0) {
-        remove_widget(page, "prev");
-        remove_widget(page, "next");
+        remove_widget(page, "prev", WIDGET_BUTTON);
+        remove_widget(page, "next", WIDGET_BUTTON);
     }
     if (strcmp(page->name, "MAINMENU") == 0) {
-        remove_widget(page, "startNewGame");
-        MenuWidget *multiplayer = menu_find_widget(page, "startMultiplayer");
+        remove_widget(page, "startNewGame", WIDGET_BUTTON);
+        /* the default box 250, 220, 140, 20 (0x41e676), else the old button's */
+        MenuWidget *multiplayer = menu_find_widget_of_type(page, "startMultiplayer", WIDGET_BUTTON);
+        MenuWidget practice;
+        memset(&practice, 0, sizeof practice);
+        practice.type = WIDGET_BUTTON;
+        practice.x = multiplayer != NULL ? multiplayer->x : 0xfa;
+        practice.y = multiplayer != NULL ? multiplayer->y : 0xdc;
+        practice.width = multiplayer != NULL ? multiplayer->width : 0x8c;
+        practice.height = multiplayer != NULL ? multiplayer->height : 0x14;
+        snprintf(practice.name, sizeof practice.name, "practice");
+        practice.text_id = menu_find_text_id(menu, "Practice");
+        practice.text_id2 = -1;
+        static const char *const COLOURS[] = {"LightRed", "VDarkRed", "Red", "DarkRed", "ButtonUpColour", "ButtonDownColour"};
+        for (int i = 0; i < 6; i++) practice.colour[i] = menu_colour(menu, COLOURS[i]);
+        practice.image[0] = sized_picture(menu, page, &practice, "but4_up");
+        practice.image[1] = sized_picture(menu, page, &practice, "but4_dn");
+        practice.distinct_pictures = true;
+        menu_widget_add_command(&practice, "SetValueS2To gNetNetworkType 0");
+        menu_widget_add_command(&practice, "SetValueECTo gGameType GameTypeSkirmish");
+        menu_widget_add_command(&practice, "JumpToMenu SKIRMISH");
         if (multiplayer != NULL) {
-            MenuWidget practice = *multiplayer;
-            practice.entries = NULL;
-            practice.entry_colours = NULL;
-            snprintf(practice.name, sizeof practice.name, "practice");
-            practice.text_id = menu_text_id(menu, "Practice");
-            practice.has_text_override = false;
-            practice.colour[0] = menu_colour(menu, "LightRed");
-            practice.colour[1] = menu_colour(menu, "VDarkRed");
-            practice.colour[2] = menu_colour(menu, "Red");
-            practice.colour[3] = menu_colour(menu, "DarkRed");
-            practice.colour[4] = menu_colour(menu, "ButtonUpColour");
-            practice.colour[5] = menu_colour(menu, "ButtonDownColour");
-            practice.image[0] = menu_page_image(menu, page, "but4_up");
-            practice.image[1] = menu_page_image(menu, page, "but4_dn");
-            practice.command_count = 0;
-            add_command(&practice, "SetValueS2To gNetNetworkType 0");
-            add_command(&practice, "SetValueECTo gGameType GameTypeSkirmish");
-            add_command(&practice, "JumpToMenu SKIRMISH");
             *multiplayer = practice;
+        } else {
+            MenuWidget *added = append_widget(page, WIDGET_BUTTON, "practice", practice.x, practice.y, practice.width,
+                                              practice.height);
+            if (added != NULL) *added = practice;
         }
+        grow_bounds(page, &practice);
     }
 }
 
@@ -567,8 +819,13 @@ bool menu_open(MenuSystem *menu, const char *name)
     /* 0x41dc02: LOADMISSION is the house selection while gUseCampaignSelection is set */
     if (strcmp(name, "LOADMISSION") == 0 && menu_get_int(menu, "gUseCampaignSelection") != 0) name = "HOUSESELECTION";
     char file[256];
-    if (!page_file(menu, name, file, sizeof file)) {
-        fprintf(stderr, "menu: unknown page %s\n", name);
+    int menu_row = -1;
+    if (briefing_file(menu, name, file, sizeof file)) {
+        name = file;       /* the page is named after its file */
+    } else if (menu->data->menus.count > 0) {
+        menu_row = page_index(menu, name);
+        snprintf(file, sizeof file, "%s", menu->data->menus.entries[menu_row].value);
+    } else {
         return false;
     }
     UiScript script;
@@ -582,26 +839,24 @@ bool menu_open(MenuSystem *menu, const char *name)
         return false;
     }
     snprintf(page->name, sizeof page->name, "%s", name);
+    page->menu_row = menu_row;
+    /* 0x41db4b: SetRect(&bounds, 640, 400, 0, 0), an empty box the widgets grow */
+    page->left = SCREEN_WIDTH;
+    page->top = SCREEN_HEIGHT;
+    page->right = 0;
+    page->bottom = 0;
     page->opened_ms = menu->now_ms;
     page->runs_navigation = page_runs_navigation(name);
     page->over_game = menu->over_game;
-    page->widgets = calloc((size_t)script.count + 1, sizeof *page->widgets);
     menu->pages[menu->page_count++] = page;    /* commands at load may need the page on the stack */
     for (int i = 0; i < script.count; i++) {
         const UiBlock *block = &script.blocks[i];
-        if (block->keyword == UI_KEYWORD_BACKGROUND) {
-            if (strcmp(block->name, "NONE") != 0 &&
-                ui_image_load(menu->data_directory, block->name, active_matcher(menu), &page->background)) {
-                page->has_background = true;
-            }
-            continue;
-        }
-        if (build_widget(menu, page, block, &page->widgets[page->widget_count])) page->widget_count++;
+        if (block->keyword == UI_KEYWORD_BACKGROUND) menu_set_background(menu, page, block->name);   /* LoadBackground 0x4216c0 */
+        else load_record(menu, page, block);
     }
     ui_script_free(&script);
     post_process_page(menu, page);
     if (strcmp(name, "GLOBE") == 0) globe_open(menu, page);
-    compute_union(page);
     arm_transition(menu, page, true);
     menu_command_refresh(menu, page);
     page_became_current(menu, name);
@@ -763,9 +1018,7 @@ void menu_navigate_if_idle(MenuSystem *menu, MenuNavigation kind, const char *ta
 static const char *jump_target(MenuSystem *menu, const char *target)
 {
     if (strcmp(target, "LOAD") == 0) {
-        bool any = false;
-        for (int i = 0; i < MENU_SAVE_SLOTS; i++) any |= menu->save_slots[i].used;
-        if (!any) return "NO_SAVED_GAMES";
+        if (!menu_has_save_in_slot0(menu)) return "NO_SAVED_GAMES";
     }
     return target;
 }
@@ -935,159 +1188,204 @@ void menu_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_
     menu_run_commands(menu, page, widget, at_end);
 }
 
-/* ---- events ---- */
+/* ---- events (the CInterface mouse handlers 0x41f5b0 .. 0x41fc20) ----
 
-static bool inside(const MenuWidget *widget, int x, int y)
+   The original keeps one slot array per widget class and every handler
+   walks the arrays in the class order below, slot by slot; a press or a
+   release reaches every widget under the pointer, not only the first
+   one. The port keeps one array in creation order, which within a class
+   is the slot order. */
+
+int menu_screen_depth(MenuSystem *menu)
 {
-    return x >= widget->x && x < widget->x + widget->width && y >= widget->y && y < widget->y + widget->height;
+    if (menu->over_game && menu_get_int(menu, "gGameBitsPerPixel") != 16) return 8;
+    return 16;
 }
 
-static MenuWidget *widget_at(MenuPage *page, int x, int y, MenuWidgetType type)
+bool menu_hit_test(MenuSystem *menu, int x, int y, int width, int height, const UiImage *picture, int point_x, int point_y)
 {
-    for (int i = page->widget_count - 1; i >= 0; i--) {
-        MenuWidget *widget = &page->widgets[i];
-        if (widget->type == type && !widget->disabled && inside(widget, x, y)) return widget;
+    if (point_x < x || point_x >= x + width || point_y < y || point_y >= y + height) return false;
+    /* 0x46d460: in 8-bit colour a pixel of value 0 in the picture is a hole */
+    if (picture == NULL || picture->indices == NULL || menu_screen_depth(menu) != 8) return true;
+    int column = point_x - x, row = point_y - y;
+    if (column >= picture->width || row >= picture->height) return true;
+    return picture->indices[row * picture->width + column] != 0;
+}
+
+/* The picture CUIObject::HitTest reads for a class (0x46d430): the up
+   picture of buttons and toggle buttons, the checked picture of a check
+   box, the region picture of a value bar; none for the other classes. */
+static const UiImage *hit_picture(const MenuWidget *widget)
+{
+    switch (widget->type) {
+    case WIDGET_BUTTON: case WIDGET_TOGGLE: case WIDGET_CHECKBOX: case WIDGET_VALUEBAR: return widget->image[0];
+    default: return NULL;
     }
-    return NULL;
 }
 
-/* A click focuses one edit box: it gets the cursor at its end (0x41fb31). */
-static void focus_edit(MenuPage *page, MenuWidget *target)
+static bool widget_hit(MenuSystem *menu, const MenuWidget *widget, int x, int y)
 {
+    return menu_hit_test(menu, widget->x, widget->y, widget->width, widget->height, hit_picture(widget), x, y);
+}
+
+/* The left and right button handlers run while no transition runs and
+   the input check passes, or in the game (0x41f74e); the check uses up
+   one refused check whatever the game state. */
+static bool button_input_allowed(MenuSystem *menu)
+{
+    bool allowed = menu_input_allowed(menu);
+    return allowed || menu_get_int(menu, "gGameState") == GAME_STATE_MAIN_LOOP;
+}
+
+/* The edit box under a press takes the focus with its cursor at the end;
+   every other edit box loses it (0x41fb03..0x41fb99). */
+static void focus_edit(MenuPage *page, int target)
+{
+    MenuWidget *edit = &page->widgets[target];
+    if (!edit->focused) {
+        edit->focused = true;
+        edit->cursor = (int)strlen(edit->text);
+    }
     for (int i = 0; i < page->widget_count; i++) {
-        MenuWidget *edit = &page->widgets[i];
-        if (edit->type != WIDGET_EDITBOX) continue;
-        bool gains = edit == target && !edit->focused;
-        edit->focused = edit == target;
-        if (gains) edit->cursor = (int)strlen(edit->text);
+        if (i != target && page->widgets[i].type == WIDGET_EDITBOX) page->widgets[i].focused = false;
     }
 }
 
-/* The row height of a list box is the font's height (+0x779, rows = h / fh, 0x46e910). */
-static int list_row_height(const MenuSystem *menu)
+/* CButton::SetPressed(0) (0x46da20) and its toggle twin (0x46e0f0): an
+   armed button is disarmed and drawn up. */
+static void release_button(MenuWidget *button)
 {
-    return menu->hud->font->line_height;
+    button->armed = false;
+    button->pressed = false;
 }
 
-static int list_visible_rows(const MenuSystem *menu, const MenuWidget *list)
+/* CButton::TrackMouse (0x46da60) and its toggle twin (0x46e130): an armed
+   button is drawn down while the pointer is inside its box (no pixel test). */
+static void track_button(MenuWidget *button, int x, int y)
 {
-    int rows = list->height / list_row_height(menu);
-    return rows > 0 ? rows : 1;
+    button->pressed = x >= button->x && x < button->x + button->width && y >= button->y && y < button->y + button->height;
 }
 
-int menu_list_visible_rows(const MenuSystem *menu, const MenuWidget *list)
-{
-    return list_visible_rows(menu, list);
-}
+static void key_escape(MenuSystem *menu, MenuPage *page);
 
-static void value_bar_from_mouse(MenuSystem *menu, MenuPage *page, MenuWidget *bar, int x)
+/* CInterface::OnLButtonDown (0x41f970). The commands a widget runs may
+   add widgets, so the loops index the array and read it again. */
+static void left_button_down(MenuSystem *menu, MenuPage *page, int x, int y)
 {
-    int knob = bar->width / 5;
-    int span = bar->width - knob;
-    if (span <= 0 || bar->maximum <= bar->minimum) return;
-    int relative = x - bar->x - knob / 2;
-    if (relative < 0) relative = 0;
-    if (relative > span) relative = span;
-    int value = bar->minimum + (relative * (bar->maximum - bar->minimum) + span / 2) / span;
-    value = bar->minimum + ((value - bar->minimum) / bar->step) * bar->step;
-    if (value != bar->value) {
-        bar->value = value;
-        menu_command_value_changed(menu, page, bar);
-    }
-}
-
-/* The slider thumb of a list box: the visible share of the rows, at least 12 px. */
-static int list_thumb_height(const MenuSystem *menu, const MenuWidget *list)
-{
-    int rows = list_visible_rows(menu, list);
-    int track = list->height - 32;
-    int thumb = list->entry_count > rows ? track * rows / list->entry_count : track;
-    return thumb < 12 ? 12 : thumb;
-}
-
-/* Dragging the thumb: the pointer's place on the track sets the first visible row. */
-static void list_drag_thumb(const MenuSystem *menu, MenuWidget *list, int y)
-{
-    int rows = list_visible_rows(menu, list);
-    int range = list->entry_count - rows;
-    int track = list->height - 32;
-    int thumb = list_thumb_height(menu, list);
-    if (range <= 0 || track <= thumb) return;
-    int position = y - (list->y + 16) - thumb / 2;
-    if (position < 0) position = 0;
-    if (position > track - thumb) position = track - thumb;
-    list->top = (position * range + (track - thumb) / 2) / (track - thumb);
-}
-
-static void list_click(MenuSystem *menu, MenuPage *page, MenuWidget *list, int x, int y)
-{
-    int rows = list_visible_rows(menu, list);
-    int arrow = 16;
-    if (x >= list->x + list->width - arrow) {
-        /* the scroll column: top arrow, bottom arrow, else the slider track (drag) */
-        if (y < list->y + arrow) {
-            if (list->top > 0) list->top--;
-        } else if (y >= list->y + list->height - arrow) {
-            if (list->top + rows < list->entry_count) list->top++;
-        } else {
-            list->pressed = true;
-            list_drag_thumb(menu, list, y);
+    static const MenuWidgetType BUTTON_CLASSES[] = {WIDGET_BUTTON, WIDGET_TOGGLE};
+    for (size_t c = 0; c < 2; c++) {
+        for (int i = 0; i < page->widget_count; i++) {
+            MenuWidget *button = &page->widgets[i];
+            /* 0x41f9f4: disabled buttons are pressed too; DisableThis only stops their release */
+            if (button->type != BUTTON_CLASSES[c] || !widget_hit(menu, button, x, y) || button->armed) continue;
+            button->pressed = button->armed = true;
         }
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type == WIDGET_LISTBOX && widget_hit(menu, &page->widgets[i], x, y)) {
+            menu_list_mouse_down(menu, page, &page->widgets[i], x, y, false);
+        }
+    }
+    /* CCheckBox::OnClick (0x4734c0) for check boxes, then multi-state boxes */
+    static const MenuWidgetType CLICK_CLASSES[] = {WIDGET_CHECKBOX, WIDGET_MULTISTATE};
+    for (size_t c = 0; c < 2; c++) {
+        for (int i = 0; i < page->widget_count; i++) {
+            if (page->widgets[i].type == CLICK_CLASSES[c] && widget_hit(menu, &page->widgets[i], x, y)) {
+                menu_execute(menu, page, &page->widgets[i], false);
+            }
+        }
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type == WIDGET_EDITBOX && widget_hit(menu, &page->widgets[i], x, y)) focus_edit(page, i);
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type == WIDGET_VALUEBAR && widget_hit(menu, &page->widgets[i], x, y)) {
+            menu_value_bar_mouse_down(menu, &page->widgets[i], x, y);
+        }
+    }
+    /* 0x41fbe0: the globe's region test; the credits page takes a press as Escape */
+    if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) {
+        globe_mouse_down(menu, menu->mouse_x, menu->mouse_y);
         return;
     }
-    int row = list->top + (y - list->y) / list_row_height(menu);
-    if (row < 0 || row >= list->entry_count) return;
-    list->selected = row + 1;
-    menu_command_value_changed(menu, page, list);
+    if (strcmp(page->name, "CREDITS") == 0) key_escape(menu, page);
 }
 
-static void mouse_down(MenuSystem *menu, MenuPage *page, int x, int y)
-{
-    MenuWidget *button = widget_at(page, x, y, WIDGET_BUTTON);
-    if (button == NULL) button = widget_at(page, x, y, WIDGET_TOGGLE);
-    if (button != NULL) {
-        button->pressed = true;
-        return;
-    }
-    MenuWidget *check = widget_at(page, x, y, WIDGET_CHECKBOX);
-    if (check != NULL) {
-        menu_execute(menu, page, check, false);
-        return;
-    }
-    MenuWidget *multi = widget_at(page, x, y, WIDGET_MULTISTATE);
-    if (multi != NULL) {
-        menu_execute(menu, page, multi, false);
-        return;
-    }
-    MenuWidget *edit = widget_at(page, x, y, WIDGET_EDITBOX);
-    if (edit != NULL) {
-        focus_edit(page, edit);
-        return;
-    }
-    MenuWidget *list = widget_at(page, x, y, WIDGET_LISTBOX);
-    if (list != NULL) {
-        list_click(menu, page, list, x, y);
-        return;
-    }
-    MenuWidget *bar = widget_at(page, x, y, WIDGET_VALUEBAR);
-    if (bar != NULL) {
-        bar->pressed = true;
-        value_bar_from_mouse(menu, page, bar, x);
-    }
-}
-
-static void mouse_up(MenuSystem *menu, MenuPage *page, int x, int y)
+/* CInterface::OnLButtonUp (0x41f730): every armed button under the
+   pointer that is not disabled clicks, plays BUTTON and runs its
+   commands, every armed button is released; then the list boxes and the
+   value bars. */
+static void left_button_up(MenuSystem *menu, MenuPage *page, int x, int y)
 {
     for (int i = 0; i < page->widget_count; i++) {
-        MenuWidget *widget = &page->widgets[i];
-        if (!widget->pressed) continue;
-        widget->pressed = false;
-        if ((widget->type == WIDGET_BUTTON || widget->type == WIDGET_TOGGLE) && inside(widget, x, y)) {
+        MenuWidget *button = &page->widgets[i];
+        if (button->type != WIDGET_BUTTON || !button->armed) continue;
+        if (widget_hit(menu, button, x, y) && !button->disabled) {
             menu_request(menu, MENU_REQUEST_SAMPLE, "BUTTON", 0);
-            menu_execute(menu, page, widget, false);
-            return;
+            menu_execute(menu, page, button, false);
         }
-        if (widget->type == WIDGET_VALUEBAR) menu_execute(menu, page, widget, false);
+        release_button(&page->widgets[i]);
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *toggle = &page->widgets[i];
+        if (toggle->type != WIDGET_TOGGLE || !toggle->armed) continue;
+        if (widget_hit(menu, toggle, x, y)) {          /* 0x41f81f: no disabled test */
+            menu_request(menu, MENU_REQUEST_SAMPLE, "BUTTON", 0);
+            menu_execute(menu, page, toggle, false);
+        }
+        release_button(&page->widgets[i]);
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type != WIDGET_LISTBOX) continue;
+        page->widgets[i].dragging = false;
+        menu_list_mouse_up(menu, &page->widgets[i], x, y);
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type == WIDGET_VALUEBAR) menu_value_bar_mouse_up(menu, page, &page->widgets[i]);
+    }
+}
+
+/* CInterface::OnRButtonUp (0x41fc20): a list box under the pointer
+   selects nothing (SetCurrentRow(0, 0)). */
+static void right_button_up(MenuSystem *menu, MenuPage *page, int x, int y)
+{
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type == WIDGET_LISTBOX && widget_hit(menu, &page->widgets[i], x, y)) {
+            menu_list_set_current_row(menu, page, &page->widgets[i], 0, false);
+        }
+    }
+}
+
+/* CInterface::OnLButtonDblClk (0x41f5b0) and OnRButtonDblClk (0x41f600):
+   the list boxes under the pointer get the press again, as a double click
+   for the left button. The second press of a double click is no
+   button-down message: buttons are not pressed by it. */
+static void double_click(MenuSystem *menu, MenuPage *page, int x, int y, bool left)
+{
+    for (int i = 0; i < page->widget_count; i++) {
+        if (page->widgets[i].type == WIDGET_LISTBOX && widget_hit(menu, &page->widgets[i], x, y)) {
+            menu_list_mouse_down(menu, page, &page->widgets[i], x, y, left);
+        }
+    }
+}
+
+/* CInterface::OnMouseMove (0x41f650): armed buttons follow the pointer,
+   list boxes drag their thumb and track their arrows, value bars drag. */
+static void mouse_move(MenuSystem *menu, MenuPage *page, int x, int y)
+{
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *widget = &page->widgets[i];
+        if ((widget->type == WIDGET_BUTTON || widget->type == WIDGET_TOGGLE) && widget->armed) track_button(widget, x, y);
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *list = &page->widgets[i];
+        if (list->type != WIDGET_LISTBOX) continue;
+        if (list->dragging) menu_list_drag_thumb(menu, list, y);
+        menu_list_track_arrows(list, x, y);
+    }
+    for (int i = 0; i < page->widget_count; i++) {
+        MenuWidget *bar = &page->widgets[i];
+        if (bar->type == WIDGET_VALUEBAR && bar->dragging) menu_value_bar_drag(bar, x);
     }
 }
 
@@ -1113,19 +1411,20 @@ static bool special_page_key(MenuSystem *menu, MenuPage *page)
 {
     if (strcmp(page->name, "GLOBE") == 0 && menu->globe != NULL && globe_revealing(menu)) return true;
     if (strncmp(page->name, "SCORE", 5) == 0 && score_finish_count(menu)) return true;
-    if (strcmp(page->name, "CREDITS") == 0) menu_navigate(menu, NAV_REMOVE, NULL, NULL, 0);
+    /* 0x424cd6: RemoveMenu, queued only when nothing is queued */
+    if (strcmp(page->name, "CREDITS") == 0) menu_navigate_if_idle(menu, NAV_REMOVE, NULL, NULL, 0);
     return false;
 }
 
-/* Escape (0x424c50): the first button holding a BackMenu command runs. */
+/* Escape (0x424c50): the first button holding a BackMenu command runs,
+   then it is released (CButton::SetPressed(0) 0x46da20). */
 static void key_escape(MenuSystem *menu, MenuPage *page)
 {
     if (special_page_key(menu, page)) return;
     for (int i = 0; i < page->widget_count; i++) {
-        MenuWidget *widget = &page->widgets[i];
-        if (widget->type == WIDGET_BUTTON && has_command(widget, CMD_BACK_MENU)) {
-            menu_execute(menu, page, widget, false);
-            widget->pressed = false;
+        if (page->widgets[i].type == WIDGET_BUTTON && has_command(&page->widgets[i], CMD_BACK_MENU)) {
+            menu_execute(menu, page, &page->widgets[i], false);
+            release_button(&page->widgets[i]);
             return;
         }
     }
@@ -1214,6 +1513,14 @@ static void edit_cycle_focus(MenuPage *page)
     next->cursor = (int)strlen(next->text);
 }
 
+/* A key-down message this frame: the press, or the keyboard's
+   auto-repeat, which sends WM_KEYDOWN and WM_CHAR again while a key is
+   held. */
+static bool key_message(const InputState *input, GameKey key)
+{
+    return input->pressed[key] || input->repeated[key];
+}
+
 /* The keys of the focused edit boxes (0x424ed0 Left, Right, Backspace,
    Delete; 0x424dd0 the characters) and Tab. Each change runs the box's
    value-change pass (0x46bfa0). */
@@ -1224,13 +1531,13 @@ static void key_text(MenuSystem *menu, MenuPage *page, const InputState *input)
         if (edit->type != WIDGET_EDITBOX || !edit->focused) continue;
         int length = (int)strlen(edit->text);
         if (edit->cursor > length) edit->cursor = length;
-        if (input->pressed[KEY_LEFT] && edit->cursor > 0) edit->cursor--;
-        if (input->pressed[KEY_RIGHT] && edit->cursor < length) edit->cursor++;
-        if (input->pressed[KEY_BACKSPACE]) {
+        if (key_message(input, KEY_LEFT) && edit->cursor > 0) edit->cursor--;
+        if (key_message(input, KEY_RIGHT) && edit->cursor < length) edit->cursor++;
+        if (key_message(input, KEY_BACKSPACE)) {
             edit_backspace(edit);
             menu_command_value_changed(menu, page, edit);
         }
-        if (input->pressed[KEY_DELETE]) {
+        if (key_message(input, KEY_DELETE)) {
             edit_delete_at_cursor(edit);
             menu_command_value_changed(menu, page, edit);
         }
@@ -1240,13 +1547,14 @@ static void key_text(MenuSystem *menu, MenuPage *page, const InputState *input)
             menu_command_value_changed(menu, page, edit);
         }
     }
-    if (input->pressed[KEY_TAB] && !special_page_key(menu, page)) edit_cycle_focus(page);
+    if (key_message(input, KEY_TAB) && !special_page_key(menu, page)) edit_cycle_focus(page);
 }
 
 void menu_animation_set_mode(MenuWidget *anim, int mode)
 {
     if (anim->mode == (MenuAnimationMode)mode) return;
     anim->mode = (MenuAnimationMode)mode;
+    anim->hidden = false;      /* StartMode clears +0x798 in every mode (0x475604) */
     switch (mode) {        /* StartMode 0x4755c0 */
     case ANIM_LOOP_FORWARD_CYCLE: case ANIM_LOOP_TOGGLE_CYCLE: case ANIM_LOOP_FORWARD_ONCE: case ANIM_LOOP_TOGGLE_ONCE:
         anim->frame = 0;
@@ -1266,11 +1574,13 @@ void menu_animation_set_mode(MenuWidget *anim, int mode)
    stop; LoopToggleOnce does nothing. */
 static void advance_animation(MenuSystem *menu, MenuWidget *anim)
 {
-    if (anim->frame_count <= 0 || anim->mode == ANIM_STOPPED || anim->mode == ANIM_LOOP_TOGGLE_ONCE) return;
+    /* 0x475630: |now - last| >= 1000 / fps, then the timer restarts in
+       every mode, the stopped ones included */
     unsigned interval = 1000u / (unsigned)anim->fps;
-    if (menu->now_ms - anim->frame_time_ms < interval) return;
+    int elapsed = (int)(menu->now_ms - anim->frame_time_ms);
+    if ((unsigned)abs(elapsed) < interval) return;
     anim->frame_time_ms = menu->now_ms;
-    anim->hidden_until_step = false;
+    if (anim->frame_count <= 0) return;      /* no strip: the original reads frames that do not exist */
     int count = anim->frame_count;
     int next;
     switch (anim->mode) {
@@ -1297,21 +1607,23 @@ static void advance_animation(MenuSystem *menu, MenuWidget *anim)
         }
         break;
     case ANIM_LOOP_FORWARD_ONCE:
-        /* 0x47575b: one pass, then stopped on the first frame */
+        /* 0x47575b: one pass, then stopped and hidden (hideAtEnd) or on the first frame */
         if (anim->frame + 1 < count) {
             anim->frame++;
         } else {
             menu_animation_set_mode(anim, ANIM_STOPPED);
-            anim->frame = 0;
+            if (anim->hide_at_end) anim->hidden = true;
+            else anim->frame = 0;
         }
         break;
     case ANIM_LOOP_BACKWARD_ONCE:
-        /* 0x4757bf: one pass back, then stopped on the last frame */
+        /* 0x4757bf: one pass back, then stopped and hidden or on the last frame */
         if (anim->frame - 1 >= 0) {
             anim->frame--;
         } else {
             menu_animation_set_mode(anim, ANIM_STOPPED);
-            anim->frame = count - 1;
+            if (anim->hide_at_end) anim->hidden = true;
+            else anim->frame = count - 1;
         }
         break;
     case ANIM_STEP_FORWARD_CYCLE:
@@ -1352,8 +1664,26 @@ static void advance_animation(MenuSystem *menu, MenuWidget *anim)
         menu_animation_set_mode(anim, ANIM_STOPPED);
         break;
     default:
-        break;
+        return;           /* AnimStopped and AnimLoopToggleOnce draw nothing */
     }
+    anim->hidden_until_step = false;     /* CAnimation::Draw ran (0x4759d0) */
+}
+
+/* CInterface::IsUncovered (0x425150): an animation of a page under the
+   current one is stepped only when no page above it overlaps its box
+   (IntersectRect with each upper page's bounds, an empty box overlapping
+   nothing). */
+static bool animation_uncovered(const MenuSystem *menu, int page_index, const MenuWidget *anim)
+{
+    for (int k = page_index + 1; k < menu->page_count; k++) {
+        const MenuPage *upper = menu->pages[k];
+        int left = anim->x > upper->left ? anim->x : upper->left;
+        int right = anim->x + anim->width < upper->right ? anim->x + anim->width : upper->right;
+        int top = anim->y > upper->top ? anim->y : upper->top;
+        int bottom = anim->y + anim->height < upper->bottom ? anim->y + anim->height : upper->bottom;
+        if (left < right && top < bottom) return false;
+    }
+    return true;
 }
 
 /* The main menu's own motion (0x45a612): the eyes blink every five minutes and
@@ -1364,10 +1694,10 @@ static void advance_animation(MenuSystem *menu, MenuWidget *anim)
 /* SetMode(4) of a main-menu animation (0x45a62a): nothing while it still runs that mode. */
 static void play_once(MenuPage *page, const char *name, unsigned now_ms)
 {
-    MenuWidget *anim = menu_find_widget(page, name);
+    MenuWidget *anim = menu_find_widget_of_type(page, name, WIDGET_ANIMATION);
     if (anim == NULL || anim->type != WIDGET_ANIMATION || anim->mode == ANIM_LOOP_FORWARD_ONCE) return;
     menu_animation_set_mode(anim, ANIM_LOOP_FORWARD_ONCE);
-    anim->frame_time_ms = now_ms;
+    (void)now_ms;             /* SetMode leaves the frame timer alone */
 }
 
 /* UpdatePages (0x45a5f1): in the menus, while the main menu is the
@@ -1386,17 +1716,6 @@ static void main_menu_animations(MenuSystem *menu, MenuPage *page)
         play_once(page, "duneLogo", menu->now_ms);
         menu->logo_ms = menu->now_ms;
     }
-}
-
-/* The file of a MOVIE widget: text.uib maps its name to the stem; mve_lost
-   takes the player's house letter (CMovie 0x475ab0). */
-static const char *movie_stem(MenuSystem *menu, const char *name)
-{
-    char key[MENU_NAME_LENGTH];
-    if (strcmp(name, "mve_lost") == 0) snprintf(key, sizeof key, "mve_lost%c", "AHO"[menu_get_int(menu, "gSideId") % 3]);
-    else snprintf(key, sizeof key, "%s", name);
-    int id = menu_text_id(menu, key);
-    return id >= 0 ? menu_text(menu, id) : "";
 }
 
 void menu_movie_finished(MenuSystem *menu)
@@ -1430,133 +1749,78 @@ bool menu_input_allowed(MenuSystem *menu)
     return menu->input_enabled;
 }
 
-/* A zeroed widget at the end of the page (the CInterface::Add* slot
-   search); NULL when no memory is left. Earlier widget pointers of the
-   page become invalid. */
-static MenuWidget *append_widget(MenuPage *page, MenuWidgetType type, const char *name, int x, int y, int width, int height)
-{
-    MenuWidget *widgets = realloc(page->widgets, sizeof *widgets * (size_t)(page->widget_count + 1));
-    if (widgets == NULL) return NULL;
-    page->widgets = widgets;
-    MenuWidget *widget = &widgets[page->widget_count++];
-    memset(widget, 0, sizeof *widget);
-    widget->type = type;
-    snprintf(widget->name, sizeof widget->name, "%s", name);
-    widget->x = x;
-    widget->y = y;
-    widget->width = width;
-    widget->height = height;
-    widget->text_id = -1;
-    return widget;
-}
-
-MenuWidget *menu_add_animation(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
-                               const char *image, int fps)
-{
-    MenuWidget *anim = append_widget(page, WIDGET_ANIMATION, name, x, y, width, height);
-    if (anim == NULL) return NULL;
-    anim->image[0] = menu_page_image(menu, page, image);
-    anim->image_count = 1;
-    /* the frame width is the widget width (0x475361) */
-    anim->frame_count = anim->image[0] != NULL && width > 0 ? anim->image[0]->width / width : 0;
-    anim->fps = fps > 0 ? fps : 10;
-    anim->mode = ANIM_STOPPED;
-    anim->direction = 1;
-    anim->frame_time_ms = menu->now_ms;      /* GetTickCount at construction (0x475481) */
-    anim->hidden_until_step = true;
-    compute_union(page);                     /* 0x420dfd..0x420e2c widen the page rectangle */
-    return anim;
-}
-
-MenuWidget *menu_add_text_box(MenuSystem *menu, MenuPage *page, const MenuTextBoxSpec *spec)
-{
-    MenuWidget *box = append_widget(page, WIDGET_TEXTBOX, spec->name, spec->x, spec->y, spec->width, spec->height);
-    if (box == NULL) return NULL;
-    box->colour[0] = spec->background;
-    box->colour[1] = spec->highlight;
-    box->colour[2] = spec->lowlight;
-    box->colour[3] = spec->font;
-    box->align = spec->align;
-    box->underline = spec->underline;
-    if (spec->text_key != NULL) box->text_id = menu_text_id(menu, spec->text_key);
-    if (spec->text != NULL) menu_widget_set_text(box, spec->text);
-    compute_union(page);
-    return box;
-}
-
-MenuWidget *menu_add_group_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
-                               MenuColour fill_colour, MenuColour border_colour, const char *image)
-{
-    MenuWidget *box = append_widget(page, WIDGET_GROUPBOX, name, x, y, width, height);
-    if (box == NULL) return NULL;
-    box->colour[0] = fill_colour;
-    box->colour[1] = border_colour;
-    box->image[0] = menu_page_image(menu, page, image);
-    compute_union(page);
-    return box;
-}
-
-MenuWidget *menu_add_edit_box(MenuSystem *menu, MenuPage *page, const char *name, int x, int y, int width, int height,
-                              MenuColour bar, MenuColour edge, MenuColour font, bool focused)
-{
-    (void)menu;
-    MenuWidget *edit = append_widget(page, WIDGET_EDITBOX, name, x, y, width, height);
-    if (edit == NULL) return NULL;
-    edit->colour[0] = bar;
-    edit->colour[1] = edge;
-    edit->colour[2] = font;
-    edit->focused = focused;
-    compute_union(page);
-    return edit;
-}
-
-void menu_widget_add_command(MenuWidget *widget, const char *line)
-{
-    add_command(widget, line);
-}
-
-void menu_remove_widget(MenuPage *page, const char *name)
-{
-    remove_widget(page, name);
-}
-
-bool menu_set_background(MenuSystem *menu, MenuPage *page, const char *name)
-{
-    ui_image_free(&page->background);
-    page->has_background = ui_image_load(menu->data_directory, name, active_matcher(menu), &page->background);
-    compute_union(page);
-    return page->has_background;
-}
-
-/* The mouse events of the page on top, each refused while the menus take no
-   input (move 0x41fc35, down 0x41f98e, up 0x41f74e). The globe's click test
-   follows the widgets' (0x41fbf6). */
+/* The mouse messages of a frame as the window procedure (0x49f930) hands
+   them to the manager and the page on top: the move (0x45a000, no input
+   check), the left press or, for the second click of a double click, the
+   double-click message instead (0x49fc8d skips the press), the left
+   release with the in-game pages' outside click (0x45a370, 0x45a440), the
+   right release (0x45a4f0) and the right double click. */
 static void mouse_events(MenuSystem *menu, MenuPage *page, const InputState *input)
 {
-    if (input->left_pressed && menu_input_allowed(menu)) {
-        mouse_down(menu, page, input->mouse_x, input->mouse_y);
-        /* 0x45a4ab: a press beside one of the in-game pages is remembered */
-        if (closes_on_outside_click(page) && outside_page(page, input->mouse_x, input->mouse_y)) menu->pressed_outside = true;
-        if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) globe_mouse_down(menu, input->mouse_x, input->mouse_y);
+    int x = input->mouse_x, y = input->mouse_y;
+    if (input->mouse_x != menu->mouse_x || input->mouse_y != menu->mouse_y) {
+        menu->mouse_x = x;
+        menu->mouse_y = y;
+        mouse_move(menu, page, x, y);
     }
-    if (input->left_released && menu_input_allowed(menu)) {
-        mouse_up(menu, page, input->mouse_x, input->mouse_y);
+    if (input->left_pressed && input->left_double_clicked) {
+        double_click(menu, page, x, y, true);
+    } else if (input->left_pressed) {
+        if (button_input_allowed(menu)) left_button_down(menu, page, x, y);
+        /* 0x45a4ab: a press beside one of the in-game pages is remembered */
+        if (closes_on_outside_click(page) && outside_page(page, x, y)) menu->pressed_outside = true;
+    }
+    if (input->left_released) {
+        if (button_input_allowed(menu)) left_button_up(menu, page, x, y);
         /* 0x45a3db: released beside the page after such a press, QuitMenu replaces any queued command */
-        if (menu->pressed_outside && closes_on_outside_click(page) && outside_page(page, input->mouse_x, input->mouse_y)) {
+        if (menu->pressed_outside && closes_on_outside_click(page) && outside_page(page, x, y)) {
             menu_navigate(menu, NAV_QUIT, "", NULL, 0);
         }
     }
-    if (input->right_released) menu->pressed_outside = false;    /* 0x45a4f0 */
+    if (input->right_pressed && input->right_double_clicked) double_click(menu, page, x, y, false);
+    if (input->right_released) {
+        menu->pressed_outside = false;
+        if (button_input_allowed(menu)) right_button_up(menu, page, x, y);
+    }
+}
+
+/* The page draw loop's per-widget work that is not drawing
+   (CInterface::Draw 0x424630): a value bar held beside its thumb steps
+   (0x424960), a button's flash ends after its time (0x46db0b), and the
+   animations step: those of the current page, those of a lower page only
+   where no upper page covers them (0x4249a0), none during a transition. */
+static void page_ticks(MenuSystem *menu)
+{
+    MenuPage *top = menu_top(menu);
+    for (int i = 0; top != NULL && i < top->widget_count; i++) {
+        MenuWidget *widget = &top->widgets[i];
+        if (widget->type == WIDGET_VALUEBAR && widget->repeating) {
+            menu_value_bar_auto_repeat(menu, widget, menu->mouse_x, menu->mouse_y);
+        }
+        if (widget->type == WIDGET_BUTTON && widget->flashing &&
+            (unsigned)abs((int)(menu->now_ms - widget->flash_start_ms)) > BUTTON_FLASH_MS) {
+            widget->flashing = false;
+        }
+    }
+    for (int p = 0; p < menu->page_count; p++) {
+        MenuPage *page = menu->pages[p];
+        for (int i = 0; i < page->widget_count; i++) {
+            MenuWidget *anim = &page->widgets[i];
+            if (anim->type != WIDGET_ANIMATION) continue;
+            if (p != menu->page_count - 1 && !animation_uncovered(menu, p, anim)) continue;
+            advance_animation(menu, anim);
+        }
+    }
 }
 
 void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
 {
-    bool pointer_moved = input->mouse_x != menu->mouse_x || input->mouse_y != menu->mouse_y;
     menu->now_ms = now_ms;
-    menu->mouse_x = input->mouse_x;
-    menu->mouse_y = input->mouse_y;
-    /* 0x45a588: a running transition takes the whole update */
+    /* 0x45a588: a running transition takes the whole update; the window
+       procedure holds the keys back meanwhile (0x49fab2, 0x49fb07) */
     if (menu->transition.active) {
+        menu->mouse_x = input->mouse_x;
+        menu->mouse_y = input->mouse_y;
         bool allowed = !menu->over_game && menu_get_int(menu, "gGameState") != GAME_STATE_MAIN_LOOP;
         if (transition_step(&menu->transition, now_ms, allowed)) return;
         menu_set_input_enabled(menu, true);    /* the transition ended (0x45a9e0) */
@@ -1572,142 +1836,100 @@ void menu_update(MenuSystem *menu, const InputState *input, unsigned now_ms)
     }
     if (top == NULL || top->runs_navigation) process_navigation(menu);
     MenuPage *page = menu_top(menu);
-    if (page == NULL) return;
+    if (page == NULL) {
+        menu->mouse_x = input->mouse_x;
+        menu->mouse_y = input->mouse_y;
+        return;
+    }
     /* CInterface::Draw (0x424685): the credits page on top keeps the input off */
     if (strcmp(page->name, "CREDITS") == 0) menu_set_input_enabled(menu, false);
-    bool move_accepted = !pointer_moved || menu_input_allowed(menu);
     /* a movie page asks the application to play its film and waits for it */
     for (int i = 0; i < page->widget_count; i++) {
         MenuWidget *widget = &page->widgets[i];
         if (widget->type == WIDGET_MOVIE && !widget->finished) {
             if (!widget->movie_requested) {
                 widget->movie_requested = true;
-                menu_request(menu, MENU_REQUEST_MOVIE, movie_stem(menu, widget->name), 0);
+                menu_request(menu, MENU_REQUEST_MOVIE, widget->name, 0);
             }
+            menu->mouse_x = input->mouse_x;
+            menu->mouse_y = input->mouse_y;
             return;
-        }
-        (void)0;
-        if (widget->type == WIDGET_BUTTON) {
-            if (move_accepted) widget->hover = inside(widget, input->mouse_x, input->mouse_y) && !widget->disabled;
-            if (widget->forced_down && now_ms - widget->frame_time_ms > BUTTON_HOLD_MS) {
-                widget->forced_down = false;  /* ForceButtonDown's look ends (0x46db22) */
-                widget->frame_time_ms = 0;
-            }
-        }
-    }
-    for (int p = 0; p < menu->page_count; p++) {
-        for (int i = 0; i < menu->pages[p]->widget_count; i++) {
-            if (menu->pages[p]->widgets[i].type == WIDGET_ANIMATION) advance_animation(menu, &menu->pages[p]->widgets[i]);
         }
     }
     mouse_events(menu, page, input);
-    if (input->left_held) {
-        for (int i = 0; i < page->widget_count; i++) {
-            MenuWidget *widget = &page->widgets[i];
-            if (widget->type == WIDGET_VALUEBAR && widget->pressed) value_bar_from_mouse(menu, page, widget, input->mouse_x);
-            if (widget->type == WIDGET_LISTBOX && widget->pressed) list_drag_thumb(menu, widget, input->mouse_y);
-        }
-    }
-    if (input->pressed[KEY_ESCAPE]) key_escape(menu, page);
-    if (input->pressed[KEY_RETURN]) key_return(menu, page);
+    if (key_message(input, KEY_ESCAPE)) key_escape(menu, page);
+    if (key_message(input, KEY_RETURN)) key_return(menu, page);
     key_text(menu, page, input);
+    page_ticks(menu);
     if (menu->score != NULL) score_update(menu, page, input);
     /* 0x414520 runs from the globe page's draw while it is on top (0x424a75) */
     if (menu->globe != NULL && strcmp(page->name, "GLOBE") == 0) globe_update(menu, page);
 }
 
-/* ---- drawing ---- */
+/* ---- drawing ----
 
-/* Text boxes wider than their box are split at spaces or the 0xac break
-   character into successive lines (the split-line text boxes of 0x4205d0). */
-static int wrap_text(const Font *font, const uint8_t *map, const char *text, int width, char lines[][MENU_STRING_LENGTH], int capacity)
+   The original draws only the widgets marked for redraw onto a screen
+   that keeps what it showed, restoring the screen under transparent
+   boxes from copies it took on their first draw. The port composes every
+   frame anew (its cursor and the game underneath are drawn into the same
+   frame): a widget's draw shows the same pixels the original's would,
+   and the copies of the screen under a transparent box are what lies
+   beneath it in the new frame (docs/KNOWN-DIFFERENCES.md). */
+
+int menu_text_width(const MenuSystem *menu, const char *text)
 {
-    int count = 0;
-    const char *p = text;
-    while (*p && count < capacity) {
-        while (*p == ' ') p++;
-        const char *line_end = p;
-        const char *last_break = NULL;
-        char candidate[MENU_STRING_LENGTH];
-        for (const char *q = p; ; q++) {
-            if (*q == 0 || *q == ' ' || (unsigned char)*q == 0xac) {
-                snprintf(candidate, sizeof candidate, "%.*s", (int)(q - p), p);
-                if (font_string_width(font, map, candidate) <= width || last_break == NULL) {
-                    last_break = q;
-                    line_end = q;
-                } else {
-                    break;
-                }
-                if (*q == 0 || (unsigned char)*q == 0xac) break;
-            }
-        }
-        snprintf(lines[count++], MENU_STRING_LENGTH, "%.*s", (int)(line_end - p), p);
-        p = line_end;
-        if ((unsigned char)*p == 0xac) p++;
-    }
-    return count;
+    return font_string_width(menu->hud->font, menu->hud->font_map, text);
 }
 
-void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
-                           const char *text, MenuColour colour, MenuTextAlign align, bool underline, MenuColour underline_colour)
+int menu_font_height(const MenuSystem *menu)
+{
+    return menu->hud->font->line_height;
+}
+
+void menu_draw_string(MenuSystem *menu, Framebuffer *buffer, int x, int y, const char *text, MenuColour colour)
 {
     if (colour == COLOUR_NONE || text == NULL || text[0] == 0) return;
-    const Font *font = menu->hud->font;
-    char lines[24][MENU_STRING_LENGTH];
-    int count = wrap_text(font, menu->hud->font_map, text, width > 0 ? width : SCREEN_WIDTH, lines, 24);
-    int line_height = font->line_height > 0 ? font->line_height : 10;
-    int top = y + (height - line_height) / 2;
-    if (count > 1) top = y + 1;
-    for (int i = 0; i < count; i++) {
-        int text_width = font_string_width(font, menu->hud->font_map, lines[i]);
-        int left = x;
-        if (align == TEXT_CENTRE) left = x + (width - text_width) / 2;
-        if (align == TEXT_RIGHT) left = x + width - text_width;
-        hud_draw_text(buffer, menu->hud, left, top + i * line_height, lines[i], (uint8_t)colour);
-        if (underline) {
-            MenuColour line_colour = underline_colour != COLOUR_NONE ? underline_colour : colour;
-            /* 0x473ed0: the underline runs one pixel below the text cell */
-            framebuffer_hline(buffer, &SCREEN_CLIP, left, top + i * line_height + line_height, text_width, (uint8_t)line_colour);
-        }
-    }
+    hud_draw_text(buffer, menu->hud, x, y, text, (uint8_t)colour);
 }
 
 void menu_draw_text_line(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
                          const char *text, MenuColour colour, MenuTextAlign align)
 {
-    if (colour == COLOUR_NONE || text == NULL || text[0] == 0) return;
-    const Font *font = menu->hud->font;
-    int line_height = font->line_height > 0 ? font->line_height : 10;
-    int text_width = font_string_width(font, menu->hud->font_map, text);
+    if (text == NULL) return;
+    int text_width = menu_text_width(menu, text);
     int left = x;
     if (align == TEXT_CENTRE) left = x + (width - text_width) / 2;
     if (align == TEXT_RIGHT) left = x + width - text_width;
-    hud_draw_text(buffer, menu->hud, left, y + (height - line_height) / 2, text, (uint8_t)colour);
+    menu_draw_string(menu, buffer, left, y + (height - menu_font_height(menu)) / 2, text, colour);
 }
 
-void menu_list_add_wrapped(MenuSystem *menu, MenuWidget *list, const char *text, MenuColour colour)
+void menu_fill_rect(Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour)
 {
-    char lines[64][MENU_STRING_LENGTH];
-    int count = wrap_text(menu->hud->font, menu->hud->font_map, text, list->width - LIST_TEXT_MARGIN, lines, 64);
-    if (count == 0) menu_list_add(list, "", colour);
-    for (int i = 0; i < count; i++) menu_list_add(list, lines[i], colour);
+    if (colour != COLOUR_NONE) framebuffer_fill(buffer, &SCREEN_CLIP, x, y, width, height, (uint8_t)colour);
 }
 
-static void fill(Framebuffer *buffer, int x, int y, int w, int h, MenuColour colour)
+void menu_bevel_box(Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill, MenuColour light,
+                    MenuColour dark)
 {
-    if (colour != COLOUR_NONE) framebuffer_fill(buffer, &SCREEN_CLIP, x, y, w, h, (uint8_t)colour);
-}
-
-static void bevel(Framebuffer *buffer, int x, int y, int w, int h, MenuColour hi, MenuColour lo)
-{
-    if (hi != COLOUR_NONE) {
-        framebuffer_hline(buffer, &SCREEN_CLIP, x, y, w, (uint8_t)hi);
-        framebuffer_vline(buffer, &SCREEN_CLIP, x, y, h, (uint8_t)hi);
+    menu_fill_rect(buffer, x, y, width, height, fill);
+    if (light != COLOUR_NONE) framebuffer_vline(buffer, &SCREEN_CLIP, x, y, height, (uint8_t)light);
+    if (dark != COLOUR_NONE) {
+        framebuffer_hline(buffer, &SCREEN_CLIP, x, y + height - 1, width, (uint8_t)dark);
+        framebuffer_vline(buffer, &SCREEN_CLIP, x + width - 1, y, height, (uint8_t)dark);
     }
-    if (lo != COLOUR_NONE) {
-        framebuffer_hline(buffer, &SCREEN_CLIP, x, y + h - 1, w, (uint8_t)lo);
-        framebuffer_vline(buffer, &SCREEN_CLIP, x + w - 1, y, h, (uint8_t)lo);
-    }
+    if (light != COLOUR_NONE) framebuffer_hline(buffer, &SCREEN_CLIP, x, y, width, (uint8_t)light);
+}
+
+void menu_bevel_box_text(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height, MenuColour fill,
+                         MenuColour light, MenuColour dark, const char *text, MenuColour text_colour)
+{
+    menu_bevel_box(buffer, x, y, width, height, fill, light, dark);
+    menu_draw_text_line(menu, buffer, x, y, width, height, text, text_colour, TEXT_CENTRE);
+}
+
+void menu_rect_frame(Framebuffer *buffer, int x, int y, int width, int height, MenuColour colour)
+{
+    menu_bevel_box(buffer, x, y, width, height, COLOUR_NONE, colour, colour);
 }
 
 void menu_blit_image(Framebuffer *buffer, const ClipRect *clip, const UiImage *image, int x, int y, bool opaque)
@@ -1722,6 +1944,14 @@ void menu_blit_image(Framebuffer *buffer, const ClipRect *clip, const UiImage *i
     }
 }
 
+void menu_blit_clipped(Framebuffer *buffer, const UiImage *image, int x, int y, int left, int top, int right, int bottom)
+{
+    ClipRect clip = {left < 0 ? 0 : left, top < 0 ? 0 : top, right > SCREEN_WIDTH ? SCREEN_WIDTH : right,
+                     bottom > SCREEN_HEIGHT ? SCREEN_HEIGHT : bottom};
+    if (clip.left >= clip.right || clip.top >= clip.bottom) return;
+    menu_blit_image(buffer, &clip, image, x, y, false);
+}
+
 static void blit(Framebuffer *buffer, const UiImage *image, int x, int y)
 {
     menu_blit_image(buffer, &SCREEN_CLIP, image, x, y, false);
@@ -1732,192 +1962,122 @@ static const char *widget_text(MenuSystem *menu, const MenuWidget *widget)
     return widget->has_text_override ? widget->text : menu_text(menu, widget->text_id);
 }
 
-/* CButton::Draw (0x46dae0): the down look while the button is pressed
-   with the pointer inside it (+0x79c, kept by the mouse move 0x46da60) or
-   forced down (+0x7ad); a pressed picture moves its text one pixel down
-   unless both pictures are the same. */
+/* CButton::Draw (0x46dae0) and CToggleButton::Draw (0x46e1b0): the down
+   look while the button is drawn pressed (+0x79c / +0x7a4) or a button
+   flashes (+0x7ad). With a picture the caption is centred on it, and a
+   pressed picture moves it one pixel down when the button has commands
+   and the two picture names differ (for a toggle only while its state
+   is set); without the picture of the look a bevel box whose edges swap
+   when down. A toggle shows its second caption while its state is set. */
 static void draw_button(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
-    bool down = (w->pressed && w->hover) || w->forced_down || (w->type == WIDGET_TOGGLE && w->toggle_state);
-    /* 0x46dc78: down without a down picture is the bevel box, even over an up picture */
+    bool down = w->pressed || (w->type == WIDGET_BUTTON && w->flashing);
+    const char *caption = w->type == WIDGET_TOGGLE && w->toggle_state ? menu_text(menu, w->text_id2) : widget_text(menu, w);
     const UiImage *image = down ? w->image[1] : w->image[0];
-    int text_shift = 0;
+    MenuColour font = down ? w->colour[5] : w->colour[4];
     if (image != NULL) {
         blit(buffer, image, w->x, w->y);
-        if (down && w->command_count != 0 && w->image[1] != w->image[0]) text_shift = 1;
+        bool shift = down && w->command_count != 0 && w->distinct_pictures &&
+                     (w->type == WIDGET_BUTTON || w->toggle_state);
+        int text_width = menu_text_width(menu, caption);
+        menu_draw_string(menu, buffer, w->x + (w->width - text_width) / 2,
+                         w->y + (w->height - menu_font_height(menu)) / 2 + (shift ? 1 : 0), caption, font);
+    } else if (down) {
+        menu_bevel_box_text(menu, buffer, w->x, w->y, w->width, w->height, w->colour[3], w->colour[1], w->colour[0], caption, font);
     } else {
-        fill(buffer, w->x, w->y, w->width, w->height, down ? w->colour[3] : w->colour[2]);
-        bevel(buffer, w->x, w->y, w->width, w->height, down ? w->colour[1] : w->colour[0], down ? w->colour[0] : w->colour[1]);
+        menu_bevel_box_text(menu, buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[0], w->colour[1], caption, font);
     }
-    MenuColour font = down ? w->colour[5] : w->colour[4];
-    if (w->disabled) font = w->colour[5];
-    menu_draw_text_line(menu, buffer, w->x, w->y + text_shift, w->width, w->height, widget_text(menu, w), font, TEXT_CENTRE);
 }
 
+/* CTextBox::Draw (0x473ed0): one line of text. An opaque box is a bevel
+   box with its lowlight edge on the top-left; left and right text sit 5
+   pixels in; the underline (hi colour, one pixel under the text cell) is
+   drawn only on a transparent box. An opaque centred box prints its text
+   as DrawBevelBoxText does. */
 static void draw_textbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
-    /* CTextBox::Draw (0x473ed0): an opaque box has its lowlight edge on the
-       top-left; left and right text sit 5 pixels in */
-    fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
-    if (w->colour[0] != COLOUR_NONE) bevel(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[1]);
-    int inset = w->align == TEXT_CENTRE ? 0 : 5;
-    menu_draw_text_in_box(menu, buffer, w->x + inset, w->y, w->width - 2 * inset, w->height, widget_text(menu, w),
-                          w->colour[3], w->align, w->underline && w->colour[0] == COLOUR_NONE, w->colour[1]);
-}
-
-static void draw_listbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
-{
-    fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
-    if (w->colour[2] != COLOUR_NONE) bevel(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[2]);
-    int row_height = list_row_height(menu);
-    int rows = list_visible_rows(menu, w);
-    bool scroll_column = w->height >= 36 && !w->cropped;     /* 0x470ac0: the bar needs 36 pixels */
-    int row_width = w->width - (scroll_column ? 16 : 0);
-    for (int r = 0; r < rows; r++) {
-        int index = w->top + r;
-        if (index >= w->entry_count) break;
-        int y = w->y + r * row_height;
-        if (w->empty_slot && index == 0) {
-            /* 0x470d2b: the empty slot shows the EmptySlot text 5 pixels in;
-               it is highlighted only on an opaque list */
-            if (w->selected == 1 && !w->no_highlight && w->colour[0] != COLOUR_NONE) {
-                fill(buffer, w->x, y, row_width, row_height, w->colour[3]);
-            }
-            hud_draw_text(buffer, menu->hud, w->x + 5, y, menu_text(menu, menu_text_id(menu, "EmptySlot")),
-                          (uint8_t)w->colour[1]);
-            continue;
-        }
-        /* 0x470e1d, 0x471b0f: the selected row filled over its whole width, the text 2 pixels in */
-        if (index + 1 == w->selected && !w->no_highlight) fill(buffer, w->x, y, row_width, row_height, w->colour[3]);
-        MenuColour colour = w->entry_colours[index] != COLOUR_NONE ? w->entry_colours[index] : w->colour[1];
-        hud_draw_text(buffer, menu->hud, w->x + 2, y, w->entries[index], (uint8_t)colour);
+    const char *text = widget_text(menu, w);
+    bool transparent = w->colour[0] == COLOUR_NONE;
+    int text_width = menu_text_width(menu, text);
+    int dy = (w->height - menu_font_height(menu)) / 2;
+    if (!transparent && w->align == TEXT_CENTRE) {
+        menu_bevel_box_text(menu, buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[2], w->colour[1], text,
+                            w->colour[3]);
+        return;
     }
-    if (!scroll_column) return;
-    /* the scroll column: arrows and the slider */
-    int column_x = w->x + w->width - 16;
-    if (w->image[2] != NULL) blit(buffer, w->image[2], column_x, w->y);
-    else fill(buffer, column_x, w->y, 16, 16, w->colour[6]);
-    if (w->image[4] != NULL) blit(buffer, w->image[4], column_x, w->y + w->height - 16);
-    else fill(buffer, column_x, w->y + w->height - 16, 16, 16, w->colour[6]);
-    /* the slider: a thumb sized by the visible share of the rows, the bar picture
-       clipped to it like the value bar knob; the track keeps the button colours */
-    int track = w->height - 32;
-    if (track > 0) {
-        bevel(buffer, column_x, w->y + 16, 16, track, w->colour[5], w->colour[4]);
-        int thumb = list_thumb_height(menu, w);
-        int range = w->entry_count > rows ? w->entry_count - rows : 0;
-        int offset = range > 0 ? (track - thumb) * w->top / range : 0;
-        ClipRect thumb_clip = {column_x, w->y + 16 + offset, column_x + 16, w->y + 16 + offset + thumb};
-        if (w->image[1] != NULL) {
-            menu_blit_image(buffer, &thumb_clip, w->image[1], column_x, w->y + 16 + offset, false);
-        } else {
-            fill(buffer, column_x, w->y + 16 + offset, 16, thumb, w->colour[6]);
-        }
+    if (!transparent) menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[2], w->colour[1]);
+    int left = w->align == TEXT_LEFT ? w->x + 5 : w->align == TEXT_RIGHT ? w->x + w->width - text_width - 5
+                                                                          : w->x + (w->width - text_width) / 2;
+    menu_draw_string(menu, buffer, left, w->y + dy, text, w->colour[3]);
+    if (w->underline && transparent && w->colour[1] != COLOUR_NONE) {
+        framebuffer_hline(buffer, &SCREEN_CLIP, left, w->y + dy + menu_font_height(menu), text_width, (uint8_t)w->colour[1]);
     }
 }
 
 /* CCheckBox::Draw (0x4731b0): the checked / unchecked picture, else a box
-   filled with the on colour and framed with the border colour when checked,
-   plain off colour when not (0x415780 fills, then draws the top-left and
-   bottom-right edges); the text (EnterText) is centred, in the on colour
-   when checked and the border colour when not. */
+   of the on colour framed in the border colour when checked, a plain box
+   of the off colour when not; the caption centred, in the on colour when
+   checked and the border colour when not. */
 static void draw_checkbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
     const UiImage *image = w->checked ? w->image[0] : w->image[1];
-    if (image != NULL) {
-        blit(buffer, image, w->x, w->y);
-    } else if (w->checked) {
-        fill(buffer, w->x, w->y, w->width, w->height, w->colour[1]);
-        bevel(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[0]);
-    } else {
-        fill(buffer, w->x, w->y, w->width, w->height, w->colour[2]);
-    }
+    if (image != NULL) blit(buffer, image, w->x, w->y);
+    else if (w->checked) menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[1], w->colour[0], w->colour[0]);
+    else menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[2], w->colour[2]);
     MenuColour text_colour = w->checked ? w->colour[1] : w->colour[0];
     menu_draw_text_line(menu, buffer, w->x, w->y, w->width, w->height, widget_text(menu, w), text_colour, TEXT_CENTRE);
 }
 
+/* CMultiStateBox::Draw (0x4734d0): the state's picture, else a box of the
+   state's colour framed in the border colour. */
 static void draw_multistate(Framebuffer *buffer, const MenuWidget *w)
 {
-    int state = w->state < 10 ? w->state : 0;
+    int state = (uint8_t)w->state < 10 ? (uint8_t)w->state : 0;
     if (w->image[state] != NULL) {
         blit(buffer, w->image[state], w->x, w->y);
         return;
     }
-    fill(buffer, w->x, w->y, w->width, w->height, w->colour[1 + (state < 7 ? state : 6)]);
-    bevel(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[0]);    /* 0x473525 */
+    menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[1 + state], w->colour[0], w->colour[0]);
 }
 
-/* CEditBox::Draw (0x473950): the box filled with the bar colour and edged
-   with the cursor colour (0x415780), the text in the font colour 5 pixels
-   in, and for the focused box a steady 2-pixel underline in the font
-   colour under the character at the cursor (the space width at the end). */
+/* CEditBox::Draw (0x473950): the box filled with the bar colour and
+   edged with the cursor colour; for the focused box first a steady
+   2-pixel underline in the font colour under the character at the
+   cursor (the space width at the end), then the text in the font colour
+   5 pixels in. */
 static void draw_editbox(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
 {
-    fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
-    bevel(buffer, w->x, w->y, w->width, w->height, w->colour[1], w->colour[1]);
+    menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[1], w->colour[1]);
     const Font *font = menu->hud->font;
     int top = w->y + (w->height - font->line_height) / 2;
-    if (w->colour[2] == COLOUR_NONE) return;
-    hud_draw_text(buffer, menu->hud, w->x + 5, top, w->text, (uint8_t)w->colour[2]);
-    if (!w->focused) return;
-    int length = (int)strlen(w->text);
-    int cursor = w->cursor < length ? w->cursor : length;
-    char prefix[MENU_STRING_LENGTH];
-    snprintf(prefix, sizeof prefix, "%.*s", cursor, w->text);
-    int cursor_x = w->x + 5 + font_string_width(font, menu->hud->font_map, prefix);
-    int cursor_width = font->space_advance;
-    unsigned char under = (unsigned char)w->text[cursor];
-    if (under != 0 && under != ' ') {
-        const Glyph *glyph = font_glyph(font, menu->hud->font_map, under);
-        if (glyph != NULL) cursor_width = glyph->width + font->spacing;
+    if (w->focused && w->colour[2] != COLOUR_NONE) {
+        int length = (int)strlen(w->text);
+        int cursor = w->cursor < length ? w->cursor : length;
+        char prefix[MENU_STRING_LENGTH];
+        snprintf(prefix, sizeof prefix, "%.*s", cursor, w->text);
+        int cursor_x = w->x + 5 + menu_text_width(menu, prefix);
+        int cursor_width = font->space_advance;
+        unsigned char under = (unsigned char)w->text[cursor];
+        if (under != 0 && under != ' ') {
+            const Glyph *glyph = font_glyph(font, menu->hud->font_map, under);
+            if (glyph != NULL) cursor_width = glyph->width + font->spacing;
+        }
+        int cursor_y = top + font->line_height - 3;
+        framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y, cursor_width, (uint8_t)w->colour[2]);
+        framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y - 1, cursor_width, (uint8_t)w->colour[2]);
     }
-    int cursor_y = top + font->line_height - 3;
-    framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y, cursor_width, (uint8_t)w->colour[2]);
-    framebuffer_hline(buffer, &SCREEN_CLIP, cursor_x, cursor_y - 1, cursor_width, (uint8_t)w->colour[2]);
+    menu_draw_string(menu, buffer, w->x + 5, top, w->text, w->colour[2]);
 }
 
-static void draw_valuebar(MenuSystem *menu, Framebuffer *buffer, const MenuWidget *w)
-{
-    if (w->image[0] != NULL) blit(buffer, w->image[0], w->x, w->y);
-    else {
-        fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
-        bevel(buffer, w->x, w->y, w->width, w->height, w->colour[2], w->colour[3]);
-    }
-    /* the knob is width / 5 wide (0x4743f0); the bar picture is blitted with the
-       knob rectangle as its clip (0x4750d1), so only its left part shows, moving */
-    if (w->maximum == 0) return;      /* 0x474f70: no thumb and no number */
-    int range = w->maximum - w->minimum;
-    int knob = w->width / 5;
-    int offset = range > 0 ? (w->width - knob) * (w->value - w->minimum) / range : 0;
-    if (w->image[1] != NULL) {
-        ClipRect knob_clip = {w->x + offset, w->y, w->x + offset + knob, w->y + w->height};
-        menu_blit_image(buffer, &knob_clip, w->image[1], w->x + offset, w->y, false);
-    } else {
-        fill(buffer, w->x + offset, w->y, knob, w->height, w->colour[1]);
-        bevel(buffer, w->x + offset, w->y, knob, w->height, w->colour[2], w->colour[3]);
-    }
-    if (w->shows_number) {
-        char number[16];
-        snprintf(number, sizeof number, "%d", w->value);
-        /* 0x47516e: a 40-pixel box right of the bar, the number 3 pixels in at its top */
-        int box_x = w->x + w->width + 1;
-        fill(buffer, box_x, w->y, 0x28, w->height, w->colour[5]);
-        if (w->colour[4] != COLOUR_NONE) hud_draw_text(buffer, menu->hud, box_x + 3, w->y, number, (uint8_t)w->colour[4]);
-    }
-}
-
+/* CAnimation::Draw (0x4759d0): the current frame, the strip shifted left
+   and clipped to the widget; nothing before DoAnimation first drew it,
+   nor while hidden. */
 static void draw_animation(Framebuffer *buffer, const MenuWidget *w)
 {
     const UiImage *strip = w->image[0];
-    if (strip == NULL || w->frame_count <= 0 || w->hidden_until_step) return;
-    int frame = w->frame < w->frame_count ? w->frame : 0;
-    /* one frame of the strip: the whole strip shifted left, clipped to the widget */
-    ClipRect frame_clip = {w->x, w->y, w->x + w->width, w->y + w->height};
-    if (frame_clip.left < 0) frame_clip.left = 0;
-    if (frame_clip.top < 0) frame_clip.top = 0;
-    if (frame_clip.right > SCREEN_WIDTH) frame_clip.right = SCREEN_WIDTH;
-    if (frame_clip.bottom > SCREEN_HEIGHT) frame_clip.bottom = SCREEN_HEIGHT;
-    menu_blit_image(buffer, &frame_clip, strip, w->x - frame * w->width, w->y, false);
+    if (strip == NULL || w->frame_count <= 0 || w->hidden_until_step || w->hidden) return;
+    int frame = w->frame >= 0 && w->frame < w->frame_count ? w->frame : 0;
+    menu_blit_clipped(buffer, strip, w->x - frame * w->width, w->y, w->x, w->y, w->x + w->width, w->y + w->height);
 }
 
 static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
@@ -1929,35 +2089,33 @@ static void draw_page(MenuSystem *menu, Framebuffer *buffer, MenuPage *page)
         globe_draw_map(menu, page, buffer);
         if (globe_revealing(menu)) return;
     } else if (page->has_background) {
-        menu_blit_image(buffer, &SCREEN_CLIP, &page->background, 0, 0, true);
+        menu_blit_image(buffer, &SCREEN_CLIP, page->background, 0, 0, true);
     }
-    /* CInterface::Draw (0x424630) draws by kind, not script order: group boxes,
-       buttons, toggles, list boxes, check boxes, multistate boxes, edit boxes,
-       text boxes, value bars, animations, the movie */
+    /* CInterface::Draw (0x424630) draws by class, not script order: group
+       boxes, buttons, toggles, list boxes, check boxes, multi-state boxes,
+       edit boxes, text boxes, value bars, animations, the movie */
     static const MenuWidgetType ORDER[] = {WIDGET_GROUPBOX, WIDGET_BUTTON, WIDGET_TOGGLE, WIDGET_LISTBOX, WIDGET_CHECKBOX,
                                            WIDGET_MULTISTATE, WIDGET_EDITBOX, WIDGET_TEXTBOX, WIDGET_VALUEBAR,
                                            WIDGET_ANIMATION, WIDGET_MOVIE};
     for (size_t pass = 0; pass < sizeof ORDER / sizeof ORDER[0]; pass++) {
         for (int i = 0; i < page->widget_count; i++) {
-            const MenuWidget *w = &page->widgets[i];
+            MenuWidget *w = &page->widgets[i];
             if (w->type != ORDER[pass]) continue;
             switch (w->type) {
             case WIDGET_GROUPBOX:
+                /* CGroupBox::Draw (0x46e870) */
                 if (w->image[0] != NULL) blit(buffer, w->image[0], w->x, w->y);
-                else {
-                    fill(buffer, w->x, w->y, w->width, w->height, w->colour[0]);
-                    bevel(buffer, w->x, w->y, w->width, w->height, w->colour[1], w->colour[1]);
-                }
+                else menu_bevel_box(buffer, w->x, w->y, w->width, w->height, w->colour[0], w->colour[1], w->colour[1]);
                 break;
             case WIDGET_BUTTON: case WIDGET_TOGGLE: draw_button(menu, buffer, w); break;
-            case WIDGET_LISTBOX: draw_listbox(menu, buffer, w); break;
+            case WIDGET_LISTBOX: menu_list_draw(menu, buffer, w); break;
             case WIDGET_CHECKBOX: draw_checkbox(menu, buffer, w); break;
             case WIDGET_MULTISTATE: draw_multistate(buffer, w); break;
             case WIDGET_EDITBOX: draw_editbox(menu, buffer, w); break;
             case WIDGET_TEXTBOX: draw_textbox(menu, buffer, w); break;
-            case WIDGET_VALUEBAR: draw_valuebar(menu, buffer, w); break;
+            case WIDGET_VALUEBAR: menu_value_bar_draw(menu, buffer, w); break;
             case WIDGET_ANIMATION: draw_animation(buffer, w); break;
-            case WIDGET_MOVIE: fill(buffer, w->x, w->y, w->width, w->height, 0); break;
+            case WIDGET_MOVIE: menu_fill_rect(buffer, w->x, w->y, w->width, w->height, 0); break;
             }
         }
     }

@@ -881,17 +881,15 @@ static void slot_path(const Session *session, int slot, char *out, size_t out_si
     snprintf(out, out_size, "%s/%c%d.SAV", session->save_directory, skirmish ? 'P' : 'S', slot);
 }
 
-static void refresh_save_slots(Session *session)
+/* Whether a save file of the slot can be opened (ResFopen "r"). */
+static bool slot_exists(const Session *session, int slot)
 {
-    for (int i = 0; i < MENU_SAVE_SLOTS; i++) {
-        char path[256];
-        slot_path(session, i, path, sizeof path);
-        SaveHeader header;
-        MenuSaveSlot *slot = &session->menu.save_slots[i];
-        slot->used = save_game_read_header(path, &header);
-        slot->full = true;
-        if (slot->used) snprintf(slot->description, sizeof slot->description, "%s", header.description);
-    }
+    char path[256];
+    slot_path(session, slot, path, sizeof path);
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    fclose(file);
+    return true;
 }
 
 static void ensure_save_directory(const Session *session)
@@ -905,11 +903,10 @@ static void ensure_save_directory(const Session *session)
 #endif
 }
 
-/* Slot 0 is always the newest: the chosen slot is dropped, the older files move up by one, S0 is written. */
 /* UISaveGame's files (0x45d178..0x45d344): a new save (`chosen` -1)
    moves every save up one slot, an old slot is removed and the newer
-   saves move up into its place; the save is written to slot 0. The port
-   keeps MENU_SAVE_SLOTS slots (the original has no limit). */
+   saves move up into its place; the save is written to slot 0, so slot 0
+   is always the newest. There is no limit on the number of saves. */
 static void save_to_slot(Session *session, int chosen, const char *description)
 {
     ensure_save_directory(session);
@@ -918,7 +915,11 @@ static void save_to_slot(Session *session, int chosen, const char *description)
         slot_path(session, chosen, from, sizeof from);
         remove(from);
     }
-    int highest = chosen >= 0 ? chosen : MENU_SAVE_SLOTS - 1;
+    int highest = chosen;
+    if (chosen < 0) {
+        highest = 0;
+        while (slot_exists(session, highest)) highest++;
+    }
     for (int i = highest - 1; i >= 0; i--) {
         slot_path(session, i, from, sizeof from);
         slot_path(session, i + 1, to, sizeof to);
@@ -933,20 +934,20 @@ static void save_to_slot(Session *session, int chosen, const char *description)
     header.mission_number = (uint8_t)session->mission_number;
     slot_path(session, 0, to, sizeof to);
     save_game_write(to, &session->world, &header);
-    refresh_save_slots(session);
 }
 
+/* DeleteGame's files (0x45e2e8..0x45e3ec): the slot goes, every later
+   file moves down one until a slot cannot be opened. */
 static void delete_slot(Session *session, int chosen)
 {
     char from[256], to[256];
     slot_path(session, chosen, from, sizeof from);
     remove(from);
-    for (int i = chosen + 1; i < MENU_SAVE_SLOTS; i++) {
+    for (int i = chosen + 1; slot_exists(session, i); i++) {
         slot_path(session, i, from, sizeof from);
         slot_path(session, i - 1, to, sizeof to);
         rename(from, to);
     }
-    refresh_save_slots(session);
 }
 
 static bool load_from_slot(Session *session, int slot)
@@ -1491,7 +1492,6 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
         if (session->interface.menu_requested) {
             /* ESC opens the in-game menu above the paused game (11.4) */
             session->interface.menu_requested = false;
-            refresh_save_slots(session);
             menu->over_game = true;
             menu->pressed_outside = false;    /* the options button's press clears 0x790068 */
             /* 0x4315e1: the skirmish has its own page (no Briefing, the multiplayer options) */
@@ -1558,7 +1558,6 @@ static int run_game(Session *session)
     game_clock_init(&session->clock);
     if (session->in_game) start_mission_music(session, false);
     else open_start_pages(session);
-    refresh_save_slots(session);
     InputState input = {0};
     unsigned second_start = platform_ticks_ms();
     bool quit = false;

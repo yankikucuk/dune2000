@@ -5,6 +5,7 @@
 #include "interface/credits_page.h"
 #include "interface/globe.h"
 #include "interface/menu.h"
+#include "interface/menu_widgets.h"
 #include "interface/menu_commands.h"
 #include "interface/score.h"
 #include "test_support.h"
@@ -645,6 +646,7 @@ static void test_command_rules(MenuSystem *menu)
     EXPECT(strcmp(menu_get_string(menu, "gNetMapDesc"), "No map") == 0);
     list->command_count = 0;
     list->height = 40;
+    list->rows = 4;
     add_line(menu, page, list, "GetMapFromList");
     add_line(menu, page, list, "GetMapList");
     EXPECT(list->entry_count == 2 && strcmp(list->entries[0], "Two Map") == 0 && strcmp(list->entries[1], "One Map") == 0);
@@ -657,8 +659,7 @@ static void test_command_rules(MenuSystem *menu)
     list->selected = 0;
     add_line(menu, page, list, "StaySelected");
     EXPECT(list->selected == 1 && strcmp(menu_get_string(menu, "gNetMap"), "TWO") == 0);
-    free(list->entries);
-    free(list->entry_colours);
+    menu_list_free_entries(list);
 
     menu->pages[--menu->page_count] = NULL;
     free(page);
@@ -702,22 +703,24 @@ static void test_save_pages(MenuSystem *menu)
     edit->type = WIDGET_EDITBOX;
     snprintf(edit->name, sizeof edit->name, "saveEdit");
     button->type = WIDGET_BUTTON;
-    menu_list_add(list, "", COLOUR_NONE);
-    menu_list_add(list, "newest", COLOUR_NONE);
-    menu_list_add(list, "older", COLOUR_NONE);
     menu->pages[menu->page_count++] = save;
+    menu_list_add(menu, save, list, "", COLOUR_NONE);       /* the empty slot, entry 0 */
+    menu_list_add(menu, save, list, "newest", COLOUR_NONE);
+    menu_list_add(menu, save, list, "older", COLOUR_NONE);
     add_line(menu, save, button, "UICheckSaveGame saveList saveEdit");
     MenuRequest request;
 
     /* a new description with the empty slot chosen: a new save */
     snprintf(edit->text, sizeof edit->text, "fresh");
-    list->selected = 1;
+    list->selected = 0;                    /* the empty slot is selection 0 (0x470572) */
     menu->pending = NAV_NONE;
     menu_run_commands(menu, save, button, false);
     EXPECT(take_request(menu, MENU_REQUEST_SAVE_SLOT, &request) && request.value == -1);
     EXPECT(menu->pending == NAV_BACK);
     EXPECT(list->entry_count == 4);
-    list->entry_count = 3;                 /* drop the row the save appended */
+    free(list->entries[3]);                /* drop the row the save appended */
+    list->entries[3] = NULL;
+    list->entry_count = 3;
 
     /* the description of the second save (file 1), typed again: overwrite
        after the confirmation page, which runs UISaveGame */
@@ -748,8 +751,7 @@ static void test_save_pages(MenuSystem *menu)
 
     menu->pages[--menu->page_count] = NULL;
     menu->pages[--menu->page_count] = NULL;
-    free(list->entries);
-    free(list->entry_colours);
+    menu_list_free_entries(list);
     free(save);
     free(confirm);
 }
@@ -868,7 +870,7 @@ int main(void)
     EXPECT(ui_script_parse((const uint8_t *)PAGE_ONE, strlen(PAGE_ONE), &script));
     EXPECT(script.count == 9);     /* background, group box, text box, 3 buttons, 2 check boxes, value bar */
     EXPECT(script.blocks[0].keyword == UI_KEYWORD_BACKGROUND && strcmp(script.blocks[0].name, "NONE") == 0);
-    EXPECT(script.blocks[2].keyword == UI_KEYWORD_TEXTBOX_UL && strcmp(script.blocks[2].attributes[2], "Transparent") == 0);
+    EXPECT(script.blocks[2].keyword == UI_KEYWORD_TEXTBOX_UL && strcmp(script.blocks[2].attributes[2], "Transparent\t// background") == 0);
     EXPECT(script.blocks[3].keyword == UI_KEYWORD_BUTTON && strcmp(script.blocks[3].name, "go") == 0);
     EXPECT(script.blocks[3].attribute_count == 11 && script.blocks[3].command_count == 3);
     EXPECT(strcmp(script.blocks[3].commands[2], "JumpToMenu TWO") == 0);

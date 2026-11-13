@@ -345,8 +345,8 @@ static MenuPage *set_up_page(MenuSystem *menu)
 /* Write a text.uib string into a named text box when it differs. */
 static void set_option_text(MenuSystem *menu, const char *box_name, const char *key)
 {
-    MenuWidget *box = menu_find_widget(set_up_page(menu), box_name);
-    if (box == NULL || box->type != WIDGET_TEXTBOX) return;
+    MenuWidget *box = menu_find_widget_of_type(set_up_page(menu), box_name, WIDGET_TEXTBOX);   /* FindTextBox 0x461940 */
+    if (box == NULL) return;
     const char *text = menu_text(menu, menu_text_id(menu, key));
     if (box->has_text_override && strcmp(box->text, text) == 0) return;
     menu_widget_set_text(box, text);

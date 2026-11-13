@@ -153,3 +153,7 @@ add_test(NAME selection COMMAND test_selection)
 add_executable(test_input_pass test_input_pass.c)
 target_link_libraries(test_input_pass PRIVATE dune2000_core)
 add_test(NAME input_pass COMMAND test_input_pass)
+
+add_executable(test_menu_widgets test_menu_widgets.c)
+target_link_libraries(test_menu_widgets PRIVATE dune2000_core)
+add_test(NAME menu_widgets COMMAND test_menu_widgets)

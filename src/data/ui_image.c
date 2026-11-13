@@ -89,9 +89,12 @@ static bool parse_bmp(const uint8_t *bytes, size_t size, UiImage *out)
     size_t stride = ((size_t)width + 3) & ~(size_t)3;
     if (pixel_offset + stride * (size_t)rows > size) return false;
     if (!allocate(out, width, rows)) return false;
+    out->indices = malloc((size_t)width * (size_t)rows);
+    if (out->indices == NULL) return false;
     for (int y = 0; y < rows; y++) {
         const uint8_t *row = bytes + pixel_offset + stride * (size_t)(bottom_up ? rows - 1 - y : y);
         for (int x = 0; x < width; x++) {
+            out->indices[(size_t)y * (size_t)width + (size_t)x] = row[x];
             const uint8_t *entry = table + (size_t)row[x] * 4;
             int blue = entry[0], green = entry[1], red = entry[2];
             put_rgba(out->rgba, (size_t)y * (size_t)width + (size_t)x, red, green, blue, is_key_colour(red, green, blue));
@@ -185,6 +188,33 @@ bool ui_image_parse(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, 
     return true;
 }
 
+bool ui_image_load_file(const char *data_directory, const char *name, const char *suffix, PaletteMatcher *matcher,
+                        UiImage *out)
+{
+    memset(out, 0, sizeof *out);
+    char gfx_directory[1024];
+    file_path_join(gfx_directory, sizeof gfx_directory, data_directory, "UI_GFX");
+    const char *slash = strrchr(name, '/');
+    char directory[1024];
+    const char *base = name;
+    if (slash != NULL) {
+        char sub[256];
+        snprintf(sub, sizeof sub, "%.*s", (int)(slash - name), name);
+        file_path_join(directory, sizeof directory, gfx_directory, sub);
+        base = slash + 1;
+    } else {
+        snprintf(directory, sizeof directory, "%s", gfx_directory);
+    }
+    char wanted[256], found[1024];
+    snprintf(wanted, sizeof wanted, "%s%s", base, suffix);
+    if (!file_find_nocase(directory, wanted, found, sizeof found)) return false;
+    FileBytes file;
+    if (!file_bytes_read(found, &file)) return false;
+    bool ok = ui_image_parse(file.bytes, file.size, matcher, out);
+    file_bytes_free(&file);
+    return ok;
+}
+
 bool ui_image_load(const char *data_directory, const char *name, PaletteMatcher *matcher, UiImage *out)
 {
     memset(out, 0, sizeof *out);
@@ -223,6 +253,8 @@ void ui_image_free(UiImage *image)
     free(image->pixels);
     free(image->rgba);
     free(image->rgb15);
+    free(image->indices);
+    image->indices = NULL;
     image->rgba = NULL;
     image->rgb15 = NULL;
     image->pixels = NULL;

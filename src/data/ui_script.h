@@ -24,15 +24,16 @@ typedef enum UiKeyword {
 
 #define UI_SCRIPT_LINE_LENGTH 128
 #define UI_SCRIPT_MAX_ATTRIBUTES 18
-#define UI_SCRIPT_MAX_COMMANDS 10     /* "No free slot for another command" */
+#define UI_SCRIPT_MAX_COMMANDS 10     /* a widget's stored commands: "No free slot for another command" */
+#define UI_SCRIPT_MAX_LINES 40        /* the lines kept between a record's fixed lines and its end line */
 
 typedef struct UiBlock {
     UiKeyword keyword;
     char name[64];
     int attribute_count;
-    char attributes[UI_SCRIPT_MAX_ATTRIBUTES][UI_SCRIPT_LINE_LENGTH];   /* comments stripped, trimmed */
+    char attributes[UI_SCRIPT_MAX_ATTRIBUTES][UI_SCRIPT_LINE_LENGTH];   /* the fixed lines as written, comments included */
     int command_count;
-    char commands[UI_SCRIPT_MAX_COMMANDS][UI_SCRIPT_LINE_LENGTH];
+    char commands[UI_SCRIPT_MAX_LINES][UI_SCRIPT_LINE_LENGTH];         /* every line up to the end line */
 } UiBlock;
 
 typedef struct UiScript {
@@ -43,10 +44,16 @@ typedef struct UiScript {
 /* The name of a keyword as written in the scripts. */
 const char *ui_keyword_name(UiKeyword keyword);
 
+/* GetToken (0x475da0): word `n` of a line, words ending at a blank (space
+   or tab); word 0 of a line that starts with a blank is empty. */
+void ui_token(const char *line, int n, char *out, size_t out_size);
+/* GetIntToken (0x475d50): atoi of word `n` after the leading blanks. */
+int ui_int_token(const char *line, int n);
+
 /* Parse a binary or text script. Lines that belong to no block are skipped,
    like the original parser does. */
 bool ui_script_parse(const uint8_t *bytes, size_t size, UiScript *out);
-/* Load "<data>/UI_DATA/<file>" with the ".uid" registry extension turned into ".uil", ignoring case. */
+/* Load "<data>/UI_DATA/<file>" with the last character of the name made 'l' (".uid" -> ".uil"), ignoring case. */
 bool ui_script_load(const char *data_directory, const char *registry_file, UiScript *out);
 void ui_script_free(UiScript *script);
 

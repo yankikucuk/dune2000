@@ -18,6 +18,7 @@ typedef struct UiImage {
     uint8_t *pixels;        /* palette indexes, row major, 0 transparent */
     uint8_t *rgba;          /* the source colours, alpha 0 where transparent */
     uint16_t *rgb15;        /* the source colours in 5:5:5 for 16-bit mode, bit 15 set where transparent */
+    uint8_t *indices;       /* an 8-bit BMP's own pixel values (the 8-bit hit test reads 0 as a hole), NULL for a TGA */
 } UiImage;
 
 /* The nearest-colour cache of a palette: 15-bit RGB -> index, filled on demand. */
@@ -36,6 +37,10 @@ bool ui_image_parse(const uint8_t *bytes, size_t size, PaletteMatcher *matcher, 
 
 /* Map the source colours to another palette. */
 void ui_image_requantize(UiImage *image, PaletteMatcher *matcher);
+
+/* Load "<name><suffix>" (".tga" or ".bmp") from <directory>/UI_GFX, ignoring case. */
+bool ui_image_load_file(const char *data_directory, const char *name, const char *suffix, PaletteMatcher *matcher,
+                        UiImage *out);
 
 /* Find "<name>.tga", else "<name>.bmp", else "<name>-8.bmp" under <directory>/UI_GFX, ignoring case. */
 bool ui_image_load(const char *data_directory, const char *name, PaletteMatcher *matcher, UiImage *out);

@@ -70,6 +70,8 @@ add_library(dune2000_core STATIC
   src/interface/tooltip.c
   src/interface/menu.c
   src/interface/menu_commands.c
+  src/interface/menu_list_box.c
+  src/interface/menu_value_bar.c
   src/interface/menu_variables.c
   src/interface/menu_palette.c
   src/interface/menu_transition.c

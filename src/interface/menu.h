@@ -22,7 +22,6 @@
 #define MENU_NAME_LENGTH 64
 #define MENU_STRING_LENGTH 200
 #define MENU_LIST_ENTRIES 128
-#define MENU_LIST_ENTRY_LENGTH 96
 #define MENU_VARIABLES 64
 #define MENU_STRINGS 24
 #define MENU_PAGE_IMAGES 80
@@ -60,60 +59,97 @@ typedef struct MenuCommand {
 typedef int MenuColour;
 #define COLOUR_NONE (-1)
 
+/* One of the two arrow buttons of a list box: a CButton the CListBox
+   constructor makes by code (0x46ec2a, 0x46ed78) at the box's top or
+   bottom right corner, 16 x 16 unless a picture gives its own size. */
+typedef struct MenuListArrow {
+    int x, y, width, height;
+    bool armed;                  /* +0x798: the press started on it and the button is held */
+    bool pressed;                /* +0x79c: drawn down */
+    const UiImage *image[2];     /* up, down picture */
+    bool distinct_pictures;      /* the two picture names differ (_stricmp) */
+} MenuListArrow;
+
 typedef struct MenuWidget {
     MenuWidgetType type;
     char name[MENU_NAME_LENGTH];
     int x, y, width, height;
-    bool disabled;
+    bool disabled;               /* +0x776: a released button fires nothing (DisableThis) */
     bool redraw_each_time, grab_background;
     MenuCommand commands[UI_SCRIPT_MAX_COMMANDS];
     int command_count;
 
-    /* buttons, text boxes, check boxes, value bars share these colour slots */
-    MenuColour colour[8];
+    /* the colour slots of each class in .UIL order; a multi-state box has
+       its border and ten state colours */
+    MenuColour colour[11];
     int text_id;                 /* text.uib row, -1 none */
+    int text_id2;                /* toggle buttons: the caption while the state is set (+0x784) */
     char text[MENU_STRING_LENGTH];   /* edit box contents or a string shown instead of text_id */
     bool has_text_override;
     const UiImage *image[10];    /* buttons: 0 up, 1 down; list boxes: region, bar, top up/down, bottom up/down */
     int image_count;
+    bool distinct_pictures;      /* buttons: the up and down picture names differ (_stricmp, 0x46dc9e) */
+
+    /* buttons and toggle buttons */
+    bool armed;                  /* +0x798 / +0x7a0: the press started on it and the button is held */
+    bool pressed;                /* +0x79c / +0x7a4: drawn down */
+    bool flashing;               /* +0x7ad: CButton::Flash's down look (ForceButtonDown) */
+    unsigned flash_start_ms;     /* +0x7b0; the flash lasts 500 ms (+0x7b4) */
 
     /* state */
-    bool pressed, hover, checked, focused, enter_actions, no_highlight, stay_selected;
-    bool forced_down;            /* buttons: ForceButtonDown's down look (+0x7ad), timed by frame_time_ms */
+    bool checked, focused, enter_actions, no_highlight, stay_selected;
     bool toggle_state;
     int state, state_count;      /* multistate */
     MenuTextAlign align;
     bool underline, cropped, multi_select, empty_slot;
-    int minimum, maximum, step, value;     /* value bars: +0x7a4, +0x7a8, +0x7ac, +0x7b0 */
+    int minimum, maximum, step, value;     /* value bars: +0x7a4, +0x7a8, +0x7ac, +0x7b0 (unsigned in the original) */
     int low_limit, high_limit;             /* value bars: the page's narrower range +0x7b4 / +0x7b8 */
     bool shows_number;
+    int thumb_left, thumb_right;           /* value bars: the thumb's x range +0x7bc / +0x7c4 (top and bottom are the bar's) */
+    bool dragging;                         /* value bars +0x7dc, list boxes +0x7e4: the thumb is dragged */
+    bool repeating;                        /* value bars +0x7e0: held beside the thumb, stepping every 200 ms */
+    unsigned repeat_ms;                    /* value bars +0x7e4: the last step */
+    int drag_offset;                       /* value bars +0x7e8 (x), list boxes +0x818 (y): pointer less thumb edge */
     int edit_flags, max_characters;        /* edit boxes: NoSpaces 1, NoNumbers 2, NoLetters 4, NoOtherChars 8; 0 no limit */
     int cursor;                            /* edit boxes: the insertion point (+0xa9c) */
 
-    /* list boxes */
-    char (*entries)[MENU_LIST_ENTRY_LENGTH];
-    MenuColour *entry_colours;
-    int entry_count;
-    int selected;                /* 1-based, 0 none */
-    int top;                     /* first visible row */
+    /* list boxes (list-box.md): growing arrays of heap texts, colours,
+       data words and multi-select marks */
+    char **entries;              /* +0x790, an entry may be NULL (the empty slot) */
+    MenuColour *entry_colours;   /* +0x798 */
+    uint32_t *entry_data;        /* +0x794 */
+    uint8_t *entry_marks;        /* +0x7fc */
+    int capacity;                /* +0x78c */
+    int rows;                    /* +0x788: h / font height, set by the constructor */
+    int entry_count;             /* +0x78a */
+    int selected;                /* +0x7e8: 1-based, 0 none (and the empty slot) */
+    int current_row;             /* +0x7ea: the row last clicked or set */
+    int top;                     /* +0x79c: first visible entry */
+    int last;                    /* +0x79e: last visible entry */
+    bool scrollable;             /* +0x7a0: more entries than rows */
+    int thumb_top, thumb_bottom; /* +0x7c8 / +0x7d0 */
+    MenuListArrow arrows[2];     /* +0x7ec up, +0x7f0 down */
 
     /* animations: frames side by side in image[0] */
     int frame_count, frame, fps;
     MenuAnimationMode mode;
     int direction;
     unsigned frame_time_ms;
-    bool hidden_until_step;      /* added by code: drawn from its first frame step on (0x475630 -> 0x4759d0) */
+    bool hidden_until_step;      /* nothing drawn until DoAnimation first draws it (0x475630 -> 0x4759d0) */
+    bool hidden;                 /* +0x798: Draw shows the background only (a once-mode ended with hideAtEnd) */
+    bool hide_at_end;            /* +0x799 */
     bool finished;               /* movies: their commands run once */
     bool movie_requested;        /* movies: the application is playing it */
 } MenuWidget;
 
 typedef struct MenuPage {
-    char name[MENU_NAME_LENGTH];        /* registry key, e.g. MAINMENU */
-    UiImage background;
+    char name[MENU_NAME_LENGTH];        /* registry key, e.g. MAINMENU; a briefing page has its file's name */
+    int menu_row;                       /* +0: the menus.uib row (FindPageIndex 0x476040), -1 for a briefing page */
+    const UiImage *background;          /* +0x54, one of `images` */
     bool has_background;
     MenuWidget *widgets;
     int widget_count;
-    int left, top, right, bottom;       /* union rectangle of the widgets (+0x40) */
+    int left, top, right, bottom;       /* +0x40: starts as (640, 400, 0, 0); every added widget widens it */
     UiImage images[MENU_PAGE_IMAGES];
     char image_names[MENU_PAGE_IMAGES][MENU_NAME_LENGTH];
     int image_count;
@@ -165,14 +201,6 @@ typedef enum MenuNavigation {
     NAV_QUIT_AND_JUMP, NAV_REMOVE, NAV_BACK_TO, NAV_BACK_TO_AND_JUMP
 } MenuNavigation;
 
-/* Saved-game slot description provider (11.7): the application owns the files. */
-typedef struct MenuSaveSlot {
-    bool used;
-    bool full;                   /* a full save (white) or a campaign restart point */
-    char description[64];
-} MenuSaveSlot;
-#define MENU_SAVE_SLOTS 10
-
 typedef struct MenuSystem {
     const GameData *data;
     char data_directory[1024];
@@ -195,7 +223,6 @@ typedef struct MenuSystem {
     unsigned now_ms;
     int mouse_x, mouse_y;
     bool over_game;              /* pages opened above a running game (the in-game menu) */
-    MenuSaveSlot save_slots[MENU_SAVE_SLOTS];
     char player_name[MENU_STRING_LENGTH];
     char chosen_stem[16];        /* the globe's pick */
     char music_directory[1024];  /* the .aud music tracks (set by the application), "" none */
@@ -234,6 +261,10 @@ void menu_close_all(MenuSystem *menu);
 MenuPage *menu_top(MenuSystem *menu);
 MenuPage *menu_find_page(MenuSystem *menu, const char *name);
 MenuWidget *menu_find_widget(MenuPage *page, const char *name);
+/* The Find* accessors (FindButton 0x461630 .. FindAnimation 0x461a80,
+   FindTextBox 0x4292d0, FindAnimation 0x429350): the first widget of one
+   class with the name (compared with case) in slot order. */
+MenuWidget *menu_find_widget_of_type(MenuPage *page, const char *name, MenuWidgetType type);
 bool menu_is_open(const MenuSystem *menu, const char *name);
 
 /* Feed one frame of input, advance animations, run the deferred navigation. */
@@ -294,10 +325,16 @@ MenuWidget *menu_add_edit_box(MenuSystem *menu, MenuPage *page, const char *name
                               MenuColour bar, MenuColour edge, MenuColour font, bool focused);
 /* Append a stored command from its script line (CUIObject::AddCommand 0x4243a0). */
 void menu_widget_add_command(MenuWidget *widget, const char *line);
-/* Remove a widget by name (0x429350 find, 0x420f30 remove). */
-void menu_remove_widget(MenuPage *page, const char *name);
+/* Remove a widget of a class by name (a Find* accessor, then RemoveObject 0x420f30). */
+void menu_remove_widget(MenuPage *page, const char *name, MenuWidgetType type);
 /* Replace the page's background picture (AddBackground 0x41fc90). */
 bool menu_set_background(MenuSystem *menu, MenuPage *page, const char *name);
+
+/* The file of a save slot: <save directory>/S<slot>.SAV, P<slot>.SAV in a
+   skirmish (gGameType 1), as GetGameSaves and UISaveGame name them. */
+void menu_save_file_path(MenuSystem *menu, int slot, char *out, size_t out_size);
+/* HasSaveInSlot0 (0x47aa70): whether the slot-0 file of the game type opens. */
+bool menu_has_save_in_slot0(MenuSystem *menu);
 
 /* Requests raised since the last call; returns the count and clears the queue. */
 int menu_take_requests(MenuSystem *menu, MenuRequest *out, int capacity);
@@ -318,18 +355,46 @@ MenuColour menu_colour(MenuSystem *menu, const char *name);
 /* text.uib row by key (case-insensitive), -1 when missing. */
 int menu_text_id(const MenuSystem *menu, const char *key);
 const char *menu_text(const MenuSystem *menu, int id);
-/* An image of the page cache, loaded on first use; NULL for NONE or a missing file. */
+/* The file kinds of a menu picture: LoadMenuImage's choice (0x479650),
+   or the .tga / .bmp an animation names (0x4752e5). */
+typedef enum MenuPictureKind { MENU_PICTURE_MENU, MENU_PICTURE_TGA, MENU_PICTURE_BMP } MenuPictureKind;
+/* An image of the page cache, loaded on first use; NULL for NONE (any
+   case) or a missing file. */
+const UiImage *menu_page_picture(MenuSystem *menu, MenuPage *page, const char *name, MenuPictureKind kind);
+/* menu_page_picture with LoadMenuImage's choice of file. */
 const UiImage *menu_page_image(MenuSystem *menu, MenuPage *page, const char *name);
+/* FindTextId (0x475f90): the text.uib row whose key matches, ignoring
+   case; the last match wins; 0 when none does. */
+int menu_find_text_id(const MenuSystem *menu, const char *key);
+/* CGroupBox::SetfBackImageName (0x46e760): a new picture, whose size the
+   box takes; NONE keeps the size. */
+void menu_group_box_set_picture(MenuSystem *menu, MenuPage *page, MenuWidget *box, const char *name);
 /* Put a string into a text box (SetStringInTextBox / EnterText with a variable). */
 void menu_widget_set_text(MenuWidget *widget, const char *text);
+/* CListBox::ClearEntries (0x46fe60): no entries, the first row at the
+   top; the selection, the marks and the thumb stay. */
 void menu_list_clear(MenuWidget *list);
-/* Remove the selected row of a list box (CListBox::DelEntry 0x46f8f0). */
-void menu_list_delete_selected(MenuWidget *list);
-void menu_list_add(MenuWidget *list, const char *text, MenuColour colour);
+/* CListBox::DelEntry (0x46f8f0): the selected entry goes; a selection past
+   the new end moves to the last entry (SetCurrentRow, so the list's
+   special commands may run). */
+void menu_list_delete_selected(MenuSystem *menu, MenuPage *page, MenuWidget *list);
+/* CListBox::AddEntry (0x46f1f0): `colour` COLOUR_NONE is the list's font
+   colour; a cropped list first drops its oldest entries. */
+void menu_list_add_entry(MenuSystem *menu, MenuPage *page, MenuWidget *list, const char *text, MenuColour colour,
+                         uint32_t data);
+/* AddEntry with the data word 0. */
+void menu_list_add(MenuSystem *menu, MenuPage *page, MenuWidget *list, const char *text, MenuColour colour);
 /* The rows a list box shows at once (+0x788). */
 int menu_list_visible_rows(const MenuSystem *menu, const MenuWidget *list);
-/* AddEntry with the word wrap of 0x46f3e0: one row per line that fits the list's text width. */
-void menu_list_add_wrapped(MenuSystem *menu, MenuWidget *list, const char *text, MenuColour colour);
+/* CListBox::AddWrappedEntry (0x46f3e0): one entry per line that fits the
+   list's width less 20 pixels. */
+void menu_list_add_wrapped(MenuSystem *menu, MenuPage *page, MenuWidget *list, const char *text, MenuColour colour);
+/* CListBox::SetCurrentRow (0x46fed0): `row` is 1-based, 0 none. */
+void menu_list_set_current_row(MenuSystem *menu, MenuPage *page, MenuWidget *list, int row, bool double_click);
+/* A new first visible entry with its last entry and the thumb (the code
+   the map list and the selection keepers inline, 0x462762, 0x479461);
+   nothing when it does not change. */
+void menu_list_scroll_to(MenuWidget *list, int first);
 void menu_request(MenuSystem *menu, MenuRequestType type, const char *text, int value);
 /* QueueNavigation (0x45b9b0): queue a navigation, replacing a pending
    one; a NULL `target2` keeps the earlier second name. Processed by
@@ -340,9 +405,6 @@ void menu_navigate(MenuSystem *menu, MenuNavigation kind, const char *target, co
 void menu_navigate_if_idle(MenuSystem *menu, MenuNavigation kind, const char *target, const char *target2, int count);
 /* Run the stored commands of a widget (RunCommands 0x46ac70, menu_commands.h). */
 void menu_execute(MenuSystem *menu, MenuPage *page, MenuWidget *widget, bool at_end);
-/* Draw text in a box; `wrap` splits it into lines (text boxes), otherwise one centred line (buttons). */
-void menu_draw_text_in_box(MenuSystem *menu, Framebuffer *buffer, int x, int y, int width, int height,
-                           const char *text, MenuColour colour, MenuTextAlign align, bool underline, MenuColour underline_colour);
 /* A menu picture at (x, y) inside `clip`: its palette indexes in 8-bit mode, its
    own colours in 16-bit mode; `opaque` draws transparent pixels too. */
 void menu_blit_image(Framebuffer *buffer, const ClipRect *clip, const UiImage *image, int x, int y, bool opaque);
