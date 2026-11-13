@@ -1,4 +1,6 @@
-/* GAMESFX\SOUND.RS (spec 5.3): a directory of plain RIFF WAVE effects. */
+/* GAMESFX\SOUND.RS (engine-spec-v2 11-audio/sound-rs.md): a u32 directory
+   size, the directory of {name, u32 offset, u32 size}, then the RIFF WAVE
+   files the game hands to Miles unchanged. */
 #ifndef DUNE2000_DATA_SOUND_RS_H
 #define DUNE2000_DATA_SOUND_RS_H
 
@@ -27,7 +29,9 @@ bool sound_rs_parse(const uint8_t *bytes, size_t size, SoundRs *out);
 bool sound_rs_load(const char *path, SoundRs *out);
 void sound_rs_free(SoundRs *archive);
 
-/* Find an entry by stem ("button1" matches "BUTTON1.WAV"), -1 when absent. */
+/* FindSoundRsEntry (0x457be0): the entry whose name without its last four
+   characters equals `stem` ignoring case ("button1" finds "BUTTON1.WAV"),
+   the last such entry of the directory; -1 when absent. */
 int sound_rs_find(const SoundRs *archive, const char *stem);
 
 /* Decode a RIFF WAVE entry (8 or 16-bit PCM, mono) to 16-bit PCM. */

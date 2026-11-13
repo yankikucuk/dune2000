@@ -568,8 +568,7 @@ bool menu_open(MenuSystem *menu, const char *name)
     compute_union(page);
     arm_transition(menu, page, true);
     menu_command_refresh(menu, page);
-    if (strcmp(name, "MAINMENU") == 0) menu_request(menu, MENU_REQUEST_MUSIC, "options", 0);
-    if (strncmp(name, "SCORE", 5) == 0) menu_request(menu, MENU_REQUEST_MUSIC, "score", 0);
+    /* the page's music (0x45b88b) is followed by src/main.c on every change of the top page */
     if (strncmp(name, "SCORE", 5) == 0) score_open(menu, page);
     if (strcmp(name, "CREDITS") == 0) credits_open(menu);       /* the constructor's +0x34 page (0x41e257) */
     return true;

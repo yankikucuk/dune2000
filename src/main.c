@@ -294,6 +294,8 @@ typedef struct Session {
     Interface interface;
     HudRadarPicture radar_picture;    /* the radar area carried between frames */
     Audio audio;
+    int applied_music_volume;  /* GameLoop's last applied gCDVolume (lastMusic, 0x430ba1) */
+    char music_page[32];       /* the top page whose music was last applied */
     MenuSystem menu;
     SkirmishOptions skirmish;  /* the game-setup options of a skirmish (3.1 step 4) */
     VqaMovie movie;            /* the film a MOVIE widget asked for */
@@ -475,10 +477,36 @@ static bool start_mission(Session *session)
     return true;
 }
 
-static const char *mission_music(const Session *session)
+/* GameLoop's music for a new mission (0x430aae..0x430b9c): a campaign
+   mission asks for its campaign record's track, a skirmish for
+   arakatak.aud, which PlayMusicFile refuses (faithful: no music in a
+   skirmish unless a track was picked in the sound options); the name
+   becomes the current track either way and gCDVolume is applied to what
+   plays. A loaded game plays the current track instead (0x429e34..0x429e6b;
+   the port's save does not hold the name, so it is the one current at
+   the load). */
+static void start_mission_music(Session *session, bool loaded)
 {
-    if (!session->house) return "arakatak";
-    return session->data.campaign[house_index(session->house) * 10 + session->mission_number].music;
+    Audio *audio = &session->audio;
+    audio_set_game(audio, true, session->house != 0, true);
+    audio_reset_voice_queues(audio);    /* ResetSpeech 0x43098e / 0x429e34 */
+    session->applied_music_volume = audio->music_volume;    /* lastMusic (0x430ba1) */
+    if (loaded) {
+        if (audio->music_stem[0] == 0) {
+            audio_stop_music(audio);
+        } else {
+            char stem[sizeof audio->music_stem];
+            snprintf(stem, sizeof stem, "%s", audio->music_stem);
+            audio_play_music_file(audio, stem);
+        }
+        return;
+    }
+    const char *stem = session->house != 0
+                     ? session->data.campaign[house_index(session->house) * 10 + session->mission_number].music
+                     : "arakatak";
+    audio_play_music_file(audio, stem);
+    audio_set_track(audio, stem);
+    audio_set_music_volume(audio, audio->music_volume);
 }
 
 /* Rebuild everything derived from the shown palette: shade tables, the grey
@@ -945,7 +973,7 @@ static bool load_from_slot(Session *session, int slot)
 
 /* ---- the mission flow driven by the menus ---- */
 
-static void enter_game(Session *session)
+static void enter_game(Session *session, bool loaded)
 {
     session->in_game = true;
     menu_close_all(&session->menu);
@@ -956,12 +984,7 @@ static void enter_game(Session *session)
     game_clock_rebuild_schedule(&session->clock);
     session->pending_speed = 0;
     session->audio.local_house = session->world.sides[session->world.local_side].house;
-    /* campaign games move on to another track when one ends (0x458f7a); the
-       voice rings start empty (ResetSoundQueues 0x43098e) */
-    session->audio.in_game = true;
-    audio_reset_voice_queues(&session->audio);
-    audio_set_campaign_music(&session->audio, session->house != 0);
-    audio_play_music(&session->audio, mission_music(session));
+    start_mission_music(session, loaded);
 }
 
 /* MENU_REQUEST_START_MISSION: a campaign stem ("a1v2"), a skirmish map name, or the globe's choice. */
@@ -1006,7 +1029,7 @@ static bool start_from_menu(Session *session, const MenuRequest *request)
         }
     }
     if (!start_mission(session)) return false;
-    enter_game(session);
+    enter_game(session, false);
     return true;
 }
 
@@ -1019,7 +1042,9 @@ static void leave_game(Session *session)
 {
     MenuSystem *menu = &session->menu;
     session->in_game = false;
-    audio_reset_voice_queues(&session->audio);    /* the game ends (0x431ef1) */
+    audio_stop_music(&session->audio);            /* the game ends (0x431edd) */
+    audio_reset_voice_queues(&session->audio);    /* 0x431ef1 */
+    audio_set_game(&session->audio, false, session->audio.campaign, false);
     menu_close_all(menu);
     menu->over_game = false;
     menu_open(menu, "ABORTING");
@@ -1181,8 +1206,8 @@ static void run_deferred_start(Session *session, const MenuRequest *request)
         return;
     }
     if (load_from_slot(session, request->value)) {
-        enter_game(session);
-        audio_queue_voice(&session->audio, audio_sound_id(&session->audio, "GAMELOADED"), true, 0, 0);
+        enter_game(session, true);
+        audio_house_voice(&session->audio, "GAMELOADED", true, 0, 0);    /* after LoadGame (0x430a10) */
     } else {
         menu_set_int(menu, "gGameState", GAME_STATE_BRIEFING);
         if (menu->page_count == 0) menu_open(menu, "MAINMENU");
@@ -1214,7 +1239,7 @@ static bool handle_requests(Session *session, bool *quit)
             delete_slot(session, request->value);
             break;
         case MENU_REQUEST_RESTART:
-            if (session->in_game && start_mission(session)) enter_game(session);
+            if (session->in_game && start_mission(session)) enter_game(session, false);
             break;
         case MENU_REQUEST_ABORT:
             if (session->in_game) leave_game(session);
@@ -1225,24 +1250,25 @@ static bool handle_requests(Session *session, bool *quit)
             start_movie(session, request->text);
             break;
         case MENU_REQUEST_MUSIC:
-            audio_play_music(&session->audio, request->text);
+            /* the page stack (0x45b346 ..): PlayMusicFile, the current track name unchanged */
+            audio_play_music_file(&session->audio, request->text);
             break;
         case MENU_REQUEST_PLAY_TRACK:
-            /* the jukebox: in a mission the rotation continues after this track
-               (0x469870 runs while the mission is running), in the menus it loops */
+            /* PlayCDTrack 0x45e610: PlayMusic directly (no game-type test,
+               volume 0x40), then the name becomes the current track */
             audio_play_music(&session->audio, request->text);
+            audio_set_track(&session->audio, request->text);
             break;
         case MENU_REQUEST_STOP_TRACK:
-            audio_stop_music(&session->audio);
+            audio_stop_music(&session->audio);    /* StopCDTrack 0x45e5d0 */
+            audio_set_track(&session->audio, "");
             break;
         case MENU_REQUEST_VOICE:
             audio_queue_voice(&session->audio, audio_sound_id(&session->audio, request->text), false, 0, 0);
             break;
-        case MENU_REQUEST_SAMPLE: {
-            int sound = audio_sound_id(&session->audio, request->text);
-            if (sound >= 0) audio_play_sample(&session->audio, sound, 0x40, 100, 0, 5, 0);
+        case MENU_REQUEST_SAMPLE:
+            audio_play_ui_sample(&session->audio, request->text);    /* PlayUISample 0x45e450 */
             break;
-        }
         default:
             break;
         }
@@ -1263,7 +1289,7 @@ static void start_movie(Session *session, const char *stem)
         menu_movie_finished(&session->menu);
         return;
     }
-    audio_play_music(&session->audio, "");     /* the film brings its own sound */
+    audio_shutdown_for_movie(&session->audio);     /* the film brings its own sound */
     session->movie_playing = true;
     session->movie_start_ms = platform_ticks_ms();
     session->movie_frames_shown = 0;
@@ -1272,6 +1298,7 @@ static void start_movie(Session *session, const char *stem)
 static void stop_movie(Session *session)
 {
     vqa_close(&session->movie);
+    audio_restart_after_movie(&session->audio);
     session->movie_playing = false;
     menu_movie_finished(&session->menu);
 }
@@ -1403,6 +1430,27 @@ static bool step_frame(Session *session, const InputState *input, unsigned now, 
     return menus_open;
 }
 
+/* The page stack's music (OpenPage 0x45b88b, ClosePage 0x45b2e2,
+   CloseTopPageOrQuit 0x45b4c7): whenever the top page changes, MAINMENU
+   starts options.aud and a page whose name starts with SCORE starts
+   score.aud (PlayMusicFile, so from the start each time); any other page
+   in the menu state stops the music (StopMusicIfOn 0x4590c0). */
+static void follow_page_music(Session *session)
+{
+    MenuPage *top = menu_top(&session->menu);
+    const char *name = top != NULL ? top->name : "";
+    if (strcmp(name, session->music_page) == 0) return;
+    snprintf(session->music_page, sizeof session->music_page, "%s", name);
+    if (top == NULL) return;
+    if (strcmp(name, "MAINMENU") == 0) {
+        audio_play_music_file(&session->audio, "options");
+    } else if (strncmp(name, "SCORE", 5) == 0) {
+        audio_play_music_file(&session->audio, "score");
+    } else if (!session->in_game) {
+        audio_stop_music(&session->audio);
+    }
+}
+
 /* GameLoop's frame count for the tick pacing (word 0x6b23a0): a frame
    with a menu page over the game clears it (0x430dbb), a frame that draws
    the game view counts (0x430e2e); the menu loop counts nothing, so the
@@ -1426,11 +1474,7 @@ static int run_game(Session *session)
     int16_t *mix = calloc(AUDIO_RATE * 2, sizeof *mix);
     MenuSystem *menu = &session->menu;
     game_clock_init(&session->clock);
-    if (session->in_game) {
-        session->audio.in_game = true;
-        audio_set_campaign_music(&session->audio, session->house != 0);
-        audio_play_music(&session->audio, mission_music(session));
-    }
+    if (session->in_game) start_mission_music(session, false);
     else open_start_pages(session);
     refresh_save_slots(session);
     InputState input = {0};
@@ -1443,15 +1487,26 @@ static int run_game(Session *session)
         if (elapsed < FRAME_MILLISECONDS) platform_sleep_ms(FRAME_MILLISECONDS - elapsed);
         frame_start = platform_ticks_ms();
         platform_poll(platform, &input);
-        /* 0x4d9ce8 == 2: the option volumes apply; 0x469870 once per frame */
-        session->audio.in_game = session->in_game;
-        if (session->in_game) audio_next_track(&session->audio, &session->world.rng, session->world.local_side);
+        /* gGameState 2 while a mission runs; GameLoop re-applies a changed
+           gCDVolume (0x430d73), then UpdateMusic and UpdateSpeech run every
+           frame (0x430d98, 0x430dcf; the menu frame 0x47adce); UpdatePages
+           asks NextMusicTrack (0x469870) */
+        audio_set_game(&session->audio, session->in_game, session->audio.campaign, session->in_game);
+        if (session->in_game && session->audio.music_volume != session->applied_music_volume) {
+            audio_set_music_volume(&session->audio, session->audio.music_volume);
+            session->applied_music_volume = session->audio.music_volume;
+        }
+        if (!session->movie_playing) {
+            audio_frame(&session->audio);
+            audio_next_track(&session->audio, &session->world.rng, session->world.local_side);
+        }
         unsigned now = platform_ticks_ms();
         if (session->movie_playing) {
             play_movie(session, platform, &input, sound);
             continue;
         }
         bool menus_open = step_frame(session, &input, now, &quit);
+        follow_page_music(session);
         /* the game palette while a world is shown, the menus colour table otherwise */
         bool game_shown = session->in_game && (menu->page_count == 0 || menu->over_game);
         const Palette *shown = game_shown ? &session->game_palette : &menu->palette;
@@ -1471,7 +1526,8 @@ static int run_game(Session *session)
                                     alone ? &session->interface.response_unit : session->interface.selection.units,
                                     alone ? 1 : session->interface.selection.unit_count, session->interface.response_confirm);
             }
-            audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y);
+            audio_update(&session->audio, &session->world, session->interface.view.scroll_x, session->interface.view.scroll_y,
+                         VIEW_WIDTH, VIEW_HEIGHT);
         } else {
             framebuffer_clear(buffer, 0);
         }

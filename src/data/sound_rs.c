@@ -54,11 +54,18 @@ void sound_rs_free(SoundRs *archive)
 
 int sound_rs_find(const SoundRs *archive, const char *stem)
 {
-    for (int i = 0; i < archive->count; i++) {
+    /* OpenSoundRs (0x457a80) pushes every node at the head of its list, so
+       FindSoundRsEntry (0x457be0) meets the directory from its last entry
+       to its first: a name given twice resolves to the last one. The node
+       name is the entry name without its last four characters
+       (0x457b88), compared with _stricmp. */
+    for (int i = archive->count - 1; i >= 0; i--) {
         const char *name = archive->entries[i].name;
+        size_t length = strlen(name);
+        if (length < 4) continue;    /* the original would write before the copy */
         size_t n = 0;
-        while (stem[n] && name[n] && toupper((unsigned char)stem[n]) == toupper((unsigned char)name[n])) n++;
-        if (stem[n] == 0 && name[n] == '.') return i;
+        while (n < length - 4 && stem[n] != 0 && toupper((unsigned char)stem[n]) == toupper((unsigned char)name[n])) n++;
+        if (n == length - 4 && stem[n] == 0) return i;
     }
     return -1;
 }

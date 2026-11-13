@@ -1,6 +1,9 @@
+/* The sound system: engine-spec-v2 area 11 (sample-manager.md, sound-rs.md,
+   positional.md, speech.md, music.md). Function comments name the
+   original address; the Miles calls are modelled as described in audio.h. */
 #include "audio/audio.h"
-#include "data/file_bytes.h"
 #include "core/text.h"
+#include "data/file_bytes.h"
 #include "data/uib.h"
 
 #include <ctype.h>
@@ -8,139 +11,325 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VIEW_TILES_X 15
-#define VIEW_TILES_Y 11
 #define PAN_CENTRE 0x40
-#define PAN_MINIMUM 0x10
-#define VOLUME_ON_SCREEN 50
-#define POLICY_ALWAYS_STEAL 0
-#define POLICY_NEVER_STEAL 1
-#define POLICY_STEAL_QUIETER 2
+#define MODE_ALWAYS_REPLACE 0
+#define MODE_NEVER_REPLACE 1
+#define MODE_REPLACE_QUIETER 2
+#define AUD_HEADER_BYTES 12
+#define AUD_CHUNK_MAGIC 0xdeafu
+#define CELL_PIXELS 32
+
+static uint32_t read_u16_le(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8); }
+static uint32_t read_u32_le(const uint8_t *p) { return read_u16_le(p) | (read_u16_le(p + 2) << 16); }
+
+/* ---- the Miles stream model ---- */
+
+/* AIL_init_sample on a streamed sample: both buffers empty. */
+static void stream_reset(AudioStream *stream)
+{
+    stream->loaded[0] = stream->loaded[1] = false;
+    stream->lengths[0] = stream->lengths[1] = 0;
+    stream->next_load = 0;
+    stream->playing = 0;
+    stream->position = 0;
+}
+
+/* AIL_sample_buffer_ready: the buffer to load next once it has played, else -1. */
+static int stream_buffer_ready(const AudioStream *stream)
+{
+    return stream->loaded[stream->next_load] ? -1 : stream->next_load;
+}
+
+/* AIL_load_sample_buffer: a copy of `length` bytes into buffer `n`. */
+static void stream_load(AudioStream *stream, int n, const uint8_t *data, uint32_t length)
+{
+    bool idle = !stream->loaded[0] && !stream->loaded[1];
+    if (length > STREAM_BUFFER_BYTES) length = STREAM_BUFFER_BYTES;    /* the original hands Miles more (no shipped file) */
+    memcpy(stream->buffers[n], data, length);
+    stream->lengths[n] = length;
+    stream->loaded[n] = true;
+    stream->next_load = n ^ 1;
+    if (idle) {
+        stream->playing = n;
+        stream->position = 0;
+    }
+}
+
+/* AIL_sample_status & 4 for a stream: some loaded buffer still holds a sample. */
+static bool stream_playing(const AudioStream *stream)
+{
+    int other = stream->playing ^ 1;
+    bool current = stream->loaded[stream->playing] && stream->position + 1 < stream->lengths[stream->playing];
+    bool next = stream->loaded[other] && stream->lengths[other] >= 2;
+    return current || next;
+}
+
+/* The next 16-bit mono sample of the stream, false when it has none. */
+static bool stream_next_sample(AudioStream *stream, int32_t *sample)
+{
+    for (int tries = 0; tries < 2; tries++) {
+        int n = stream->playing;
+        if (!stream->loaded[n]) return false;
+        if (stream->position + 1 < stream->lengths[n]) {
+            *sample = (int16_t)read_u16_le(stream->buffers[n] + stream->position);
+            stream->position += 2;
+            return true;
+        }
+        stream->loaded[n] = false;    /* played: AIL_sample_buffer_ready may name it again */
+        stream->playing = n ^ 1;
+        stream->position = 0;
+    }
+    return false;
+}
+
+/* ---- the sample manager ---- */
+
+int audio_sound_id(const Audio *audio, const char *key)
+{
+    /* FindSampleId (0x4760c0) answers 0 for an unknown key */
+    int id = uib_find_key(&audio->data->samples, key);
+    return id < 0 ? 0 : id;
+}
+
+/* GetSampleFile (0x476140): the file name of a sample id. */
+static const char *sample_file(const Audio *audio, int id)
+{
+    if (id < 0 || (size_t)id >= audio->data->samples.count) return NULL;
+    const char *file = audio->data->samples.entries[id].value;
+    return file != NULL ? file : "";
+}
+
+/* Whether a channel's Miles sample plays (AIL_sample_status & 4). */
+static bool channel_playing(const Audio *audio, int c)
+{
+    const AudioChannel *channel = &audio->channels[c];
+    if (channel->streaming) return stream_playing(&audio->speech_stream);
+    return channel->busy;
+}
+
+/* AIL_stop_sample / AIL_end_sample / AIL_init_sample: the channel falls
+   silent; channel 0's speech stream is dropped with it. */
+static void channel_init(Audio *audio, int c)
+{
+    AudioChannel *channel = &audio->channels[c];
+    channel->busy = false;
+    channel->pcm = NULL;
+    channel->position = 0;
+    channel->fraction = 0;
+    if (channel->streaming) stream_reset(&audio->speech_stream);
+    channel->streaming = false;
+}
+
+/* The constructor's channel and cache set-up (0x457db1, 0x457e00). */
+static void reset_sample_manager(Audio *audio)
+{
+    for (int c = 0; c < AUDIO_CHANNELS; c++) {
+        channel_init(audio, c);
+        audio->channels[c].sound = -1;
+        audio->channels[c].slot = -1;
+        audio->channels[c].pan = PAN_CENTRE;
+        audio->channels[c].volume = 0x40;
+    }
+    for (int k = 0; k < SAMPLE_CACHE_SLOTS; k++) {
+        pcm_free(&audio->slots[k].pcm);
+        audio->slots[k].id = -1;
+        audio->slots[k].last_used = 0;
+    }
+}
+
+void audio_shutdown_for_movie(Audio *audio)
+{
+    /* ShutdownSound 0x4583b0 after StopMusic and StopAllChannels (0x475b08..0x475b18) */
+    audio_stop_music(audio);
+    reset_sample_manager(audio);
+    audio->music.allocated = false;
+}
+
+void audio_restart_after_movie(Audio *audio)
+{
+    /* InitSound 0x458370 (0x475c44): a new sample manager; the speech
+       globals are not part of it and keep their values */
+    reset_sample_manager(audio);
+}
 
 bool audio_init(Audio *audio, const GameData *data, const char *data_directory, int local_house)
 {
     memset(audio, 0, sizeof *audio);
     audio->data = data;
     snprintf(audio->directory, sizeof audio->directory, "%s", data_directory);
-    audio->sfx_volume = 100;
+    audio->sfx_volume = 100;     /* .data start values (0x4e0150) */
     audio->music_volume = 100;
     audio->enabled = true;
     audio->local_house = local_house;
     audio->map_width = 64;
-    audio->music_gain = 100;
+    audio->campaign = true;
     file_path_join(audio->music_directory, sizeof audio->music_directory, data_directory, "music");
-    for (int c = 0; c < AUDIO_CHANNELS; c++) audio->channels[c].sound = -1;
-    char path[1200];
-    file_path_join(path, sizeof path, data_directory, "GAMESFX/SOUND.RS");
-    audio->effects_loaded = sound_rs_load(path, &audio->effects);    /* "Could not find sound.rs" disables effects */
+    reset_sample_manager(audio);
+    char games_fx[1200], path[1200];
+    file_path_join(games_fx, sizeof games_fx, data_directory, "GAMESFX");
+    audio->effects_loaded = file_find_nocase(games_fx, "sound.rs", path, sizeof path) && sound_rs_load(path, &audio->effects);
     return audio->effects_loaded;
 }
 
 void audio_free(Audio *audio)
 {
-    for (int i = 0; i < SOUND_CACHE_SLOTS; i++) {
-        if (audio->cached[i]) pcm_free(&audio->cache[i]);
-    }
-    if (audio->music_loaded) pcm_free(&audio->music);
+    for (int k = 0; k < SAMPLE_CACHE_SLOTS; k++) pcm_free(&audio->slots[k].pcm);
+    free(audio->music.file);
     if (audio->effects_loaded) sound_rs_free(&audio->effects);
     memset(audio, 0, sizeof *audio);
 }
 
-int audio_sound_id(const Audio *audio, const char *key)
+/* 0x457eb0 LoadSampleCache: the SOUND.RS entry of `id` into slot `slot`. */
+static bool load_sample_cache(Audio *audio, int id, int slot)
 {
-    return uib_find_key(&audio->data->samples, key);
+    if (slot < 0 || slot >= SAMPLE_CACHE_SLOTS) return false;
+    if (!audio->effects_loaded) return false;    /* the original stops the program ('Could not find sound.rs') */
+    const char *file = sample_file(audio, id);
+    int entry = file != NULL ? sound_rs_find(&audio->effects, file) : -1;
+    if (entry < 0) return false;
+    if (audio->effects.entries[entry].size >= SAMPLE_SLOT_BYTES) return false;    /* 'Sample %s size %d > %d' ends the program */
+    SampleSlot *target = &audio->slots[slot];
+    pcm_free(&target->pcm);
+    sound_rs_decode(&audio->effects, entry, &target->pcm);    /* Miles parses the WAV; a bad one stays silent */
+    target->id = id;
+    target->last_used = audio->tick;
+    return true;
 }
 
-/* Load a registry entry: the .AUD speech file first, the WAV archive as fallback (spec 5.1). */
-static const PcmSound *sound_of(Audio *audio, int sound)
+/* 0x457fa0 CacheSample: the slot holding `id`, else (mode 0) a free slot,
+   else the least recently used one not touched this tick. */
+static int cache_sample(Audio *audio, int id, int mode)
 {
-    if (sound < 0 || sound >= SOUND_CACHE_SLOTS || sound >= (int)audio->data->samples.count) return NULL;
-    if (audio->cached[sound]) return &audio->cache[sound];
-    if (audio->missing[sound]) return NULL;
-    const char *stem = audio->data->samples.entries[sound].value;
-    char name[64], path[1200];
-    snprintf(name, sizeof name, "GAMESFX/%s.AUD", stem);
-    file_path_join(path, sizeof path, audio->directory, name);
-    bool ok = aud_load(path, &audio->cache[sound]);
-    if (!ok) {
-        for (char *p = name; *p; p++) {
-            if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+    for (int k = 0; k < SAMPLE_CACHE_SLOTS; k++) {
+        if ((uint32_t)id == (uint32_t)audio->slots[k].id) return k;
+    }
+    if (mode == 1) return -1;
+    for (int k = 0; k < SAMPLE_CACHE_SLOTS; k++) {
+        if (audio->slots[k].id < 0) return load_sample_cache(audio, id, k) ? k : -1;
+    }
+    /* 0x457fe8: the slots of playing channels count as used now; a playing
+       channel with a slot out of 0..15 gives up (faithful, 0x458001) */
+    for (int c = 0; c < AUDIO_CHANNELS; c++) {
+        if (!channel_playing(audio, c)) continue;
+        int slot = audio->channels[c].slot;
+        if (slot < 0 || slot >= SAMPLE_CACHE_SLOTS) return -1;
+        audio->slots[slot].last_used = audio->tick;
+    }
+    uint32_t oldest = audio->tick;
+    int best = -1;
+    for (int k = 0; k < SAMPLE_CACHE_SLOTS; k++) {
+        if (audio->slots[k].last_used < oldest) {
+            oldest = audio->slots[k].last_used;
+            best = k;
         }
-        file_path_join(path, sizeof path, audio->directory, name);
-        ok = aud_load(path, &audio->cache[sound]);
     }
-    if (!ok && audio->effects_loaded) {
-        int entry = sound_rs_find(&audio->effects, stem);
-        ok = entry >= 0 && sound_rs_decode(&audio->effects, entry, &audio->cache[sound]);
-    }
-    if (!ok) {
-        audio->missing[sound] = true;
-        return NULL;
-    }
-    audio->cached[sound] = true;
-    return &audio->cache[sound];
+    if (best < 0) return -1;
+    return load_sample_cache(audio, id, best) ? best : -1;
 }
 
-int audio_play_sample(Audio *audio, int sound, int pan, int volume, int first_channel, int last_channel, int policy)
+/* 0x458090 PlaySampleOnChannel (loop count 1 from every caller). */
+static void play_sample_on_channel(Audio *audio, int c, int id, int pan, int volume)
 {
-    if (!audio->enabled || sound_of(audio, sound) == NULL) return -1;
-    int chosen = -1;
-    int quietest = 0x7fffffff;
-    int quiet_channel = -1;
-    for (int c = first_channel; c <= last_channel && c < AUDIO_CHANNELS; c++) {
-        AudioChannel *channel = &audio->channels[c];
-        if (!channel->busy) {
-            chosen = c;
-            break;
-        }
-        if (channel->volume < quietest) {
-            quietest = channel->volume;
-            quiet_channel = c;
-        }
-    }
-    if (chosen < 0) {
-        if (policy == POLICY_NEVER_STEAL || quiet_channel < 0) return -1;
-        if (policy == POLICY_STEAL_QUIETER && quietest >= volume) return -1;
-        chosen = quiet_channel;
-    }
-    AudioChannel *channel = &audio->channels[chosen];
-    channel->sound = sound;
-    channel->position = 0;
-    channel->fraction = 0;
+    if (!audio->enabled) return;
+    channel_init(audio, c);
+    int slot = cache_sample(audio, id, 0);
+    if (slot < 0 || slot >= SAMPLE_CACHE_SLOTS) return;
+    if (c >= AUDIO_CHANNELS) return;
+    AudioChannel *channel = &audio->channels[c];
+    channel->sound = id;
+    channel->slot = slot;
+    /* SetChannelParams 0x458250: position 0, pan, volume; the rate 22050
+       is only stored, Miles plays the WAV at its own rate */
     channel->pan = pan;
     channel->volume = volume;
-    channel->busy = true;
-    audio->last_played[sound] = audio->tick;
-    return chosen;
+    channel->pcm = &audio->slots[slot].pcm;
+    channel->position = 0;
+    channel->fraction = 0;
+    channel->busy = channel->pcm->frame_count > 0;
 }
 
-void audio_play_effect_at(Audio *audio, int sound, int tile_x, int tile_y)
+int audio_play_sample(Audio *audio, int sound, int pan, int volume, int first_channel, int last_channel, int mode)
 {
-    /* 0x458460: half the view is 240 >> 5 = 7 tiles across and 190 >> 5 = 5
-       down; a sound within that of the view centre is "on screen" */
-    int dx = abs(audio->view_centre_x - tile_x);
-    int dy = abs(audio->view_centre_y - tile_y);
-    int width = audio->map_width > 0 ? audio->map_width : 64;
-    int pan = PAN_CENTRE;
-    if (dx > VIEW_TILES_X / 2) {
-        pan = PAN_CENTRE - dx * 64 / width;
-        if (pan < PAN_MINIMUM) pan = PAN_MINIMUM;
-        if (tile_x > audio->view_centre_x) pan = 2 * PAN_CENTRE - pan;    /* mirrored: at most 0x70 */
+    if (!audio->enabled) return -1;
+    uint32_t first = (uint32_t)first_channel;
+    uint32_t last = (uint32_t)last_channel;
+    if (last < first) last = first;
+    if (first >= AUDIO_CHANNELS || last >= AUDIO_CHANNELS) return -1;
+    uint8_t quietest_volume = 0xff;
+    int quietest = -1;
+    for (uint32_t c = first; c <= last; c++) {
+        if (!channel_playing(audio, (int)c)) {
+            play_sample_on_channel(audio, (int)c, sound, pan, volume);    /* 0x458221: a free channel */
+            return (int)c;
+        }
+        int channel_volume = audio->channels[c].volume;    /* AIL_sample_volume */
+        if (channel_volume < (int)quietest_volume) {
+            quietest_volume = (uint8_t)channel_volume;
+            quietest = (int)c;
+        }
     }
-    int volume = VOLUME_ON_SCREEN;
-    if (dx > VIEW_TILES_X / 2 || dy > VIEW_TILES_Y / 2) {
-        int distance = dx > dy ? dx : dy;
-        volume = distance < width ? 35 - distance * 35 / width : 5;
-        if (volume < 5) volume = 5;
-    }
-    volume = volume * audio->sfx_volume / 100;
-    audio_play_sample(audio, sound, pan, volume, 1, AUDIO_CHANNELS - 1, POLICY_STEAL_QUIETER);
+    if (mode == MODE_NEVER_REPLACE) return -1;
+    if (quietest < 0) return -1;
+    if ((uint32_t)quietest_volume >= (uint32_t)volume && mode != MODE_ALWAYS_REPLACE) return -1;
+    play_sample_on_channel(audio, quietest, sound, pan, volume);
+    return quietest;
 }
+
+bool audio_sample_playing(const Audio *audio, int sound)
+{
+    if (!audio->enabled) return false;
+    for (int c = 0; c < AUDIO_CHANNELS; c++) {
+        if (channel_playing(audio, c) && (uint32_t)sound == (uint32_t)audio->channels[c].sound) return true;
+    }
+    return false;
+}
+
+void audio_play_effect_at(Audio *audio, int sound, int cell_x, int cell_y)
+{
+    /* 0x458460: pan only outside the view, volume 50 inside it, the map
+       width scaling both distances (faithful: the height is never read) */
+    if (!audio->enabled || sound < 0) return;
+    uint32_t half_width = (uint32_t)audio->view_half_width;
+    uint32_t half_height = (uint32_t)audio->view_half_height;
+    uint32_t x = (uint32_t)cell_x & 0xff;
+    uint32_t map_width = (uint32_t)audio->map_width;
+    if (map_width == 0) return;    /* the original divides by zero; no map has width 0 */
+    uint32_t cx = (uint32_t)audio->view_centre_x;
+    uint32_t cy = (uint32_t)audio->view_centre_y;
+    uint32_t dx = (uint32_t)abs((int)(cx - x));
+    uint32_t dy = (uint32_t)abs((int)(cy - ((uint32_t)cell_y & 0xff)));
+    uint32_t pan = PAN_CENTRE;
+    if (dx > half_width) {
+        pan = PAN_CENTRE - dx * 64 / map_width;
+        if (pan < 0x10) pan = 0x10;
+        if (x > cx) pan = 0x80 - pan;
+    }
+    uint32_t volume = 0x32;
+    uint32_t distance = dx > dy ? dx : dy;
+    if (dx > half_width || dy > half_height) {
+        if (distance >= map_width) {
+            volume = 5;
+        } else {
+            volume = 0x23 - distance * 35 / map_width;
+            if (volume < 5) volume = 5;
+        }
+    }
+    volume = volume * (uint32_t)audio->sfx_volume / 100;
+    audio_play_sample(audio, sound, (int)pan, (int)volume, 1, 5, MODE_REPLACE_QUIETER);
+}
+
+/* ---- the speech rings ---- */
 
 /* 0x4585e0: a ring is empty when its read and write indexes meet. */
 static bool queue_empty(const VoiceQueue *queue)
 {
     return queue->head == queue->tail;
+}
+
+/* 0x458620 */
+static bool all_queues_empty(const Audio *audio)
+{
+    return queue_empty(&audio->queues[0]) && queue_empty(&audio->queues[1]);
 }
 
 int audio_queue_length(const VoiceQueue *queue)
@@ -150,15 +339,17 @@ int audio_queue_length(const VoiceQueue *queue)
 
 bool audio_speech_pending(const Audio *audio)
 {
-    return audio->channels[0].busy || !queue_empty(&audio->queues[0]) || !queue_empty(&audio->queues[1]);
+    return audio->speech_playing || !all_queues_empty(audio);
 }
 
 void audio_reset_voice_queues(Audio *audio)
 {
-    for (int q = 0; q < 2; q++) audio->queues[q].head = audio->queues[q].tail = 0;
+    for (int q = 0; q < 2; q++) audio->queues[q].head = audio->queues[q].tail = 0;    /* 0x4585c0 */
+    audio->speech_half = 0;
+    audio->speech_playing = false;
 }
 
-/* 0x458640: the request already waits in the ring of its own priority. */
+/* 0x458640: the id already waits in ring `queue`. */
 static bool queued_in_ring(const VoiceQueue *queue, int sound)
 {
     for (int i = queue->tail; i != queue->head; i = (i + 1) % VOICE_QUEUE_SLOTS) {
@@ -167,8 +358,7 @@ static bool queued_in_ring(const VoiceQueue *queue, int sound)
     return false;
 }
 
-/* 0x4586b0: appends unless the ring is full (the slot before the read
-   index stays free, so a ring holds four). */
+/* 0x4586b0: appends unless the ring is full (four entries). */
 static void enqueue(VoiceQueue *queue, int sound)
 {
     int next = (queue->head + 1) % VOICE_QUEUE_SLOTS;
@@ -177,50 +367,156 @@ static void enqueue(VoiceQueue *queue, int sound)
     queue->head = next;
 }
 
-/* 0x4587c2 .. 0x4587ed: while channel 0 speaks, S_MONEYTICK neither
-   queues behind it nor lets anything queue behind itself. */
-static bool money_tick_blocks(const Audio *audio, int sound)
+/* 0x458710: ring 1 before ring 0. */
+static bool dequeue(Audio *audio, int *sound)
 {
-    if (!audio->channels[0].busy) return false;
-    int money_tick = audio_sound_id(audio, "S_MONEYTICK");
-    return sound == money_tick || audio->channels[0].sound == money_tick;
-}
-
-void audio_queue_voice(Audio *audio, int sound, bool unique, int interval, int priority)
-{
-    if (!audio->enabled || sound < 0 || sound >= SOUND_CACHE_SLOTS) return;
-    if (interval > 0) {
-        /* 0x45879a: the time stamp moves before the duplicate check, so a
-           request dropped as a duplicate still restarts the interval */
-        if (audio->last_played[sound] != 0 && audio->last_played[sound] + (uint32_t)interval > audio->tick) return;
-        audio->last_played[sound] = audio->tick;
-    }
-    VoiceQueue *queue = &audio->queues[priority ? 1 : 0];
-    if (!unique) {
-        /* 0x4587a5: only into empty rings, also while channel 0 speaks */
-        if (!queue_empty(&audio->queues[0]) || !queue_empty(&audio->queues[1]) || money_tick_blocks(audio, sound)) return;
-    } else {
-        /* 0x458800: not while the same sound speaks, nor twice in its ring */
-        if (audio->channels[0].busy && audio->channels[0].sound == sound) return;
-        if (queued_in_ring(queue, sound)) return;
-    }
-    enqueue(queue, sound);
-}
-
-/* The driver of the voice queues (0x4589e0): one speech sample on channel 0
-   at a time, the high ring first (0x458710), at gSFXVolume in game and
-   100 in the menus on the mixer's 0..127 scale (0x458b1f .. 0x458b33). */
-static void drive_voice_queue(Audio *audio)
-{
-    if (audio->channels[0].busy) return;
     for (int q = 1; q >= 0; q--) {
         VoiceQueue *queue = &audio->queues[q];
         if (queue_empty(queue)) continue;
-        int sound = queue->sounds[queue->tail];
+        *sound = queue->sounds[queue->tail];
         queue->tail = (queue->tail + 1) % VOICE_QUEUE_SLOTS;
-        audio_play_sample(audio, sound, PAN_CENTRE, audio->in_game ? audio->sfx_volume : 100, 0, 0, POLICY_ALWAYS_STEAL);
+        return true;
+    }
+    return false;
+}
+
+void audio_queue_voice(Audio *audio, int sound, bool urgent, int repeat_delay, int priority)
+{
+    if (!audio->enabled) return;
+    if (priority < 0 || priority >= 2) return;    /* 'Error with SFX priority %d' ends the program */
+    if (repeat_delay != 0) {
+        /* 0x45879a: lastPlayed_8 of the sample entry */
+        if (sound < 0 || sound >= SOUND_TABLE_SIZE) return;
+        uint32_t *stamp = &audio->last_requested[sound];
+        if (*stamp != 0 && (uint32_t)repeat_delay + *stamp > audio->tick) return;
+        *stamp = audio->tick;
+    }
+    VoiceQueue *queue = &audio->queues[priority];
+    if (!urgent) {
+        /* 0x4587a5: only into empty rings; S_MONEYTICK neither cuts into
+           channel 0 nor queues behind it */
+        if (!all_queues_empty(audio)) return;
+        if (channel_playing(audio, 0)) {
+            int money_tick = audio_sound_id(audio, "S_MONEYTICK");
+            if (sound == money_tick || audio->channels[0].sound == money_tick) return;
+        }
+        enqueue(queue, sound);
         return;
     }
+    /* 0x458800 */
+    if (channel_playing(audio, 0) && audio->channels[0].sound == sound) return;
+    if (queued_in_ring(queue, sound)) return;
+    enqueue(queue, sound);
+}
+
+void audio_house_voice(Audio *audio, const char *key, bool urgent, int repeat_delay, int priority)
+{
+    static const char PREFIX[3] = {'S', 'H', 'O'};    /* house 0 / 1 / 2 (0x458840) */
+    if (audio->local_house < 0 || audio->local_house >= 3) return;
+    char full[64];
+    snprintf(full, sizeof full, "%c_%s", PREFIX[audio->local_house], key);
+    audio_queue_voice(audio, audio_sound_id(audio, full), urgent, repeat_delay, priority);
+}
+
+/* 0x4588e0 FillSpeechBuffer: AUD chunks into half `speech_half`; stops at
+   exactly 0x8000 bytes or the end of the data; a bad magic ends it. */
+static uint32_t fill_speech_buffer(Audio *audio)
+{
+    const size_t file_capacity = sizeof audio->speech_file;
+    size_t out = (size_t)audio->speech_half * STREAM_BUFFER_BYTES;
+    uint32_t total = 0;
+    for (;;) {
+        if (audio->speech_read_position >= audio->speech_file_length) return total;
+        size_t header = audio->speech_read_position;
+        audio->speech_read_position += 8;
+        if (header + 8 > file_capacity) return total;    /* past the 64 KB buffer */
+        const uint8_t *chunk = audio->speech_file + header;
+        if (read_u32_le(chunk + 4) != AUD_CHUNK_MAGIC) return total;
+        uint32_t in_length = read_u16_le(chunk);
+        uint32_t out_length = read_u16_le(chunk + 2);
+        size_t data = header + 8;
+        /* a chunk crossing the half is written past it in the original;
+           the copy stops at the end of the 64 KB block here */
+        size_t room = out < sizeof audio->speech_pcm ? sizeof audio->speech_pcm - out : 0;
+        if (in_length == out_length) {
+            size_t length = out_length;
+            if (data + length > file_capacity) length = data < file_capacity ? file_capacity - data : 0;
+            if (length > room) length = room;
+            memcpy(audio->speech_pcm + out, audio->speech_file + data, length);
+        } else if (out_length <= room) {
+            ima_decode_bytes(&audio->speech_ima, audio->speech_file + (data < file_capacity ? data : file_capacity),
+                             data < file_capacity ? file_capacity - data : 0, out_length, audio->speech_pcm + out);
+        }
+        audio->speech_read_position += in_length;
+        out += out_length;
+        total += out_length;
+        if (total == STREAM_BUFFER_BYTES) return total;
+    }
+}
+
+/* Open the AUD of a speech sample: "GameSFX\<file>.WAV" with the three
+   characters after the first '.' replaced by AUD (0x458a3d). */
+static bool open_speech_file(Audio *audio, int id, FileBytes *file)
+{
+    const char *stem = sample_file(audio, id);
+    if (stem == NULL) return false;
+    char name[300];
+    snprintf(name, sizeof name, "%s.WAV", stem);
+    char *dot = strchr(name, '.');
+    dot[1] = 'A';
+    dot[2] = 'U';
+    dot[3] = 'D';
+    char directory[1200], path[1200];
+    file_path_join(directory, sizeof directory, audio->directory, "GameSFX");
+    return file_find_nocase(directory, name, path, sizeof path) && file_bytes_read(path, file);
+}
+
+/* 0x4589e0 UpdateSpeech. */
+static void update_speech(Audio *audio)
+{
+    if (!audio->enabled) return;
+    AudioChannel *channel = &audio->channels[0];
+    int volume = audio->in_game ? audio->sfx_volume : 100;
+    int id;
+    if (!all_queues_empty(audio) && !audio->speech_playing && dequeue(audio, &id)) {
+        channel_init(audio, 0);
+        FileBytes file;
+        bool found = open_speech_file(audio, id, &file);
+        audio->speech_from_cache = false;
+        audio->speech_playing = true;
+        if (!found) {
+            /* no AUD: the SOUND.RS sample on channel 0, replacing what plays there */
+            audio_play_sample(audio, id, PAN_CENTRE, volume, 0, 0, MODE_ALWAYS_REPLACE);
+            audio->speech_from_cache = true;
+        } else {
+            /* 0x458acd: one read of at most 64 KB (faithful: longer files are cut) */
+            size_t length = file.size < SPEECH_FILE_BYTES ? file.size : SPEECH_FILE_BYTES;
+            memcpy(audio->speech_file, file.bytes, length);
+            file_bytes_free(&file);
+            audio->speech_file_length = (uint32_t)length;
+            audio->speech_read_position = AUD_HEADER_BYTES;
+            channel->sound = id;
+            channel->streaming = true;
+            stream_reset(&audio->speech_stream);
+            channel->volume = volume;
+            audio->speech_ima.predictor = 0;    /* InitIma 0x4ac540 */
+            audio->speech_ima.step_index = 0;
+        }
+    }
+    /* 0x458b58 */
+    if (!audio->speech_playing) return;
+    if (audio->speech_from_cache) {
+        if (!channel_playing(audio, 0)) audio->speech_playing = false;
+        return;
+    }
+    int n = channel->streaming ? stream_buffer_ready(&audio->speech_stream) : -1;
+    if (n != -1) {
+        uint32_t length = fill_speech_buffer(audio);
+        size_t offset = (size_t)audio->speech_half * STREAM_BUFFER_BYTES;
+        stream_load(&audio->speech_stream, n, audio->speech_pcm + offset, length);
+        audio->speech_half = (audio->speech_half - 1) & 1;
+    }
+    if (!channel_playing(audio, 0)) audio->speech_playing = false;
 }
 
 /* The S_ / H_ / O_ key of a message for the local house. */
@@ -252,8 +548,8 @@ static const char *message_key(GameMessage message)
     case MESSAGE_WORM_ATTACK: return "WORMATTACK";
     case MESSAGE_CANT_DEPLOY: return "CANTDEPLOY";
     case MESSAGE_LOW_MONEY_AT_ONCE: return "LOWMONEY";
-    case MESSAGE_MISSION_WON: return "MISSIONWON";        /* 0x45e55d: unique */
-    case MESSAGE_MISSION_FAILED: return "MISSIONFAILED";  /* 0x45e4fe: unique */
+    case MESSAGE_MISSION_WON: return "MISSIONWON";        /* 0x45e55d: urgent */
+    case MESSAGE_MISSION_FAILED: return "MISSIONFAILED";  /* 0x45e4fe: urgent */
     case MESSAGE_REPAIR_UNIT: return "REPAIRUNIT";
     case MESSAGE_UNIT_REPAIRED: return "UNITREPAIRED";
     case MESSAGE_BUILDING_LOST: return "BUILDINGLOST";
@@ -267,9 +563,8 @@ static const char *message_key(GameMessage message)
 
 void audio_announce(Audio *audio, GameMessage message)
 {
-    /* the power transition effects go through the voice queue as
-       non-unique entries (0x4328c0 -> 0x458760(id, 0, 0, 0)): dropped while
-       anything is queued or speaking, never on top of the EVA voice */
+    /* the power transition effects go through the speech queue as
+       non-urgent entries (0x4328c0 -> 0x458760(id, 0, 0, 0)) */
     const char *effect = message == MESSAGE_POWER_DOWN ? "S_POWERDOWN"
                        : message == MESSAGE_POWER_UP ? "S_POWERUP"
                        : message == MESSAGE_RADAR_ONLINE ? "S_RADARONLINE" : NULL;
@@ -279,96 +574,176 @@ void audio_announce(Audio *audio, GameMessage message)
     }
     const char *key = message_key(message);
     if (key == NULL) return;
-    static const char PREFIX[3] = {'S', 'H', 'O'};
-    char full[64];
-    snprintf(full, sizeof full, "%c_%s", PREFIX[audio->local_house < 3 ? audio->local_house : 0], key);
-    int sound = audio_sound_id(audio, full);
-    if (sound < 0) return;
-    bool unique = true;
-    int interval = 0, priority = 0;
+    bool urgent = true;
+    int repeat_delay = 0, priority = 0;
     switch (message) {
-    case MESSAGE_LOW_POWER: case MESSAGE_SILOS_NEEDED: case MESSAGE_LOW_MONEY: interval = 2000; break;
-    case MESSAGE_UNDER_ATTACK: case MESSAGE_HARVESTER_ATTACKED: interval = 300; break;
+    case MESSAGE_LOW_POWER: case MESSAGE_SILOS_NEEDED: case MESSAGE_LOW_MONEY: repeat_delay = 2000; break;
+    case MESSAGE_UNDER_ATTACK: case MESSAGE_HARVESTER_ATTACKED: repeat_delay = 300; break;
     case MESSAGE_REINFORCE: priority = 1; break;
     case MESSAGE_BUILDING: case MESSAGE_TRAINING: case MESSAGE_ON_HOLD: case MESSAGE_CANCELLED: case MESSAGE_SELL:
     case MESSAGE_REPAIR_UNIT: case MESSAGE_UNIT_REPAIRED: case MESSAGE_CANT_BUILD: case MESSAGE_PORT_ORDER:
     case MESSAGE_BUILD_UPGRADE: case MESSAGE_PRIMARY: case MESSAGE_GUARDING: case MESSAGE_RETREAT:    /* 0x42d670, 0x42c337 */
-        unique = false;
+        urgent = false;
         break;
     default: break;
     }
-    audio_queue_voice(audio, sound, unique, interval, priority);
+    audio_house_voice(audio, key, urgent, repeat_delay, priority);
 }
 
 void audio_unit_response(Audio *audio, const World *world, const uint16_t *units, int count, bool confirm)
 {
-    /* PlayUnitResponse (0x4874fb): the side's unit list in order, the
-       highest priority winning with >=, so the last of equals speaks */
+    /* 0x4874a0: the side's unit list in order, the largest rank +0xa4
+       (unsigned) winning with >=, so the later of equals speaks */
+    uint32_t house = (uint32_t)audio->local_house;
+    if (house >= 3) return;    /* 'house >= 3' ends the program */
     const Side *side = &world->sides[world->local_side];
-    int best_set = -1;
-    const UnitTemplate *best = NULL;
+    int best = -1;
+    uint32_t best_rank = 0;
     for (uint16_t index = side_first(side, OBJECT_UNIT); index != NO_OBJECT; index = side_object_const(side, index)->next) {
-        bool chosen = false;
-        for (int i = 0; i < count && !chosen; i++) chosen = units[i] == index;
-        if (!chosen) continue;
-        const UnitTemplate *template = &world->data->templates.units[side_object_const(side, index)->as.unit.template_index];
-        if (template->voice_set >= best_set) {
-            best_set = template->voice_set;
-            best = template;
+        bool selected = false;
+        for (int i = 0; i < count && !selected; i++) selected = units[i] == index;
+        if (!selected) continue;
+        int type = side_object_const(side, index)->as.unit.template_index;
+        uint32_t rank = (uint32_t)world->data->templates.units[type].voice_set;
+        if (rank >= best_rank) {
+            best = type;
+            best_rank = rank;
         }
     }
-    if (best == NULL) return;
-    int variant = (int)(audio->tick % 3);
-    int house = audio->local_house < 3 ? audio->local_house : 0;
-    int sound = confirm ? best->confirm_voice[house * 3 + variant] : best->selection_voice[house * 3 + variant];
+    if (best < 0) return;
+    const UnitTemplate *template = &world->data->templates.units[best];
+    uint32_t variant = world->ticks % 3;
+    int index = (int)(house * 3 + variant);
+    int sound = confirm ? template->confirm_voice[index] : template->selection_voice[index];
     audio_queue_voice(audio, sound, false, 0, 0);
 }
 
-void audio_update(Audio *audio, World *world, int scroll_x, int scroll_y)
+void audio_play_ui_sample(Audio *audio, const char *key)
+{
+    if (!audio->enabled) return;
+    if (strcmp(key, "S_MISSIONABORT") == 0) { audio_house_voice(audio, "MISSIONABORT", true, 0, 0); return; }
+    if (strcmp(key, "S_MISSIONFAILED") == 0) { audio_house_voice(audio, "MISSIONFAILED", true, 0, 0); return; }
+    if (strcmp(key, "S_MISSIONWON") == 0) { audio_house_voice(audio, "MISSIONWON", true, 0, 0); return; }
+    int volume = audio->in_game ? audio->sfx_volume : 100;    /* 0x45e599 */
+    audio_play_sample(audio, audio_sound_id(audio, key), PAN_CENTRE, volume, 0, 5, MODE_ALWAYS_REPLACE);
+}
+
+void audio_update(Audio *audio, World *world, int scroll_x, int scroll_y, int view_width, int view_height)
 {
     audio->tick = world->ticks;
     audio->map_width = world->map.width;
-    audio->view_centre_x = scroll_x / 32 + VIEW_TILES_X / 2;
-    audio->view_centre_y = scroll_y / 32 + VIEW_TILES_Y / 2;
+    /* 0x458460: the view centre in cells, signed divisions */
+    audio->view_half_width = (view_width / 2) / CELL_PIXELS;
+    audio->view_half_height = (view_height / 2) / CELL_PIXELS;
+    audio->view_centre_x = scroll_x / CELL_PIXELS + audio->view_half_width;
+    audio->view_centre_y = scroll_y / CELL_PIXELS + audio->view_half_height;
     SoundEvent event;
     while (sound_events_pop(&world->sounds, &event)) {
+        bool on_screen = abs(event.x - audio->view_centre_x) <= audio->view_half_width &&
+                         abs(event.y - audio->view_centre_y) <= audio->view_half_height;
         switch (event.kind) {
         case SOUND_EFFECT_AT_TILE: audio_play_effect_at(audio, event.sound, event.x, event.y); break;
-        case SOUND_EFFECT_IF_SEEN: {
-            bool on_screen = abs(event.x - audio->view_centre_x) <= VIEW_TILES_X / 2
-                          && abs(event.y - audio->view_centre_y) <= VIEW_TILES_Y / 2;
-            bool playing = false;
-            for (int c = 0; c < AUDIO_CHANNELS; c++) playing |= audio->channels[c].busy && audio->channels[c].sound == event.sound;
-            if (on_screen && !playing) audio_play_effect_at(audio, event.sound, event.x, event.y);    /* IsSamplePlaying 0x458410 */
+        case SOUND_EFFECT_IF_SEEN:
+            if (on_screen && !audio_sample_playing(audio, event.sound)) audio_play_effect_at(audio, event.sound, event.x, event.y);
             break;
-        }
         case SOUND_VOICE_IF_SEEN:
-            if (abs(event.x - audio->view_centre_x) <= VIEW_TILES_X / 2 && abs(event.y - audio->view_centre_y) <= VIEW_TILES_Y / 2) {
-                audio_queue_voice(audio, event.sound, event.unique != 0, event.interval, event.priority);
-            }
+            if (on_screen) audio_queue_voice(audio, event.sound, event.unique != 0, event.interval, event.priority);
             break;
         case SOUND_VOICE: audio_queue_voice(audio, event.sound, event.unique != 0, event.interval, event.priority); break;
         default: audio_queue_voice(audio, event.sound, false, 0, 0); break;
         }
     }
-    drive_voice_queue(audio);
 }
 
-void audio_play_music(Audio *audio, const char *stem)
+/* ---- the music ---- */
+
+/* ResFread on the open track: up to `size` bytes, the count read. */
+static uint32_t music_read(MusicPlayer *music, uint8_t *destination, uint32_t size)
 {
-    if (audio->music_loaded) {
-        pcm_free(&audio->music);
-        audio->music_loaded = false;
+    size_t left = music->file_size > music->cursor ? music->file_size - music->cursor : 0;
+    uint32_t count = left < size ? (uint32_t)left : size;
+    memcpy(destination, music->file + music->cursor, count);
+    music->cursor += count;
+    return count;
+}
+
+/* 0x458c00 FillMusicBuffer: the buffer cleared, then chunks until exactly
+   0x8000 bytes or the end of the file; a bad magic ends it. */
+static uint32_t fill_music_buffer(MusicPlayer *music, int part)
+{
+    size_t out = (size_t)part * STREAM_BUFFER_BYTES;
+    memset(music->buffers + out, 0, STREAM_BUFFER_BYTES);
+    uint32_t total = 0;
+    for (;;) {
+        if (music_read(music, music->chunk, 8) == 0) return total;
+        if (read_u32_le(music->chunk + 4) != AUD_CHUNK_MAGIC) return total;
+        uint32_t in_length = read_u16_le(music->chunk);
+        uint32_t out_length = read_u16_le(music->chunk + 2);
+        /* a chunk crossing the buffer runs into the next one (the three are
+           one block); the copy stops at the end of the block */
+        size_t room = out < sizeof music->buffers ? sizeof music->buffers - out : 0;
+        if (in_length == out_length) {
+            uint32_t count = music_read(music, music->scratch, out_length);
+            memcpy(music->buffers + out, music->scratch, count < room ? count : room);
+        } else {
+            uint32_t count = music_read(music, music->scratch, in_length);
+            /* the chunk buffer is 0x2000 bytes; the original overruns it for longer chunks */
+            memcpy(music->chunk, music->scratch, count < MUSIC_CHUNK_BYTES ? count : MUSIC_CHUNK_BYTES);
+            if (out_length <= room) ima_decode_bytes(&music->ima, music->chunk, MUSIC_CHUNK_BYTES, out_length, music->buffers + out);
+        }
+        total += out_length;
+        out += out_length;
+        if (total == STREAM_BUFFER_BYTES) return total;
     }
-    snprintf(audio->music_stem, sizeof audio->music_stem, "%s", stem);
-    audio->music_position = 0;
-    if (audio->music_directory[0] == 0) return;
+}
+
+bool audio_play_music(Audio *audio, const char *stem)
+{
+    MusicPlayer *music = &audio->music;
+    if (!audio->enabled) return false;
     char name[64], path[1200];
     snprintf(name, sizeof name, "%s.aud", stem);
-    if (!file_find_nocase(audio->music_directory, name, path, sizeof path)) return;
-    audio->music_loaded = aud_load(path, &audio->music);
-    /* PlayMusic (0x459088): gCDVolume in the game, 100 elsewhere */
-    audio->music_gain = audio->in_game ? audio->music_volume : 100;
+    FileBytes file;
+    if (audio->music_directory[0] == 0 || !file_find_nocase(audio->music_directory, name, path, sizeof path) ||
+        !file_bytes_read(path, &file)) {
+        return false;
+    }
+    music->allocated = true;
+    stream_reset(&music->stream);    /* AIL_init_sample, position 0, pan 0x40 */
+    music->volume = 0x40;
+    free(music->file);               /* the open track is closed */
+    music->file = file.bytes;
+    music->file_size = file.size;
+    music->cursor = 0;
+    music->part = 0;
+    music_read(music, music->buffers, AUD_HEADER_BYTES);    /* the header is skipped, never read */
+    music->ima.predictor = 0;        /* InitIma 0x4ac540 */
+    music->ima.step_index = 0;
+    for (int part = 0; part < MUSIC_BUFFERS; part++) music->lengths[part] = fill_music_buffer(music, part);
+    return true;
+}
+
+void audio_set_music_volume(Audio *audio, int volume)
+{
+    if (!audio->enabled || audio->music.file == NULL) return;
+    audio->music.volume = volume;
+}
+
+void audio_play_music_file(Audio *audio, const char *stem)
+{
+    /* 0x459020: no music in a skirmish or network mission (faithful);
+       the CD gate of the retail game has no counterpart here */
+    if (audio->in_game && !audio->campaign) return;
+    if (audio_play_music(audio, stem)) {
+        audio_set_music_volume(audio, audio->in_game ? audio->music_volume : 100);
+        return;
+    }
+    audio->music_stem[0] = 0;
+}
+
+void audio_set_track(Audio *audio, const char *stem)
+{
+    snprintf(audio->music_stem, sizeof audio->music_stem, "%s", stem != NULL ? stem : "");
 }
 
 void audio_set_music_directory(Audio *audio, const char *directory)
@@ -376,20 +751,47 @@ void audio_set_music_directory(Audio *audio, const char *directory)
     snprintf(audio->music_directory, sizeof audio->music_directory, "%s", directory != NULL ? directory : "");
 }
 
-void audio_set_campaign_music(Audio *audio, bool campaign)
+void audio_set_game(Audio *audio, bool in_game, bool campaign, bool mission_running)
 {
-    audio->music_campaign = campaign;
-    audio->music_track_ended = false;
+    audio->in_game = in_game;
+    audio->campaign = campaign;
+    audio->mission_running = mission_running;
 }
 
 void audio_stop_music(Audio *audio)
 {
-    if (audio->music_loaded) {
-        pcm_free(&audio->music);
-        audio->music_loaded = false;
+    MusicPlayer *music = &audio->music;
+    if (!audio->enabled || music->file == NULL) return;
+    free(music->file);
+    music->file = NULL;
+    stream_reset(&music->stream);
+}
+
+/* 0x458e70 UpdateMusic: hand the next buffer to Miles (always its full
+   0x8000 bytes, faithful: a short last buffer adds its zero padding) and
+   refill it; at the end of the file the track starts over, and in a
+   running campaign mission the end raises gTrackEnded. */
+static void update_music(Audio *audio)
+{
+    MusicPlayer *music = &audio->music;
+    if (!audio->enabled || !music->allocated || music->file == NULL) return;
+    int n = stream_buffer_ready(&music->stream);
+    if (n == -1) return;
+    size_t offset = (size_t)music->part * STREAM_BUFFER_BYTES;
+    stream_load(&music->stream, n, music->buffers + offset, STREAM_BUFFER_BYTES);
+    music->lengths[music->part] = fill_music_buffer(music, music->part);
+    if (music->lengths[music->part] == 0) {
+        music->cursor = AUD_HEADER_BYTES;    /* ResFseek(f, 12, SEEK_SET) */
+        music->lengths[music->part] = fill_music_buffer(music, music->part);
+        if (audio->in_game && audio->campaign && audio->mission_running) audio->music_track_ended = true;
     }
-    audio->music_stem[0] = 0;
-    audio->music_position = 0;
+    music->part = (music->part + 1) % MUSIC_BUFFERS;
+}
+
+void audio_frame(Audio *audio)
+{
+    update_music(audio);
+    update_speech(audio);
 }
 
 /* TrackForHouse (0x469b10, names compared ignoring case): the house's own
@@ -408,7 +810,7 @@ static bool track_for_house(const char *name, int side)
     return false;
 }
 
-#define MUSIC_LIST_ENTRIES 50           /* the 0x500-byte stack list holds 50 names of 15 bytes */
+#define MUSIC_LIST_ENTRIES 50           /* bounded here; the original's 15-byte rows have no bound */
 #define MUSIC_NAME_SIZE 16
 
 typedef struct TrackList {
@@ -431,7 +833,7 @@ static int compare_names(const void *a, const void *b)
     return text_compare_nocase((const char *)a, (const char *)b);
 }
 
-/* strnicmp(candidate, current, strlen(current)) == 0 (0x469a52). */
+/* _strnicmp(candidate, current, strlen(current)) == 0 (0x469a52). */
 static bool starts_with_current(const char *candidate, const char *current)
 {
     size_t length = strlen(current);
@@ -456,55 +858,48 @@ void audio_next_track(Audio *audio, Rng *rng, int side)
     if (!any_other) return;         /* the original would draw forever here */
     const char *pick;
     do {
-        pick = list.names[rng_next(rng) % (uint32_t)list.count];
+        pick = list.names[(uint32_t)rng_next(rng) % (uint32_t)list.count];
     } while (starts_with_current(pick, audio->music_stem));
+    /* 0x469abe: the name without ".aud" becomes the current track */
     char stem[MUSIC_NAME_SIZE];
     snprintf(stem, sizeof stem, "%.*s", (int)strlen(pick) - 4, pick);
-    for (char *c = stem; *c; c++) *c = (char)tolower((unsigned char)*c);
-    audio_play_music(audio, stem);
+    audio_set_track(audio, stem);
+    audio_play_music_file(audio, stem);
 }
 
-/* The music through the channel law at the centre pan, at music_gain. */
-static void mix_music(Audio *audio, int16_t *out, int frames)
+/* ---- the mixer (port only: Miles mixes in the original) ---- */
+
+static int16_t clamp_sample(int32_t value)
 {
-    if (!audio->music_loaded || audio->music.frame_count == 0) return;
-    if (audio->in_game) audio->music_gain = audio->music_volume;    /* the game loop follows gCDVolume (0x430d7f) */
-    int left_gain = audio->music_gain * (0x7f - PAN_CENTRE) * 2 / 0x7f;
-    int right_gain = audio->music_gain * PAN_CENTRE * 2 / 0x7f;
-    for (int f = 0; f < frames; f++) {
-        if (audio->music_position >= audio->music.frame_count) {
-            /* RefillMusic (0x458f24): the track starts over; in a running
-               campaign game it also asks for another one (0x458f8c) */
-            audio->music_position = 0;
-            if (audio->in_game && audio->music_campaign) audio->music_track_ended = true;
-        }
-        size_t frame = audio->music_position;
-        int32_t left = audio->music.samples[frame * (size_t)audio->music.channels];
-        int32_t right = audio->music.channels > 1 ? audio->music.samples[frame * 2 + 1] : left;
-        audio->music_position++;
-        int32_t l = out[f * 2] + left * left_gain / 254;
-        int32_t r = out[f * 2 + 1] + right * right_gain / 254;
-        out[f * 2] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
-        out[f * 2 + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-    }
+    return (int16_t)(value > 32767 ? 32767 : value < -32768 ? -32768 : value);
+}
+
+/* Add one sample at volume 0..100 (127 is Miles's full scale) and pan 0..0x7f. */
+static void mix_sample(int16_t *frame, int32_t sample, int volume, int pan)
+{
+    int left_gain = volume * (0x7f - pan) * 2 / 0x7f;
+    int right_gain = volume * pan * 2 / 0x7f;
+    frame[0] = clamp_sample(frame[0] + sample * left_gain / 254);
+    frame[1] = clamp_sample(frame[1] + sample * right_gain / 254);
 }
 
 void audio_mix(Audio *audio, int16_t *out, int frames)
 {
     memset(out, 0, sizeof(int16_t) * 2 * (size_t)frames);
     if (!audio->enabled) return;
-    drive_voice_queue(audio);
     for (int c = 0; c < AUDIO_CHANNELS; c++) {
         AudioChannel *channel = &audio->channels[c];
-        if (!channel->busy) continue;
-        const PcmSound *sound = sound_of(audio, channel->sound);
-        if (sound == NULL) {
-            channel->busy = false;
+        if (channel->streaming) {
+            for (int f = 0; f < frames; f++) {
+                int32_t sample;
+                if (!stream_next_sample(&audio->speech_stream, &sample)) break;
+                mix_sample(out + f * 2, sample, channel->volume, PAN_CENTRE);
+            }
             continue;
         }
-        int left_gain = channel->volume * (0x7f - channel->pan) * 2 / 0x7f;    /* 0 .. 254 */
-        int right_gain = channel->volume * channel->pan * 2 / 0x7f;
-        uint32_t step = (uint32_t)(((uint64_t)sound->sample_rate << 16) / AUDIO_RATE);   /* 16.16 frames per output frame */
+        if (!channel->busy || channel->pcm == NULL) continue;
+        const PcmSound *sound = channel->pcm;
+        uint32_t step = (uint32_t)(((uint64_t)(uint32_t)sound->sample_rate << 16) / AUDIO_RATE);
         for (int f = 0; f < frames; f++) {
             if (channel->position >= sound->frame_count) {
                 channel->busy = false;
@@ -514,11 +909,15 @@ void audio_mix(Audio *audio, int16_t *out, int frames)
             channel->fraction += step;
             channel->position += channel->fraction >> 16;
             channel->fraction &= 0xffff;
-            int32_t left = out[f * 2] + sample * left_gain / 254;
-            int32_t right = out[f * 2 + 1] + sample * right_gain / 254;
-            out[f * 2] = (int16_t)(left > 32767 ? 32767 : left < -32768 ? -32768 : left);
-            out[f * 2 + 1] = (int16_t)(right > 32767 ? 32767 : right < -32768 ? -32768 : right);
+            mix_sample(out + f * 2, sample, channel->volume, channel->pan);
+        }
+        if (channel->position >= sound->frame_count) channel->busy = false;
+    }
+    if (audio->music.allocated) {
+        for (int f = 0; f < frames; f++) {
+            int32_t sample;
+            if (!stream_next_sample(&audio->music.stream, &sample)) break;
+            mix_sample(out + f * 2, sample, audio->music.volume, PAN_CENTRE);
         }
     }
-    mix_music(audio, out, frames);
 }
