@@ -257,6 +257,10 @@ static void test_crush_and_cloak(void)
     uint16_t fremen = unit_spawn(world, 1, FREMEN, 12, 12, 12, 12, 0, 0);
     Unit *unit = &side_object(&world->sides[1], fremen)->as.unit;
     EXPECT(unit->flags & UNIT_CAN_CLOAK);
+    /* a unit of a side other than the local one starts hunting outside a
+       network game (ModelAddUnit 0x43d708); this one is to stand still */
+    EXPECT(unit->state == UNIT_STATE_HUNT);
+    unit_set_state(world, side_object(&world->sides[1], fremen), UNIT_STATE_IDLE);
     run(world, 60);
     EXPECT(unit_is_hidden(unit));
     /* an enemy vehicle next door neither uncovers it (0x487990 counts
@@ -477,6 +481,16 @@ static void test_bullet_timing_and_heights(void)
     GameObject *missile_object = side_object(side, missile);
     for (int i = 0; i < 3; i++) EXPECT(bullet_tick(world, side, missile_object));
     EXPECT(missile_object->as.bullet.height == 6 << 16);
+    /* ModelAddBullet 0x43e657 / 0x43e6c8: a ballistic homing shell takes
+       its fall speed from the single step count; only then are the steps
+       doubled */
+    uint32_t missile_flags = data->templates.bullets[MISSILE].flags;
+    data->templates.bullets[MISSILE].flags = BULLET_BALLISTIC | BULLET_HOMING;
+    uint16_t shell = bullet_spawn(world, 0, MISSILE, 0, NO_OBJECT, 100, 200, 100 + 32, 200, NO_OBJECT, NO_SIDE);
+    const Bullet *shell_bullet = &side_object(side, shell)->as.bullet;
+    int32_t single = (int32_t)((32 << 16) / data->templates.bullets[MISSILE].speed);
+    EXPECT(shell_bullet->steps == 2 * single && shell_bullet->vertical_velocity == -((single << 13) >> 1));
+    data->templates.bullets[MISSILE].flags = missile_flags;
     /* muzzle flash: pattern 0x05 shows on beats 0 and 2 */
     data->templates.explosion_default_flags[1] = EXPLOSION_MUZZLE_PATTERN;
     data->templates.explosions[1].frame_mask = 0x05;
@@ -752,12 +766,24 @@ static void test_whole_pixel_explosions(void)
     building->death_countdown = 3;
     building_destroy(world, 0, turret, false);
     EXPECT(side->lists[OBJECT_EXPLOSION].count > count && building->death_countdown == 30);
+/* ModelAddUnit 0x43d5b4: a Death Hand enters state 7 through SetUnitState,
+   which marks the state as fresh (flag bit 31, 0x486130). */
+static void test_death_hand_start_state(void)
+{
+    GameData *data = make_data();
+    data->templates.units[TANK].special_kind = KIND_DEATH_HAND;
+    World *world = make_world(data, 16);
+    uint16_t index = unit_spawn(world, 0, TANK, 4, 4, 4, 4, 0, 0);
+    const Unit *unit = &side_object(&world->sides[0], index)->as.unit;
+    EXPECT(unit->state == UNIT_STATE_TRAVEL && (unit->flags & UNIT_FRESH_STATE) && (unit->flags & UNIT_AIR));
+    EXPECT(unit->destination_x == 8 && unit->destination_y == 8);
     free(world);
     free(data);
 }
 
 int main(void)
 {
+    test_death_hand_start_state();
     test_weapon_choice_and_range();
     test_fire_and_damage();
     test_turret();

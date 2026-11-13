@@ -293,8 +293,66 @@ static void test_spread_spice_draws(void)
     free(data);
 }
 
+/* ModelTick 0x432a80: the object update (0x440830) and the cash drip
+   (0x4329c0) walk all eight created sides; a side out of use
+   (+0x24250 = 0) is still updated. */
+static void test_model_tick_all_sides(void)
+{
+    GameData *data = make_data();
+    World *world = make_world(data, 16);
+    world_start(world, NULL, 0, GAME_SKIRMISH, 1);
+    Side *side = &world->sides[5];
+    side->active = false;
+    uint16_t index = bullet_spawn(world, 5, 7, 0, NO_OBJECT, 40, 40, 40 + 64, 40, NO_OBJECT, NO_SIDE);
+    int32_t steps = side_object(side, index)->as.bullet.steps;
+    world_tick(world);
+    EXPECT(side_object(side, index)->as.bullet.steps == steps - 1);
+    free(world);
+    free(data);
+}
+
+/* SetupMission 0x452ac9: the map's objects are placed in map order, units
+   and buildings mixed, so they take the pool slots in that order (the
+   pool hands out its last free slot first, 0x454c60). */
+static void test_map_objects_in_map_order(void)
+{
+    GameData *data = make_data();
+    Templates *t = &data->templates;
+    t->unit_count = 1;
+    t->units[0].hit_points = 10;
+    t->units[0].house_mask = 0xff;
+    t->units[0].primary_weapon = 0xff;
+    t->units[0].turret_element = -1;
+    t->building_count = 1;
+    t->buildings[0].hit_points = 100;
+    t->buildings[0].house_mask = 0xff;
+    t->buildings[0].footprint = 0x1;
+    t->buildings[0].solid_mask = 0x1;
+    t->buildings[0].prerequisite1 = -1;
+    t->buildings[0].prerequisite2 = -1;
+    t->buildings[0].death_explosion = 0xff;
+    data->tile_data.entry[100] = 0x00000000u;    /* unit group 0 of side 0 */
+    data->tile_data.entry[101] = 0x80000000u;    /* building group 0 of side 0 */
+    World *world = make_world(data, 16);
+    map_cell(&world->map, 3, 2)->special = 100;   /* row 2: the unit first ... */
+    map_cell(&world->map, 9, 2)->special = 101;   /* ... then the building */
+    map_cell(&world->map, 1, 6)->special = 100;   /* row 6: a second unit */
+    world_start(world, NULL, 0, GAME_CAMPAIGN, 1);
+    world_place_map_objects(world);
+    const Side *side = &world->sides[0];
+    uint16_t first_unit = side->lists[OBJECT_UNIT].head;
+    uint16_t building = side->lists[OBJECT_BUILDING].head;
+    uint16_t second_unit = side->pool[first_unit].next;
+    EXPECT(first_unit == 999 && building == 998 && second_unit == 997);
+    EXPECT(side->pool[second_unit].as.unit.tile_x == 1 && side->pool[second_unit].as.unit.tile_y == 6);
+    free(world);
+    free(data);
+}
+
 int main(void)
 {
+    test_model_tick_all_sides();
+    test_map_objects_in_map_order();
     test_rng();
     test_facing();
     test_trig();

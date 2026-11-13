@@ -304,16 +304,14 @@ int world_next_active_side(const World *world, int side)
     return side;
 }
 
-/* ModelTick (0x440830): walk the four lists of every side; the next link is
-   read before the tick so a dying object can be unlinked. Units and
-   buildings are ticked by their own milestones; until then they live. */
+/* The object update 0x440830: for every created side (all eight, whether
+   in use or not) the units, then the buildings, bullets and explosions;
+   the next link is read before the update so a dying object can be
+   released (FreeSlot 0x454cd0). */
 static void model_tick(World *world)
 {
     for (int s = 0; s < SIDE_COUNT; s++) {
         Side *side = &world->sides[s];
-        if (!side->active) {
-            continue;
-        }
         for (ObjectKind kind = OBJECT_UNIT; kind < OBJECT_KIND_COUNT; kind++) {
             uint16_t index = side_first(side, kind);
             while (index != NO_OBJECT) {
@@ -334,15 +332,15 @@ static void model_tick(World *world)
                 } else if (kind == OBJECT_BUILDING) {
                     alive = building_update(world, side, object);
                     if (!alive && (object->as.building.flags & BUILDING_SOLD)) {
-                        /* half the side's price; a refinery first takes off the
-                           harvester it came with (0x4409b7 .. 0x4409fb) */
+                        /* half the side's price, unsigned; a refinery first takes
+                           off the harvester it came with (0x4409b7 .. 0x4409fb) */
                         int template_index = object->as.building.template_index;
-                        int32_t value = production_building_cost(world, side, template_index, 0);
+                        uint32_t value = (uint32_t)production_building_cost(world, side, template_index, 0);
                         if (world->data->templates.buildings[template_index].kind == BUILDING_KIND_REFINERY) {
                             int harvester = world->data->templates.special_ids[16];
-                            if (harvester != 0xff) value -= production_unit_cost(world, side, harvester);
+                            if (harvester != 0xff) value -= (uint32_t)production_unit_cost(world, side, harvester);
                         }
-                        credits_add_cash(side, value / 2);
+                        credits_add_cash(side, (int32_t)(value >> 1));
                     }
                 } else if (kind == OBJECT_BULLET) {
                     alive = bullet_tick(world, side, object);
@@ -351,6 +349,8 @@ static void model_tick(World *world)
                 }
                 if (!alive) {
                     side_release(side, index);
+                    /* 0x440a0b: BuildableSet after every released building */
+                    if (kind == OBJECT_BUILDING) production_recompute_buildable(world, side);
                 }
                 index = next;
             }
@@ -388,23 +388,24 @@ void world_update_credits(World *world)
 {
     for (int s = 0; s < SIDE_COUNT; s++) {
         Side *side = &world->sides[s];
-        if (!side->active) continue;
         int moved = credits_update_drip(side);
         for (int i = 0; i < moved; i++) world_voice(world, s, 43, false, 15, 0);    /* S_MONEYTICK, local side only */
         credits_update_capacity(side, &world->data->templates);
     }
 }
 
-/* ModelTickAll (0x432a80): orders, ModelTick, DoRepairs, power, then the
-   cash drip and silo capacity, each as a pass over the sides. */
+/* ModelTick (0x432a80): the order queue (0x445370), the object update
+   (0x440830), DoRepairs of side ticks & 7 (0x4327d0, any of the eight
+   created sides), UpdatePower of all eight sides with the local side's
+   power and radar speech (0x4328c0), then the cash drip and storage of
+   all eight (0x4329c0). */
 static void model_tick_all(World *world)
 {
     orders_process(world);
     model_tick(world);
-    Side *repair_side = &world->sides[world->ticks & 7];
-    if (repair_side->active) production_repairs(world, repair_side);
+    production_repairs(world, &world->sides[world->ticks & 7]);
     for (int s = 0; s < SIDE_COUNT; s++) {
-        if (world->sides[s].active) production_update_power(world, &world->sides[s]);
+        production_update_power(world, &world->sides[s]);
     }
     world_update_credits(world);
 }

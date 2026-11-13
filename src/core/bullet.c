@@ -43,12 +43,10 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
     }
     int32_t range_for_steps = (bullet->flags & BULLET_SOUND) ? template->range : distance;
     bullet->steps = speed > 0 ? (int32_t)(((int64_t)range_for_steps << 16) / speed) : 0;
-    if (bullet->flags & BULLET_HOMING) {
-        bullet->steps *= 2;
-    }
     if (distance > 0) {
-        bullet->velocity_x = (int32_t)((int64_t)speed * dx / distance);
-        bullet->velocity_y = (int32_t)((int64_t)speed * dy / distance);
+        /* 0x43e63d: speed * dx is a 32-bit product, then a signed division */
+        bullet->velocity_x = (int32_t)((uint32_t)speed * (uint32_t)dx) / distance;
+        bullet->velocity_y = (int32_t)((uint32_t)speed * (uint32_t)dy) / distance;
     }
     bullet->firer_index = firer_index;
     bullet->target_index = target_index;
@@ -71,6 +69,11 @@ uint16_t bullet_spawn(World *world, int side_index, int type, int start_delay, u
         bullet->vertical_velocity = 0;
     } else if (bullet->flags & BULLET_BALLISTIC) {
         bullet->vertical_velocity = -((bullet->steps << 13) >> 1);
+    }
+    /* 0x43e6c8: a homing bullet's steps are doubled only now, after the
+       ballistic fall speed was taken from the single count (0x43e657) */
+    if (bullet->flags & BULLET_HOMING) {
+        bullet->steps *= 2;
     }
     int32_t frames = world->data->templates.bullet_facing_frames[type];
     if (frames > 1 && !(bullet->flags & BULLET_SPINS)) {

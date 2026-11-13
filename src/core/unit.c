@@ -522,7 +522,7 @@ uint16_t unit_spawn(World *world, int side_index, int template_index, int x, int
         unit_set_state(world, object, UNIT_STATE_MOVE_TO_TILE);
     } else if (kind == KIND_HARVESTER) {
         unit_set_state(world, object, UNIT_STATE_HARVEST);
-    } else if (side_index != world->local_side && world->game_type == GAME_CAMPAIGN
+    } else if (side_index != world->local_side /* and not a network game (g_794154 == 0, 0x43d708) */
                && kind != KIND_CARRYALL && kind != KIND_FRIGATE && kind != KIND_DEATH_HAND) {
         unit_set_state(world, object, UNIT_STATE_HUNT);
     }

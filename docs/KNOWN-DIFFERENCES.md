@@ -827,6 +827,57 @@ or a port-only behaviour; the owner decides whether it stays),
   loss (`0x431aee`, `0x431cec`) and the network countdown run only in
   network games.
 
+## Foundations: allocation, cells and side lists
+
+Found by the 2026-11-13 comparison with engine-spec-v2
+(`docs/coverage-v2/foundations.md`).
+
+- **open — birds at creation.** ModelAddUnit skips only the classes 2,
+  5, 8, 9 and 10 in its map check (`0x43d2fc`) and its cell marking
+  (`0x43d7b3`), so a bird (class 15) is checked against the map and marks
+  its cell; RemoveUnitTileData (`0x435dd0`) then clears bit 3 for every
+  unit. The port treats a bird like an aircraft at creation and, like
+  aircraft and sandworms, clears only bit 23 / 24 on release; both halves
+  have to change together.
+- **awaiting decision — signed cell bytes of a new unit's position
+  (original defect, not reproduced).** ModelAddUnit builds `+0x34` /
+  `+0x38` from the cell as a signed byte (`0x43d494`, `0x43d4b0`), so a
+  cell of 128 or more (a frigate entering beyond a 128-wide map) gets a
+  negative pixel position. The port uses the cell as unsigned.
+- **open — the facing bytes of a new bullet.** ModelAddBullet writes
+  `dir / (32 / frames)` into `+0x44`, `+0x45` and `+0x46`
+  (`0x43e6d8..0x43e73c`); the port keeps the raw direction in `+0x45` /
+  `+0x46`, which its homing turn (BulletTick) works on. Only bullets with
+  32 facing frames agree; the turn and the spawn must change together.
+- **open — the captured building's selection.** A capture of a selected
+  building clears every side's selection and keeps the new record
+  selected (`0x456760`, `0x4a2390`); `building_capture` leaves the
+  selection to the interface.
+- **open — UnitAtPoint's side output.** `0x4a1e70` keeps the cell's side
+  for a hidden vehicle skipped (`0x4a1f82`) and for an infantry cell
+  without a match (`0x4a2072`); `combat_unit_on_tile` returns no side.
+- **unverified — the power speech reference.** The previous power ratio
+  `+0x245b4` that `0x4328c0` compares with is written by the power-bar
+  draw (`0x40d1e4`), once per frame; the port writes it in the tick. With
+  one tick at most per frame and the bar drawn every frame the outcome is
+  the same; frames that skip the sidebar draw were not checked.
+- **unverified — explosion positions.** The explosion allocator takes
+  whole pixels as 16-bit values and shifts them by 16 (`0x43e820`); some
+  port callers pass 16.16 positions with their fraction. The callers'
+  arguments in the original need checking.
+- **awaiting decision — fatal paths of the allocators and cell helpers
+  (original defects, not reproduced).** ModelAddUnit off the map
+  (`0x43d336`), with a target cell of 128 or more in state 8
+  (`0x43d77d`), in state 0x11 (`0x43d79b`), on an occupied cell
+  (`0x43d7f0`) or without an infantry slot (`0x43d870`); the building
+  allocator's eleventh delivery (`0x43e2d9`); bullet and explosion types
+  of 64 or more (`0x43e46b`, `0x43e83a`), bad homing values (`0x43e553`)
+  and an illegal firer (`0x43e68a`); RemoveUnitTileData on an empty cell
+  (`0x435e71`, `0x435f36`); slot indexes of 1000 or more (`0x456230`,
+  `0x456630`, `0x4568d5`); a bullet speed of 0 and a capture from a side
+  with capacity 0 (division faults). The original ends the program; the
+  port refuses, skips or uses 0.
+
 ## Platform
 
 - **unverified — Windows.** The game and all tests cross-compile with
