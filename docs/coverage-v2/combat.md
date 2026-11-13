@@ -44,7 +44,7 @@ is in `docs/KNOWN-DIFFERENCES.md`), **N/A-in-port**.
 | 0x4a13e0 | FootprintCellNear | `src/core/combat.c:492` `combat_building_cell_near` | MISSING->ADDED | Was approximated inside AttackBuilding from `origin_x / origin_y`. |
 | 0x4a14f0 | EnemyUnitInRange | `src/core/combat.c:430` `combat_find_enemy_unit` | EXACT | The three passes, ranges and visit order already matched; the spiral now runs on byte cells and the 16-bit InRange like the original. |
 | 0x4a1bd0 | EnemyBuildingInRange | `src/core/combat.c:479` `combat_find_enemy_building` | FIXED | Tests the start cell first and stops before the last stepped cell; excludes class 0xe and, with the class switch, keeps class 0x10 only; no longer skips dying buildings; no range argument (the original has none). |
-| 0x432e70 | sine / cosine tables | `src/core/trig.c:5` `trig_init` | EXACT | Same order of the x87 operations and truncation. The 91-entry tangent table of the same function is built in `src/interface/hud.c` (production clock). Facings 16 and 24 stay "unverified" in KNOWN-DIFFERENCES (precision control). |
+| 0x432e70 | sine / cosine tables | `src/core/trig.c:5` `trig_init` | EXACT | Same order of the x87 operations and truncation. The 91-entry tangent table of the same function is built in `src/interface/hud.c` (production clock). Facings 16 and 24: the program runs at 53-bit precision (`_controlfp(_PC_53, _MCW_PC)` at start-up, `0x4acd4f`), so they are `-2048 r` as in the port (settled 2026-11-13). |
 | 0x4459b0.. | sand particles | `src/core/particles.c` | N/A-in-port | Area 10 (render) in engine-spec-v2, not compared here. |
 
 Counts: EXACT 5 (0x47c300, 0x47f810, 0x4853c0, 0x4a14f0, 0x432e70),

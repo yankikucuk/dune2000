@@ -334,10 +334,12 @@ or a port-only behaviour; the owner decides whether it stays),
   through `0x427c70`, which calls the count until it ends; inside a
   phase pause that loop busy-waits up to two seconds per remaining phase
   (`0x427cf2`). The port finishes at once.
-- **unverified — the practice score's house icons.** The icon comes
-  from `0x8c9198`, which the skirmish set-up (`0x43231f`) fills only for
-  the player; the computer players would show `mp_at`. The port shows
-  each side's house.
+- **no difference — the practice score's house icons.** The icon comes
+  from `gSideHouse_8c9198[side]`; the skirmish set-up (`0x432328`) fills
+  it with the side numbers and the player's house, and SetupMission then
+  writes each computer side's drawn house into it (`0x452d16`, the same
+  value as the side's `+0x24253`). Every row shows its side's house, as
+  in the port (settled from the code, 2026-11-13).
 - **awaiting decision — saved-game restart points (port only).** `UISaveGame` outside the game
   writes a header-only save (`0x45d386`); `GetGameSaves` (`0x45db60`)
   lists them in the default colour and `UILoadGame` (`0x45d8b0`) restores
@@ -524,14 +526,16 @@ or a port-only behaviour; the owner decides whether it stays),
   `0x414a00`), freezing the program. The port keeps the screen, the
   counter and the input state unchanged for those frames instead, so the
   window stays responsive; what is shown and heard is the same.
-- **unverified — widgets during the reveal.** The map fade covers the
-  whole screen surface (`0x414dd5`) and widgets are redrawn only when
-  dirty, so the port hides the title and buttons for the whole reveal and
-  brings them back with the markers' full redraw (`0x414597`). The menu
-  loop also forces a full redraw of the upper pages when a lower page drew
-  something, or when `0x510414` is set and `0x4d9ce8 == 2` (`0x45a83b..
-  0x45a855`); then the original would show the widgets again part way
-  through the region stage. Not modelled.
+- **no difference — widgets during the reveal.** The map fade covers
+  the whole screen surface (`0x414dd5`) and widgets are redrawn only when
+  dirty, so the title and buttons stay hidden for the whole reveal and
+  come back with the markers' full redraw (`0x414597`), as in the port.
+  The forced redraw of upper pages (`0x45a83b..0x45a855`) never fires
+  there: the menus are not game state 2, and the page under the globe
+  (MAINMENU) draws nothing, because its widgets are not dirty and its
+  three animations lie inside the globe's bounds, which DUNEMAP2's
+  640 x 400 background widens to the whole screen (`0x41fdd1`), so
+  IsUncovered (`0x425150`) skips them (settled from the code, 2026-11-13).
 - **no difference — the input gate.** `0x459610` / `0x459640` follow
   the globe's reveal, page transitions (`0x41e582`, `0x41f58c`,
   `0x45a9e0`), film jumps (`0x45bb3e`, `0x45c1f5`) and their end
@@ -539,11 +543,13 @@ or a port-only behaviour; the owner decides whether it stays),
   `0x425621`); the button handlers accept events in the game whatever
   the gate says (`0x41f997`, `0x41f757`, `0x41fc3e`). The `GAMEMESSAGE` /
   `PAGE_INGAME` gate of `0x42471f` belongs to the network message pages.
-- **unverified — keys during the reveal.** Only mouse events are gated by
-  `0x459640`; whether a key can close the globe page mid-reveal was not
-  checked. The original's reveal counter `0x50c568` is not reset by
-  `CreateGlobe`, so an interrupted reveal would carry its counter into
-  the next visit; the port starts every visit at 0.
+- **no difference — keys during the reveal.** Only mouse events are
+  gated by `0x459640`, but no key can close the globe mid-reveal: Escape
+  is swallowed until the reveal has ended (`0x424c9c`), Globe.uil has no
+  button with EnterActions for Return and no BackMenu command, and the
+  other keys (`0x424ed0`) only move the edit-box focus. So the reveal
+  counter `0x50c568`, which CreateGlobe does not reset, is 0 at every
+  visit, as the port starts it (settled from the code, 2026-11-13).
 ## Map set-up
 
 - **decided 2026-11-06: keep as original for now — duplicate sandworms
@@ -811,12 +817,13 @@ or a port-only behaviour; the owner decides whether it stays),
   past its SPEED.BIN row for a movement class of 4 or more after a
   warning (`0x48769c`). No template has either; the port counts no steps
   and uses class 0.
-- **unverified — trig tables at facings 16 and 24 (coverage T1).** If
-  the table builder `0x432e70` multiplied the extended `fcos` / `fsin`
-  results in 64-bit precision, `cos[16][r]` and `sin[24][r]` would be
-  `-2048 r + 1`. Under the MSVC start-up control word (53-bit precision
-  for `fmul`) the product rounds to `-2048 r`, as in the port. Dump
-  `0x6e2380` / `0x6fd5d8` from a running original before changing it.
+- **no difference — trig tables at facings 16 and 24 (coverage T1).**
+  The C runtime start-up calls `_controlfp(_PC_53, _MCW_PC)` (`0x4acd4f`
+  -> `0x4af340` -> `0x4b4ff0`), and the only other control-word loads
+  are the float-to-integer helper's (`0x4acdb0`), which set the rounding
+  bits and restore the word. The table builder `0x432e70` therefore
+  multiplies in 53-bit precision, and `cos[16][r]` / `sin[24][r]` are
+  `-2048 r` as in the port (settled from the code, 2026-11-13).
 - **kept as original (original defect), awaiting decision — dead tests
   and unread writes of the movement code (engine-spec-v2 SUMMARY, area
   2).** CanUnitUseSquare repeats the `occupied == 0` test of mode 1
@@ -972,13 +979,12 @@ or a port-only behaviour; the owner decides whether it stays),
 - **not applicable — LetAITakeOver (`0x40a0c0`).** Called only through
   `0x4578e0` from the player-left handling of network games (`0x440747`,
   `0x44505f`); the port has no network play.
-- **unverified — x87 precision of the opponent's float arithmetic.** The
-  original computes the random spreads (`0x401e2f`, `0x40346e`,
-  `0x403596`), the unit and building choices and the sale test on the x87
-  stack; engine-spec-v2 reads them at the 53-bit precision the program
-  runs with (activation.md), which the port's doubles match. Should the
-  precision control be 64 bits, truncation could differ for rare
-  values.
+- **no difference — x87 precision of the opponent's float arithmetic.**
+  The random spreads (`0x401e2f`, `0x40346e`, `0x403596`), the unit and
+  building choices and the sale test run at the 53-bit precision the C
+  runtime sets at start-up (`_controlfp(_PC_53, _MCW_PC)`, `0x4acd4f`;
+  nothing else changes the precision bits), which the port's doubles
+  match (settled from the code, 2026-11-13).
 - **kept as original (original defect), unverified in play — a small
   building on a fully concreted site.** When every slab quadrant already
   is concrete (ConcreteAlready `0x408570`) and the last quadrant is cleared
@@ -1120,11 +1126,15 @@ Found by the 2026-11-13 comparison with engine-spec-v2
   `+0x38` from the cell as a signed byte (`0x43d494`, `0x43d4b0`), so a
   cell of 128 or more (a frigate entering beyond a 128-wide map) gets a
   negative pixel position. The port uses the cell as unsigned.
-- **unverified — the power speech reference.** The previous power ratio
-  `+0x245b4` that `0x4328c0` compares with is written by the power-bar
-  draw (`0x40d1e4`), once per frame; the port writes it in the tick. With
-  one tick at most per frame and the bar drawn every frame the outcome is
-  the same; frames that skip the sidebar draw were not checked.
+- **no difference — the power speech reference.** The previous power
+  ratio `+0x245b4` that `0x4328c0` compares with is written by the
+  power-bar draw (`0x40d1e4`); the port writes it at the end of the
+  tick. GameLoop draws the bar (`0x430ede`) in every pass except one
+  with a menu open (`0x430e15`), and a single-player pass with a page
+  open runs no tick (`0x431695` -> `0x431e6a`); a pass runs at most one
+  tick, after the draw. So every tick compares with the ratio of the tick
+  before, as in the port. Only a network game ticks with a page open
+  (deferred with network play; settled from the code, 2026-11-13).
 - **awaiting decision — fatal paths of the allocators and cell helpers
   (original defects, not reproduced).** ModelAddUnit off the map
   (`0x43d336`), with a target cell of 128 or more in state 8
@@ -1263,11 +1273,14 @@ Compared with engine-spec-v2 on 2026-11-13; the table is
   on (no shipped count exceeds a room). The interface resource is always
   `UI_ENG.R*`; the original builds `ui_<language>.r*` from the text id
   `language`.
-- **unverified — short BMP colour tables.** GetPaletteFromBMP `0x4169d0`
-  copies only `count` quads and leaves the rest of the caller's 256-quad
-  buffer as the stack held it; the port reads the bytes after the table
-  for such indexes. Whether a shipped image with a short table (15 files)
-  uses an index past its table was not checked.
+- **awaiting decision — short BMP colour tables (original defect, not
+  reproduced).** GetPaletteFromBMP `0x4169d0` copies only `count` quads
+  and leaves the rest of the caller's 256-quad buffer as the stack held
+  it, so an index past the table takes an uninitialised colour; the port
+  reads the bytes after the table. No shipped image does it: all 15
+  shipped BMPs with a short table use only indexes inside it (checked
+  2026-11-13, the highest `score table.bmp` 1 of 254, `error.bmp` 216 of
+  217).
 - **awaiting decision — other image files (port only).** `ui_image.c`
   also decodes 24-bit and colour-mapped TGA files, honours the TGA
   top-down bit and a negative BMP height; the original accepts only 16-bit
@@ -1295,11 +1308,12 @@ Compared with engine-spec-v2 on 2026-11-13; the table is
   the bytes after the chunk are never drawn. Where the original stops at
   its output limit the port refuses the stream (its buffers are larger
   than any shipped codebook or pointer stream).
-- **unverified — the sound clock.** The port's movie clock counts the
-  samples handed to SDL minus those still in SDL's queue; the device's
-  own buffer is counted as played, so a picture can come up to one
-  device buffer before its sound (the original counted the DirectSound
-  play position). The port reads one frame ahead, as LoadFrame does, so
+- **awaiting decision — the sound clock (port only, needed to run in
+  2026).** The port's movie clock counts the samples handed to SDL minus
+  those still in SDL's queue; the device's own buffer is counted as
+  played, so a picture can come up to one device buffer before its sound
+  (the original counted the DirectSound play position, which SDL 3 does
+  not expose). The port reads one frame ahead, as LoadFrame does, so
   about one frame of sound is queued ahead of the picture.
 - **N/A — the movie platform code.** The DirectDraw display mode and
   surfaces, the DirectSound driver with its multimedia timer and 64 KB
