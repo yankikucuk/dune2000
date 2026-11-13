@@ -853,6 +853,12 @@ static void test_navigation_rules(MenuSystem *menu)
     menu_close_all(menu);
     EXPECT(menu->page_count == 0 && request_seen(menu, MENU_REQUEST_STOP_TRACK, NULL));
     menu->transition.active = false;
+
+    /* LOADMISSION is the house selection while gUseCampaignSelection is set (0x41dc02) */
+    menu_set_int(menu, "gUseCampaignSelection", 1);
+    EXPECT(menu_open(menu, "LOADMISSION") && strcmp(menu_top(menu)->name, "HOUSESELECTION") == 0);
+    menu_close_all(menu);
+    menu->transition.active = false;
 }
 
 int main(void)

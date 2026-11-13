@@ -570,6 +570,8 @@ static void current_page_music(MenuSystem *menu, const char *name)
 bool menu_open(MenuSystem *menu, const char *name)
 {
     if (menu->page_count == MENU_PAGE_SLOTS) return false;
+    /* 0x41dc02: LOADMISSION is the house selection while gUseCampaignSelection is set */
+    if (strcmp(name, "LOADMISSION") == 0 && menu_get_int(menu, "gUseCampaignSelection") != 0) name = "HOUSESELECTION";
     char file[256];
     if (!page_file(menu, name, file, sizeof file)) {
         fprintf(stderr, "menu: unknown page %s\n", name);
