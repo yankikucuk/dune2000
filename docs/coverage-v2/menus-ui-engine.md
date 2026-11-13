@@ -231,7 +231,7 @@ First pass:
 | 0x00414430 | `DestroyGlobe_414430` | globe.md | globe.c globe_close | EXACT | cursor reset to 0 |
 | 0x00414490 | `StampSettledRegions_414490` | globe.md | globe.c draw_dunemap_layer | EXACT | redrawn every frame, same image |
 | 0x00414520 | `DrawGlobe_414520` | globe.md | globe.c | EXACT | g_50c580 / g_50c584 are never written (0), so no offset |
-| 0x004147d0 | `NextRevealRegion_4147d0` | globe.md | globe.c | EXACT | speech wait without blocking (recorded); gSoundEnabled gate not modelled |
+| 0x004147d0 | `NextRevealRegion_4147d0` | globe.md | globe.c | EXACT | the speech waits hold the program (decision 25, MENU_HOLD_GLOBE_SPEECH); without sound no speech plays, so the gSoundEnabled gate is the speech flag's |
 | 0x00414ad0 | `AnimateGlobe_414ad0` | globe.md | globe.c | DIFFERENT-kept | empty reveal ends at once (original reads outside the region arrays; KNOWN-DIFFERENCES) |
 | 0x00414e50 | `BlendImages16_414e50` | globe.md | globe.c | DIFFERENT-kept | the 5:6:5 branch is for 5:6:5 displays; the port composes 5:5:5 frames (KNOWN-DIFFERENCES) |
 | 0x00415030 | `GlobeClick_415030` | globe.md | globe.c globe_mouse_down | FIXED | LoadMission (menu_command_load_mission) with the stem: side, mission, film; the region test is GDI's (see 0x415140) |
@@ -290,8 +290,8 @@ First pass:
 | 0x00426f90 | `UpdateScore_426f90` | score.md | score.c | EXACT |  |
 | 0x00426ff0 | `LoadHighScores_426ff0` | high-scores.md | score.c high_scores_load | FIXED | house 3 defaults, short file |
 | 0x004270e0 | `SaveHighScores_4270e0` | high-scores.md | score.c | EXACT | failed open silent (original fatal) |
-| 0x00427140 | `ScoreTally_427140` | score.md | score.c count_step | FIXED | no pause after the spice phase; multiplier <= 0 falls back to 1 (open) |
-| 0x00427c70 | `FinishScoreCount_427c70` | high-score-page.md | score.c finish_count | DIFFERENT-kept | instant finish; the original busy-waits two seconds per pause (awaiting decision, recorded) |
+| 0x00427140 | `ScoreTally_427140` | score.md | score.c count_step | FIXED | no pause after the spice phase; S_SCORETICK queued as speech (PlaySpeech 0x458760, fixed 2026-11-13); multiplier <= 0 falls back to 1 (open) |
+| 0x00427c70 | `FinishScoreCount_427c70` | high-score-page.md | score.c finish_count | FIXED | the busy-wait through the phase pauses holds the program (decision 25, MENU_HOLD_SCORE_PAUSE) |
 | 0x00427d10 | `RankFromScore_427d10` | high-score-page.md | score.c | EXACT |  |
 | 0x00427da0 | `BuildHighScorePage_427da0` | high-score-page.md | score.c | EXACT |  |
 | 0x004292d0 | `FindTextBox_4292d0` | high-score-page.md | menu.c menu_find_widget_of_type | FIXED | text boxes only |

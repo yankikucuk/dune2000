@@ -15,14 +15,17 @@ only in the port.
 On 2026-11-13 the owner settled every entry that was awaiting decision with
 four rules (decisions 21 to 24 of the project rules); each such entry now
 names the rule that settled it. Where an entry mixed two kinds it was split.
+Decision 25 then had the original's busy-wait holds reproduced (the outcome
+speech, the score's finishing count, the globe's speech waits); what is
+left of those three entries is the window kept alive during a hold, under
+decision 24.
 
 | Decision | Kind of entry | Status written | Entries |
 |---|---|---|---:|
 | 21 | the original shows a fatal error box and exits (Error_412d70 / FileError_412f10) | decided (decision 21): the port continues | 24 |
 | 22 | out-of-bounds read or write, division by zero, endless loop or hang, heap-dependent read | decided (decision 22): guarded | 54 |
-| 25 | the original's busy-wait holds (outcome speech, score count, globe speech) | open (decision 25): to be reproduced | 3 |
 | 23 | an original defect the port reproduces | decided (decision 23): kept as original in the exact edition; Classic candidate | 38, plus 9 that were already kept as original |
-| 24 | a port-only difference needed to run in 2026 | decided (decision 24): accepted, needed to run | 35, plus the save format of ADR 0002 |
+| 24 | a port-only difference needed to run in 2026 | decided (decision 24): accepted, needed to run | 38, plus the save format of ADR 0002 |
 | 24 | a port-only extra the original lacks, not needed to run | decided (decision 24): removed from the exact edition; Classic candidate | 3 |
 
 The defects of decision 23 and the removed extras of decision 24 are listed
@@ -444,12 +447,16 @@ unarmed unit's chase range; both under "Opponent" below).
   computes per-player totals with a 20 % survival bonus that nothing
   shows or saves; the port leaves them out. They divide by
   `players − 1`, which would fault with a single counted player.
-- **open — decision 25 (2026-11-13): to be reproduced — finishing the
-  score count holds the frame.** Escape or Tab
+- **decided 2026-11-13 (decision 24): accepted, needed to run — the
+  window during the score's finishing hold (port only).** Escape or Tab
   finishes the count through `0x427c70`, which calls the count until it
   ends; inside a phase pause that loop busy-waits up to two seconds per
-  remaining phase (`0x427cf2`). The port finishes at once. Guarded: the
-  port's window stays responsive instead of freezing.
+  remaining phase (`0x427cf2`), drawing nothing and reading no input. The
+  port reproduces the hold (decision 25): no page update, no frame drawn,
+  no input read until the pauses are over. Only the window differs: it
+  keeps presenting the held frame and its events are pumped (they stay
+  queued for after the hold), so the system does not mark it as hanging;
+  the hold is checked once per 16 ms pass instead of in a tight loop.
 - **no difference — the practice score's house icons.** The icon comes
   from `gSideHouse_8c9198[side]`; the skirmish set-up (`0x432328`) fills
   it with the side numbers and the player's house, and SetupMission then
@@ -662,13 +669,17 @@ unarmed unit's chase range; both under "Opponent" below).
   of `0x50c4b8` and of the table (`0x50c4b4`, `0x4bb36c`, `0x414d57`). The
   port ends the reveal at once. No record of the shipped `campaign.uib`
   reaches this (all 27 checked).
-- **open — decision 25 (2026-11-13): to be reproduced — the speech waits
-  hold the frame.** `0x4147d0` busy-waits for the playing speech (`0x414879`,
-  `0x41495f`, `0x414a3f`, `0x414a00`), freezing the program. The port
-  keeps the screen, the counter and the input state unchanged for those
-  frames instead, so the window stays responsive; what is shown and heard
-  is the same. Guarded: the port's window stays responsive instead of
-  freezing.
+- **decided 2026-11-13 (decision 24): accepted, needed to run — the
+  window during the globe's speech waits (port only).** `0x4147d0`
+  busy-waits for the playing speech (`0x414879`, `0x41495f`, `0x414a3f`
+  before a speech group's first region, `0x414a00` before the end),
+  calling only UpdateSpeech. The port reproduces the hold (decision 25):
+  the reveal stops there, no frame is drawn, no input read and no music
+  buffer handed over until the voice has ended; then the reveal goes on
+  and the next voice is queued and started at once (`0x4149f4`). Only the
+  window differs: it keeps presenting the held frame and its events are
+  pumped (they stay queued for after the hold); the end of the voice is
+  seen once per 16 ms pass, as the port's mixer plays it.
 - **no difference — widgets during the reveal.** The map fade covers
   the whole screen surface (`0x414dd5`) and widgets are redrawn only when
   dirty, so the title and buttons stay hidden for the whole reveal and
@@ -1333,13 +1344,18 @@ unarmed unit's chase range; both under "Opponent" below).
   spice (original defect, not reproduced).** MapTick calls `0x436ba0` with
   three arguments; the fourth, the side the spice bullets start from, is
   whatever lies on the stack. The port starts at the local side.
-- **open — decision 25 (2026-11-13): to be reproduced — the outcome speech does
-  not hold the game.** After `S_MISSIONWON` / `S_MISSIONFAILED` the
-  original loops on `0x4589e0` until the speech is over
-  (`0x431a37..0x431a6d`, `0x431c38..0x431c6e`), so the world stands still
-  meanwhile; the port keeps ticking. Playing the two voices belongs to the
-  audio and menu side. Guarded: the port's window stays responsive instead
-  of freezing.
+- **decided 2026-11-13 (decision 24): accepted, needed to run — the
+  window during the outcome speech (port only).** After `S_MISSIONWON` /
+  `S_MISSIONFAILED` the original calls UpdateSpeech, loops on it while
+  speech plays, calls it again and loops again (`0x431a37..0x431a6d`,
+  `0x431c38..0x431c6e`), so the voice that was speaking and the next one
+  (the outcome voice) are heard out while the world stands still. The
+  port reproduces the hold (decision 25): no tick, no frame drawn, no
+  input read, no music buffer handed over until both waits are over. Only
+  the window differs: it keeps presenting the held frame and its events
+  are pumped (they stay queued for after the hold); the end of the voice
+  is seen once per 16 ms pass, as the port's mixer plays it. Under the
+  rig's instant speech the hold has no length, on both sides.
 - **decided 2026-11-13 (decision 24): accepted, needed to run — the random
   seed of a mission (port only).** The original seeds `rand` only in
   SetModelLatency `0x42ef10`: a campaign mission with `time()`
